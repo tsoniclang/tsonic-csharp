@@ -51,6 +51,12 @@ interface CsharpSelectedTargetCallBase {
 
 export type CsharpProviderArgumentMapping =
   | {
+      readonly kind: "native-event-handler";
+      readonly effectiveArgumentIndex: number;
+      readonly sourceType: TargetTypeRef;
+      readonly targetType: TargetTypeRef;
+    }
+  | {
       readonly kind: "by-value";
       readonly effectiveArgumentIndex: number;
       readonly sourceType: TargetTypeRef;

@@ -14,6 +14,7 @@ import {
   assertCsharpCompilationSucceeded,
   compileCsharpSource,
 } from "../../helpers/direct-csharp-session.mjs";
+import { executeCsharpConstruction } from "../../helpers/native-construction.mjs";
 import {
   buildUnsupportedMemberFixture,
   getCompleteDotnetModule,
@@ -110,7 +111,7 @@ test("advanced .NET API contracts close through provider selection and C# syntax
         return loadptr(slot);
       }
 
-      export function events(value: EventSignatures, callback: (value: number) => void): void {
+      export function events(value: EventSignatures, callback: (value: int32) => void): void {
         value.addChanged(callback);
         value.removeChanged(callback);
       }
@@ -144,9 +145,9 @@ test("advanced .NET API contracts close through provider selection and C# syntax
   assert.match(output, /return value\[2, 3\]/);
   assert.match(output, /ref int slot = ref value\.ValueRef\(\)/);
   assert.match(output, /slot = 9/);
-  assert.match(output, /value\.Changed \+= \(int __tsonic_arg0\) => callback\(__tsonic_arg0\)/);
-  assert.match(output, /value\.Changed -= \(int __tsonic_arg0\) => callback\(__tsonic_arg0\)/);
-  assert.match(output, /events\([^)]*Action<double> callback\)/);
+  assert.match(output, /value\.Changed \+= callback;/);
+  assert.match(output, /value\.Changed -= callback;/);
+  assert.match(output, /events\([^)]*Action<int> callback\)/);
   assert.match(output, /return left \+ right/);
   assert.match(output, /GenericHolder<int>\.Echo\(value\)/);
   assert.match(output, /GenericHolder<int>\.StaticValue/);
@@ -157,6 +158,37 @@ test("advanced .NET API contracts close through provider selection and C# syntax
   assert.match(output, /ref int slot = ref callback\(\)/);
   assert.match(output, /slot = 11/);
   assert.match(output, /return slot/);
+});
+
+test("native events preserve the supplied delegate for both add and remove", async context => {
+  const assembly = buildUnsupportedMemberFixture();
+  const references = [resolve(repoRoot, "test/fixtures/dotnet-provider/unsupported-members/UnsupportedMembersProviderFixture.csproj")];
+  const native = `
+    var fixture = new ProviderUnsupportedMemberFixtures.EventSignatures();
+    int observed = 0;
+    Tsonic.Generated.Index.events(fixture, value => observed += value);
+    fixture.Raise(100);
+    System.Console.WriteLine(observed);`;
+  for (const carrier of ["int32", "number"]) await context.test(carrier, () => {
+    const compiled = compileCsharpSource({
+      capabilities: [fixtureCapability(dirname(assembly))],
+      sourceText: `
+        import { EventSignatures } from "${moduleSpecifier}";
+        import type { int32 } from "@tsonic/core/types.js";
+        export function events(value: EventSignatures, callback: (value: ${carrier}) => void): void {
+          value.addChanged(callback);
+          value.Raise(7);
+          value.removeChanged(callback);
+        }`,
+    });
+    assertCsharpCompilationSucceeded(compiled);
+    const generated = compiled.artifacts.get("src/Index.cs");
+    assert.match(generated, /value\.Changed \+= callback;/);
+    assert.match(generated, /value\.Changed -= callback;/);
+    const run = () => executeCsharpConstruction(compiled, `native-event-${carrier}`, false, false, references, native);
+    if (carrier === "int32") assert.equal(run().trim(), "7");
+    else assert.throws(run, /error CS0029: Cannot implicitly convert type 'System\.Action<double>' to 'System\.Action<int>'/u);
+  });
 });
 
 function fixtureCapability(referenceDirectory) {

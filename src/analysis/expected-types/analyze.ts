@@ -799,8 +799,8 @@ export function analyzeCsharpExpectedTypes(
         candidate.effectiveArgumentIndex === argument.effectiveArgumentIndex);
       record(
         expression,
-        mapping?.kind === "by-value" &&
-            mapping.conversion.kind === "delegate-adapter"
+        mapping?.kind === "native-event-handler" ||
+            mapping?.kind === "by-value" && mapping.conversion.kind === "delegate-adapter"
           ? mapping.sourceType
           : sourceArgumentExpectedType(
               expression,

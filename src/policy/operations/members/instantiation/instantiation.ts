@@ -629,6 +629,8 @@ function validateArgumentsTargetSelectedParameters(
   sourceFile: SourceFile,
 ): CsharpProviderArgumentValidation {
   const argumentMappings: CsharpProviderArgumentMapping[] = [];
+  const invocation = targetMember.csharpInvocation;
+  const event = invocation?.kind === "native-event-add" || invocation?.kind === "native-event-remove" ? invocation : null;
   for (const argument of arguments_) {
     const binding = source.sourceArgumentBindings.find((candidate) =>
       candidate.effectiveArgumentIndex === argument.effectiveArgumentIndex);
@@ -683,8 +685,10 @@ function validateArgumentsTargetSelectedParameters(
       argument.targetParameter,
       argument.sourceForm,
     );
+    const nativeHandler = event !== null && argument.targetParameterIndex === event.handlerParameterIndex;
     if (sourceType === undefined) {
       if (
+        !nativeHandler &&
         argument.targetParameter.csharpAcceptsCheckedSourceArgument === true &&
         sourceArgument.argument.passingMode === "by-value"
       ) {
@@ -704,6 +708,14 @@ function validateArgumentsTargetSelectedParameters(
     }
     const parameterRelation = relation.parameters.find((candidate) =>
       candidate.targetParameterIndex === argument.targetParameterIndex);
+    if (nativeHandler) {
+      if (argument.sourceForm !== "value" || sourceArgument.argument.passingMode !== "by-value" ||
+        parameterRelation?.argumentAdapter !== undefined) {
+        return { kind: "rejected", reason: "A native C# event requires the original by-value handler without an argument adapter." };
+      }
+      argumentMappings.push({ kind: "native-event-handler", effectiveArgumentIndex: argument.effectiveArgumentIndex, sourceType, targetType });
+      continue;
+    }
     if (sourceArgument.argument.passingMode !== "by-value") {
       if (!csharpTargetStorageIdentityEquals(sourceType, targetType)) {
         return {

@@ -194,7 +194,8 @@ export function translateCallArgument(
       planCallArgument,
     );
   }
-  const targetType = csharpTargetParameterValueType(parameter, sourceForm);
+  const targetType = selectedMapping?.kind === "native-event-handler" ? selectedMapping.sourceType
+    : csharpTargetParameterValueType(parameter, sourceForm);
   const expectedType = csharpTypeFromTargetTypeRef(targetType, input.scope.typeParameterNames);
   if (expectedType === undefined) {
     diagnostics.push(unsupportedNodeDiagnostic(
