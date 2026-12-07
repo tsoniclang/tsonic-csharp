@@ -46,9 +46,6 @@ import {
   resolveCsharpTargetBindingArguments,
 } from "./binding-instantiation.js";
 import {
-  validateCsharpProviderConstraints,
-} from "./constraint-satisfaction.js";
-import {
   selectCsharpSourceArgument,
 } from "../selection/argument-selection.js";
 import type {
@@ -162,16 +159,17 @@ export function instantiateCsharpProviderCall(
     relation.targetMember,
     substitutions,
   );
-  const constraintError = validateCsharpProviderConstraints(host, {
-    targetBinding: relation.targetBinding,
-    bindingArguments,
-    targetMember,
-    methodArguments,
-    invocationArguments,
-    sourceFile,
-  });
-  if (constraintError !== undefined) {
-    return { kind: "rejected", reason: constraintError };
+  const invocation = targetMember.csharpInvocation;
+  if (
+    invocation?.kind === "static-member" &&
+    invocation.receiver.kind === "invocation-type-argument" &&
+    (invocationArguments[invocation.receiver.index] === undefined ||
+      targetMember.declaringType?.kind !== "target-named")
+  ) {
+    return {
+      kind: "rejected",
+      reason: `Static target member '${targetMember.id}' has no exact dispatch type or declaring interface.`,
+    };
   }
   const arguments_ = relateCallArguments(relation, targetMember, source);
   if (arguments_ === undefined) {

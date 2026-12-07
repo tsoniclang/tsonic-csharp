@@ -525,21 +525,19 @@ test("optional omission fails closed when the target parameter remains required"
   assert.match(selected.reason, /does not supply every required parameter/u);
 });
 
-test("provider generic constraints accept only exactly proven target categories", () => {
+test("provider generic selection leaves native constraint verdicts to C#", () => {
   const cases = [
     {
       name: "value type",
       constraint: { kind: "value-type" },
       accepted: csharpSourcePrimitiveTargetType("int32"),
       rejected: csharpStringTargetType(),
-      diagnostic: /not a proven non-nullable C# value type/u,
     },
     {
       name: "reference type",
       constraint: { kind: "reference-type" },
       accepted: csharpStringTargetType(),
       rejected: csharpSourcePrimitiveTargetType("int32"),
-      diagnostic: /not a proven C# reference type/u,
     },
     {
       name: "unmanaged",
@@ -549,7 +547,6 @@ test("provider generic constraints accept only exactly proven target categories"
         kind: "array",
         element: csharpSourcePrimitiveTargetType("int32"),
       },
-      diagnostic: /not a proven non-nullable unmanaged C# type/u,
     },
     {
       name: "notnull",
@@ -562,40 +559,21 @@ test("provider generic constraints accept only exactly proven target categories"
       rejected: csharpNullableReferenceTargetType(
         csharpStringTargetType(),
       ),
-      diagnostic: /nullable or has no exact C# nullability category/u,
     },
   ];
 
   for (const row of cases) {
-    const accepted = createConstrainedMethodFixture(
-      row.constraint,
-      row.accepted,
-    );
-    assert.equal(
-      selectCsharpProviderCall(
-        accepted.host,
-        accepted.call,
-        accepted.sourceFile,
-      ).kind,
-      "resolved",
-      row.name,
-    );
-
-    const rejected = createConstrainedMethodFixture(
-      row.constraint,
-      row.rejected,
-    );
-    const selection = selectCsharpProviderCall(
-      rejected.host,
-      rejected.call,
-      rejected.sourceFile,
-    );
-    assert.equal(selection.kind, "missing", row.name);
-    assert.match(selection.reason, row.diagnostic, row.name);
+    for (const target of [row.accepted, row.rejected]) {
+      const fixture = createConstrainedMethodFixture(row.constraint, target);
+      const selection = selectCsharpProviderCall(fixture.host, fixture.call, fixture.sourceFile);
+      assert.equal(selection.kind, "resolved", row.name);
+      assert.deepEqual(selection.call.targetMethodTypeArguments.map(argument => argument.targetType), [target], row.name);
+      assert.deepEqual(selection.call.targetMember.typeParameters[0].constraints, [row.constraint], row.name);
+    }
   }
 });
 
-test("provider constructor and interface constraints use exact project type facts", () => {
+test("provider constructor and interface constraints retain the selected type without a local verdict", () => {
   const concreteType = csharpTargetNamedType("Fixture.Concrete");
   const abstractType = csharpTargetNamedType("Fixture.Abstract");
   const contractType = csharpTargetNamedType("Fixture.IContract");
@@ -653,11 +631,8 @@ test("provider constructor and interface constraints use exact project type fact
     abstract.call,
     abstract.sourceFile,
   );
-  assert.equal(abstractSelection.kind, "missing");
-  assert.match(
-    abstractSelection.reason,
-    /not a proven non-abstract type with a public parameterless constructor/u,
-  );
+  assert.equal(abstractSelection.kind, "resolved");
+  assert.deepEqual(abstractSelection.call.targetMethodTypeArguments.map(argument => argument.targetType), [abstractType]);
 
   const implementing = createConstrainedMethodFixture(
     {
@@ -694,11 +669,8 @@ test("provider constructor and interface constraints use exact project type fact
     unrelated.call,
     unrelated.sourceFile,
   );
-  assert.equal(unrelatedSelection.kind, "missing");
-  assert.match(
-    unrelatedSelection.reason,
-    /heritage graph does not contain the required contract/u,
-  );
+  assert.equal(unrelatedSelection.kind, "resolved");
+  assert.deepEqual(unrelatedSelection.call.targetMethodTypeArguments.map(argument => argument.targetType), [concreteType]);
 });
 
 test("static-interface dispatch validates the exact selected invocation type", () => {
