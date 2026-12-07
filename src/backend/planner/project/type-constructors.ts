@@ -21,11 +21,9 @@ import {
   csharpTypeFromTargetTypeRef,
 } from "../types/target-types.js";
 import {
+  requireCsharpIdentifier,
   unsupportedNodeDiagnostic,
 } from "../diagnostics.js";
-import {
-  requireCsharpIdentifier,
-} from "../../../target-model/names/identifiers.js";
 import {
   csharpSafetyModifiersForDeclaration,
 } from "../safety/explicit-safety.js";

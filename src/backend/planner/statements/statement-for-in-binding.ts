@@ -21,11 +21,9 @@ import {
   sameCsharpType,
 } from "../types/index.js";
 import {
+  requireCsharpIdentifier,
   unsupportedNodeDiagnostic,
 } from "../diagnostics.js";
-import {
-  requireCsharpIdentifier,
-} from "../../../target-model/names/identifiers.js";
 import {
   expressionStatement,
 } from "./statement-output.js";

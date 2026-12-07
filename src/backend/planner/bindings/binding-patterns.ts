@@ -24,8 +24,7 @@ import { allocateDestructuringTemp } from "./binding-state.js";
 import type { DestructuringPlannerState } from "./binding-state.js";
 import { getCsharpTypeForNode, invalidCsharpType } from "../types/index.js";
 import { getCsharpTypeFromSemanticType } from "../types/csharp-semantic-types.js";
-import { unsupportedNodeDiagnostic } from "../diagnostics.js";
-import { requireCsharpIdentifier } from "../../../target-model/names/identifiers.js";
+import { requireCsharpIdentifier, unsupportedNodeDiagnostic } from "../diagnostics.js";
 import {
   getObjectShapeForBindingSource,
   planObjectBindingPattern,

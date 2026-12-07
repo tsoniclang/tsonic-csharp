@@ -15,11 +15,8 @@ import type {
 } from "../../target-ast/roslyn/index.js";
 import type { DestructuringPlannerState } from "./binding-state.js";
 import type { BindingProjectionPlanner } from "./binding-pattern-contracts.js";
-import { unsupportedNodeDiagnostic } from "../diagnostics.js";
-import {
-  requireCsharpIdentifier,
-  tryCsharpIdentifier,
-} from "../../../target-model/names/identifiers.js";
+import { requireCsharpIdentifier, unsupportedNodeDiagnostic } from "../diagnostics.js";
+import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
 
 export function planObjectBindingElement(
   elementNode: Node,

@@ -7,11 +7,10 @@ import { createCsharpMemberPlanningContext, createCsharpThisBindingPlanningConte
 import { planMethodDeclaration } from "../../declarations/classes/methods.js";
 import { csharpTypeFromTargetTypeRef } from "../../types/target-types.js";
 import { csharpTypeFromObjectShapeFact } from "../planning.js";
-import { unsupportedNodeDiagnostic } from "../../diagnostics.js";
+import { requireCsharpIdentifier, unsupportedNodeDiagnostic } from "../../diagnostics.js";
 import type { DestructuringPlannerState } from "../../bindings/binding-state.js";
 import { getCsharpLocalBindingName } from "../../bindings/binding-state.js";
 import { csharpCapturedBindingExpression, csharpCaptureFrameExpression } from "../../bindings/capture-storage.js";
-import { requireCsharpIdentifier } from "../../../../target-model/names/identifiers.js";
 import { objectShapeStorageMemberName } from "../object-shape-storage.js";
 import { csharpObjectShapeMethodDeclaration } from "../../../../target-model/types/method-values.js";
 

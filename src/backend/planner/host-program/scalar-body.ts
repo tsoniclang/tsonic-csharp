@@ -1,5 +1,5 @@
 import type { HostProgram } from "@tsonic/host";
-import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-types.js";
+import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
 import type {
   CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode,
 } from "../../target-ast/roslyn/index.js";

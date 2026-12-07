@@ -1,7 +1,7 @@
 import type {
   CsharpPlanningContext } from "../context.js";
-import { requireCsharpIdentifier,
-  tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
+import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
+import { requireCsharpIdentifier } from "../diagnostics.js";
 import type { CsharpExpression, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import type { AstReader,
   Node,

@@ -1,3 +1,4 @@
+import { requireCsharpIdentifier } from "../diagnostics.js";
 import type { CsharpPlanningContext } from "../context.js";
 import {
   AsLabeledStatement,
@@ -17,7 +18,6 @@ import {
 } from "../bindings/index.js";
 import type { DestructuringPlannerState } from "../bindings/index.js";
 import type { ControlLabelTarget } from "../bindings/binding-state.js";
-import { requireCsharpIdentifier } from "../../../target-model/names/identifiers.js";
 
 export type NestedStatementBodyPlanner = (
   node: Node | undefined,

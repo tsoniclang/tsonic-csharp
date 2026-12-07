@@ -2,6 +2,7 @@ export * from "./model.js";
 export * from "./factories.js";
 export * from "./equality.js";
 export * from "./scalar-types.js";
+export * from "./scalar-representation.js";
 export * from "./identity.js";
 export * from "./render-shapes.js";
 export * from "./nullable.js";

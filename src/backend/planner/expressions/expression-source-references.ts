@@ -20,8 +20,7 @@ import {
 import type { Node, SourceFile } from "@tsonic/tsts";
 import type { TargetDiagnostic } from "@tsonic/target-api/artifacts";
 import type { CsharpExpression } from "../../target-ast/roslyn/index.js";
-import { unsupportedNodeDiagnostic } from "../diagnostics.js";
-import { requireCsharpIdentifier } from "../../../target-model/names/identifiers.js";
+import { requireCsharpIdentifier, unsupportedNodeDiagnostic } from "../diagnostics.js";
 import {
   getCsharpLocalBindingName,
 } from "../bindings/index.js";
