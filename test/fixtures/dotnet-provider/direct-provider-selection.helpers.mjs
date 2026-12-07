@@ -467,6 +467,7 @@ export function directProviderHost(options = {}) {
   const catalog = createCsharpProviderRelationCatalog([relations]);
   const bindings = uniqueBindings(relations);
   const nodeTypes = new Map(options.nodeTypes ?? []);
+  const storageTypes = new Map(options.storageTypes ?? []);
   const semanticTypes = new Map(options.semanticTypes ?? []);
   const signatureDeclarations = new Map(options.signatureDeclarations ?? []);
   const callEvidenceByNode = new Map(options.calls ?? []);
@@ -520,6 +521,12 @@ export function directProviderHost(options = {}) {
         resolveNode(node) {
           return nodeTypes.get(node);
         },
+        resolveStorage(node) {
+          return storageTypes.get(node);
+        },
+        nativeFlowTypes() {
+          return undefined;
+        },
         resolveType(type) {
           return semanticTypes.get(type);
         },
@@ -569,6 +576,9 @@ export function directProviderHost(options = {}) {
             },
             effectiveTypeArguments(type) {
               return options.effectiveTypeArguments?.get(type) ?? [];
+            },
+            selectIndexedAccess() {
+              return undefined;
             },
           }),
         });
