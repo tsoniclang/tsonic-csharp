@@ -12,7 +12,9 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const hostRoot = resolve(repoRoot, process.env.TSONIC_ROOT ?? "../tsonic");
 const fixtureFiles = name => pathToFileURL(resolve(hostRoot, "test/host-units/fixtures", name)).href;
 
-async function compileSource(text, entries, handoff, options = { kind: "record", fields: [] }) {
+const defaultOptions = { kind: "record", fields: [] };
+
+async function compileSource(text, entries, handoff, options = defaultOptions, { sources = {}, packages = {} } = {}) {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { analysisInput } = await import(fixtureFiles("front/analysis-input.mjs"));
   const fixture = await loadFrontFixture();
@@ -24,15 +26,23 @@ async function compileSource(text, entries, handoff, options = { kind: "record",
   const types = "/project/node_modules/@tsonic/csharp";
   const reference = { package: fixture.packageOf(provider), version: "1.0.0", moduleSpecifier: "./plugin.js", exportId: "primitive-types" };
   const snapshot = fixture.projectSnapshot({
-    sourceFiles: { "main.ts": source },
+    sourceFiles: { "main.ts": source, ...sources },
     libraries: [{ name: "lib.es5.d.ts", text: fixture.sdk.barebonesLibContent }],
     externalEntries: entries.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })),
     providerPackages: [{ root: provider, name: "@tsonic/target-csharp" }],
     semanticModules: [reference],
-    otherPackages: [{ root: types, name: semantics.packageName, modules: { "types.d.ts": ["declaration", "export type int = number;", true] } }],
-    extraFiles: { [`${types}/package.json`]: JSON.stringify({ name: semantics.packageName, version: "1.0.0", exports: {
-      ["./types.js"]: "./types.d.ts",
-    } }) },
+    otherPackages: [
+      { root: types, name: semantics.packageName, modules: { "types.d.ts": ["declaration", "export type int = number;", true] } },
+      ...Object.entries(packages).map(([name, text]) => ({
+        root: `/project/node_modules/${name}`, name, modules: { "index.ts": ["source", text, false] },
+      })),
+    ],
+    extraFiles: {
+      [`${types}/package.json`]: JSON.stringify({ name: semantics.packageName, version: "1.0.0", exports: { "./types.js": "./types.d.ts" } }),
+      ...Object.fromEntries(Object.keys(packages).map(name => [
+        `/project/node_modules/${name}/package.json`, JSON.stringify({ name, version: "1.0.0", types: "index.ts" }),
+      ])),
+    },
   });
   const extensions = createCheckerExtensions([{ reference, value: { kind: "semantics-module", value: semantics } }]);
   const actual = prepareImports({ navigationCapture: limits.navigationCapture }, snapshot.source.input);
@@ -40,13 +50,28 @@ async function compileSource(text, entries, handoff, options = { kind: "record",
   const previous = snapshot.nativeFacts;
   const carrierHolding = [...previous.carrierHolding, { carrier: "int32", holding: "in-place" }]
     .sort((left, right) => left.carrier < right.carrier ? -1 : 1);
-  return compilePreparedTarget({ extensions, limits, snapshot: { ...snapshot, source: actual.value, nativeFacts: {
+  const selection = { ...snapshot.selection, target: { ...snapshot.selection.target, options } };
+  return compilePreparedTarget({ extensions, limits, snapshot: { ...snapshot, selection, source: actual.value, nativeFacts: {
     carrierHolding,
     ...previous, integerOverflow: [
       { carrier: "int32", operation: "add", result: "int32", law: "wrap" },
       ...previous.integerOverflow.filter(row => row.carrier !== "int32" || row.operation !== "add"),
     ],
-  } } }, options, handoff);
+  } } }, handoff);
+}
+
+function runNative(artifact, driver) {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-scalar-emission-"));
+  writeFileSync(resolve(project, artifact.path), artifact.text);
+  writeFileSync(resolve(project, "Test.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
+<OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
+<TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup></Project>`);
+  writeFileSync(resolve(project, "Program.cs"), driver);
+  return execFileSync("dotnet", ["run", "--configuration", "Release", "--nologo", "--disable-build-servers"], {
+    cwd: project, encoding: "utf8", env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" },
+  }).trim();
 }
 
 test("the scalar C# planner consumes a genuine Host program and preserves integer laws in a checked project", async () => {
@@ -70,19 +95,41 @@ export function readAnswer() { return answer; }`, ["total", "count", "add", "rea
   assert.match(generated, /public static int add\(int \w+, int \w+\)/u);
   assert.match(generated, /public static long readAnswer\(\)/u);
   assert.match(generated, /unchecked\(/u);
-  const parent = resolve(repoRoot, ".temp");
-  mkdirSync(parent, { recursive: true });
-  const project = mkdtempSync(resolve(parent, "host-scalar-emission-"));
-  writeFileSync(resolve(project, artifact.path), generated);
-  writeFileSync(resolve(project, "Test.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
-<OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
-<TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup></Project>`);
-  writeFileSync(resolve(project, "Program.cs"), `
+  const output = runNative(artifact, `
 System.Console.WriteLine($"{Module.total()}:{Module.readAnswer()}:{Module.count(3)}:{Module.count(0)}:{Module.add(int.MaxValue, 1)}");`);
-  const output = execFileSync("dotnet", ["run", "--configuration", "Release", "--nologo", "--disable-build-servers"], {
-    cwd: project, encoding: "utf8", env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" },
-  });
-  assert.equal(output.trim(), "42:42:3:0:-2147483648");
+  assert.equal(output, "42:42:3:0:-2147483648");
+});
+
+test("the C# receiver uses eager scalar dependencies in the completed Host module order", async () => {
+  const program = `
+import { read } from "./values.js";
+import type { Result } from "types-dependency";
+export type ImportedResult = Result;
+const captured: int = read() + 22;
+export function total(): int { return captured; }`;
+  const dependencies = {
+    sources: { "values.ts": `import type { int } from "@tsonic/csharp/types.js";
+      const initial: int = 20;
+      export function read(): int { return initial; }` },
+    packages: { "types-dependency": `import type { int } from "@tsonic/csharp/types.js";
+      import "./missing.js";
+      export type Result = int;` },
+  };
+  let initializationCount = 0;
+  const emit = (completed, options) => {
+    initializationCount = completed.index.initialization.modules.length;
+    return emitScalarTarget(completed, options);
+  };
+  const result = await compileSource(program, ["total"], emit, defaultOptions, dependencies);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.equal(initializationCount, 2);
+  const [artifact] = result.value.artifacts;
+  assert.equal(runNative(artifact, "System.Console.WriteLine(Module.total());"), "42");
+
+  const eager = await compileSource('import "types-dependency";\n' + program, ["total"], () =>
+    assert.fail("source refusal in an eager dependency must not invoke the receiver"), defaultOptions, dependencies);
+  assert.equal(eager.kind, "refused");
+  assert.deepEqual(eager.diagnostics.map(row => row.code.rendered), ["TS2882"]);
 });
 
 test("source refusal never invokes the receiver and unsupported scalar target inputs never emit", async () => {

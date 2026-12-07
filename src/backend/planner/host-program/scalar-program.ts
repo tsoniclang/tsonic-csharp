@@ -1,5 +1,5 @@
 import type { HostProgram } from "@tsonic/host";
-import type { CsharpCompilationUnit, CsharpExpression, CsharpTypeMember } from "../../target-ast/roslyn/index.js";
+import type { CsharpCompilationUnit, CsharpExpression, CsharpStatement, CsharpTypeMember } from "../../target-ast/roslyn/index.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
 import { planScalarBody, scalarTypeSpelling } from "./scalar-body.js";
 import type { ScalarBodyPlan } from "./scalar-body.js";
@@ -35,29 +35,24 @@ function available(stem: string, used: Set<string>): string {
 
 export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
   const { index } = program;
-  const [initialization] = index.initialization.modules;
-  const readyModules = program.modules.filter(module => module.bodies.some(body => body.kind === "selected"));
-  const [module] = readyModules;
-  if (readyModules.length !== 1 || module === undefined || index.initialization.modules.length !== 1 ||
-    initialization === undefined || initialization.provided !== 0 || !closed(initialization.instance) ||
-    module.module !== index.initialization.entry)
-    return declined("single-module scalar initialization");
-
-  const selected = module.bodies.filter(body => body.kind === "selected");
+  const selectedModules = new Set<HostProgram["modules"][number]["module"]>();
   const ready = new Map<Instance["body"], Body>();
-  for (const body of selected) {
+  for (const module of program.modules) for (const body of module.bodies) {
+    if (body.kind !== "selected") continue;
     if (!closed(body.instance) || ready.has(body.instance.body)) return declined("scalar selected instance", body.mir.blocks[0]?.origin);
     ready.set(body.instance.body, body);
+    selectedModules.add(module.module);
   }
 
   const moduleClass = "Module";
-  const moduleRecord = index.modules.find(record => record.module === module.module);
-  if (moduleRecord === undefined) throw new Error("A selected module must carry its checked declaration list.");
-  const ownedDefinitions = new Set(moduleRecord.items.map(item => item.definition));
+  const ownedDefinitions = new Set<Definition>();
+  for (const module of index.modules) if (selectedModules.has(module.module)) {
+    for (const item of module.items) ownedDefinitions.add(item.definition);
+  }
   const used = new Set([moduleClass]);
   const exposed = new Map<Instance["body"], string>();
   for (const entry of index.initialization.external) {
-    if (entry.module !== module.module || entry.definitions.length !== 1 || entry.storage.length !== 0)
+    if (!selectedModules.has(entry.module) || entry.definitions.length !== 1 || entry.storage.length !== 0)
       return declined("scalar external callable entry");
     const [definition] = entry.definitions;
     const candidates = index.initialization.entries.filter(execution =>
@@ -71,17 +66,14 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
     exposed.set(execution.instance.body, name);
   }
 
-  const initializer = ready.get(initialization.instance.body);
-  if (initializer === undefined) return declined("selected module initializer");
   const candidates = new Map<Instance["body"], Candidate>();
-  for (const body of selected) {
-    if (body === initializer) continue;
+  for (const body of ready.values()) {
     const exterior = exposed.get(body.instance.body);
     candidates.set(body.instance.body, { name: exterior ?? available("body", used), body, exposed: exterior !== undefined });
   }
 
   const definitions = new Map<Definition, { readonly name: string; readonly type: string }>();
-  for (const body of selected) {
+  for (const body of ready.values()) {
     for (const place of body.mir.places) {
       if (place.base.kind !== "static") continue;
       const declaration = place.base.definition;
@@ -109,7 +101,7 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
         const actual = call.callee;
         const instance = actual.kind === "direct" ? actual.resolution.activation
           : actual.kind === "body" && actual.captures.length === 0 ? actual.instance : null;
-        if (instance === null || !closed(instance)) return null;
+      if (instance === null || !closed(instance)) return null;
         const target = candidates.get(instance.body);
         if (target === undefined || target.body.mir.entries.length !== 1 ||
           target.body.mir.entries[0]?.provided !== call.arguments.length) return null;
@@ -118,18 +110,30 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
     });
   }
 
-  const init = bodyOf(initializer);
-  if (init.kind !== "complete") return init;
-  if (init.returnType.kind !== "PredefinedType" || init.returnType.name !== "void") return declined("scalar module completion");
+  const initializers = new Set<Instance["body"]>();
+  const startup: CsharpStatement[] = [];
+  for (const execution of index.initialization.modules) {
+    const identity = execution.instance.body;
+    const entry = candidates.get(identity);
+    if (entry === undefined || entry.exposed || !closed(execution.instance) || execution.provided !== 0 || initializers.has(identity))
+      return declined("selected scalar module initializer", entry?.body.mir.blocks[0]?.origin);
+    initializers.add(identity);
+    startup.push({ kind: "ExpressionStatement", expression: {
+      kind: "InvocationExpression", callee: identifier(entry.name), arguments: [],
+    } });
+  }
+  if (startup.length === 0) return declined("selected scalar module initialization");
   const members: CsharpTypeMember[] = [];
   for (const field of definitions.values()) members.push({
     kind: "FieldDeclaration", name: field.name, modifiers: ["private", "static"],
     type: { kind: "PredefinedType", name: field.type },
   });
-  members.push({ kind: "StaticConstructorDeclaration", name: moduleClass, body: init.block });
-  for (const row of candidates.values()) {
+  members.push({ kind: "StaticConstructorDeclaration", name: moduleClass, body: { kind: "Block", statements: startup } });
+  for (const [identity, row] of candidates) {
     const plan = bodyOf(row.body);
     if (plan.kind !== "complete") return plan;
+    if (initializers.has(identity) && (plan.returnType.kind !== "PredefinedType" || plan.returnType.name !== "void" || plan.parameters.length !== 0))
+      return declined("scalar module completion", row.body.mir.blocks[0]?.origin);
     members.push(method(row, plan));
   }
   return { kind: "complete", syntax: { kind: "CompilationUnit", usings: [], members: [{
