@@ -1,13 +1,16 @@
 import type { Node } from "@tsonic/tsts";
 import type { TargetDiagnostic } from "@tsonic/target-api/artifacts";
-import type { CsharpAssignmentLocation } from "../../../../policy/operations/operators/assignment-location.js";
+import type { CsharpResolvedBinaryOperation } from "../../../../analysis/operations/index.js";
 import type { CsharpExpression, CsharpTypeNode } from "../../../target-ast/roslyn/index.js";
 import { allocateExpressionTemp, type DestructuringPlannerState } from "../../bindings/binding-state.js";
 import { unsupportedNodeDiagnostic } from "../../diagnostics.js";
 
+type AssignmentLocation = Extract<CsharpResolvedBinaryOperation["targetOperation"],
+  { readonly kind: "bigint-call" | "closed-value-coalesce" }>["location"];
+
 export function planCsharpAssignmentLocation(
   node: Node,
-  selection: CsharpAssignmentLocation,
+  selection: AssignmentLocation,
   left: CsharpExpression,
   resultType: CsharpTypeNode,
   diagnostics: TargetDiagnostic[],
