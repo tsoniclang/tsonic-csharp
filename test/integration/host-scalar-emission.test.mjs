@@ -104,9 +104,8 @@ test("the C# receiver uses eager scalar dependencies in the completed Host modul
   const program = `
 import { read } from "./values.js";
 import type { Result } from "types-dependency";
-export type ImportedResult = Result;
 const captured: int = read() + 22;
-export function total(): int { return captured; }`;
+export function total(): Result { return captured; }`;
   const dependencies = {
     sources: { "values.ts": `import type { int } from "@tsonic/csharp/types.js";
       const initial: int = 20;
@@ -118,6 +117,11 @@ export function total(): int { return captured; }`;
   let initializationCount = 0;
   const emit = (completed, options) => {
     initializationCount = completed.index.initialization.modules.length;
+    const entry = completed.index.initialization.external.find(row => row.name === "total");
+    const body = completed.modules.flatMap(module => module.bodies)
+      .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const signature = completed.index.types.signatures[body.tir.signature];
+    assert.equal(completed.index.types.terms[signature.result].primitive, "int32");
     return emitScalarTarget(completed, options);
   };
   const result = await compileSource(program, ["total"], emit, defaultOptions, dependencies);
