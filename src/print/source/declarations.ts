@@ -197,8 +197,9 @@ function printMethodLines(method: CsharpMethodDeclaration, context: CsharpPrintC
   const typeParameters = context.printTypeParameters(method.typeParameters);
   const constraintLines = context.printTypeParameterConstraintLines(method.typeParameters);
   const parameters = method.parameters.map(context.printParameter).join(", ");
+  const returnType = (method.returnRef === undefined ? "" : method.returnRef + " ") + context.printType(method.returnType);
   if (method.body === undefined) {
-    const header = `${modifiers}${context.printType(method.returnType)} ${qualifier}${method.name}${typeParameters}(${parameters})`;
+    const header = `${modifiers}${returnType} ${qualifier}${method.name}${typeParameters}(${parameters})`;
     const signature = [header, ...constraintLines];
     return [...context.printAttributes(method.attributes), ...typeParameterShadowingPragma(method, "disable"),
       ...signature.slice(0, -1), `${signature[signature.length - 1]};`, ...typeParameterShadowingPragma(method, "restore")];
@@ -206,7 +207,7 @@ function printMethodLines(method: CsharpMethodDeclaration, context: CsharpPrintC
   return [
     ...context.printAttributes(method.attributes),
     ...typeParameterShadowingPragma(method, "disable"),
-    `${modifiers}${context.printType(method.returnType)} ${qualifier}${method.name}${typeParameters}(${parameters})`,
+    `${modifiers}${returnType} ${qualifier}${method.name}${typeParameters}(${parameters})`,
     ...constraintLines,
     ...typeParameterShadowingPragma(method, "restore"),
     "{",

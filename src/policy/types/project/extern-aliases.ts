@@ -152,11 +152,8 @@ function csharpApplyExternAliasToConstraint(
   constraint: TargetConstraint,
   specifier: CsharpExternAliasSpecifier,
 ): TargetConstraint {
-  return constraint.kind === "implements" && constraint.typeArguments !== undefined
-    ? {
-        ...constraint,
-        typeArguments: constraint.typeArguments.map((argument) => csharpApplyExternAliasToTargetType(argument, specifier)),
-      }
+  return constraint.kind === "implements"
+    ? { ...constraint, contract: csharpApplyExternAliasToTargetType(constraint.contract, specifier) }
     : constraint;
 }
 

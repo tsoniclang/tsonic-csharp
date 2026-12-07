@@ -118,12 +118,7 @@ export function substituteTargetConstraint(
   constraint: TargetConstraint,
   substitutions: ReadonlyMap<string, TargetTypeRef>,
 ): TargetConstraint {
-  return constraint.kind === "implements" &&
-      constraint.typeArguments !== undefined
-    ? {
-        ...constraint,
-        typeArguments: constraint.typeArguments.map((argument) =>
-          substituteTargetTypeParameters(argument, substitutions)),
-      }
+  return constraint.kind === "implements"
+    ? { ...constraint, contract: substituteTargetTypeParameters(constraint.contract, substitutions) }
     : constraint;
 }

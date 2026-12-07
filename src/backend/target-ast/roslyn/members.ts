@@ -65,6 +65,7 @@ export interface CsharpStaticConstructorDeclaration {
 }
 
 export interface CsharpMethodDeclaration {
+  readonly returnRef?: "ref" | "ref readonly";
   readonly kind: "MethodDeclaration";
   readonly shadowsEnclosingTypeParameter?: true;
   readonly explicitInterface?: CsharpTypeNode;

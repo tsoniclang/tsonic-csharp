@@ -78,6 +78,7 @@ export type CsharpProviderArgumentMapping =
 export type CsharpSelectedTargetCall =
   | CsharpSelectedTargetCallBase & {
       readonly origin: "provider";
+      readonly targetBindingArguments: readonly CsharpSelectedTargetMethodTypeArgument[];
       readonly relation: Extract<
         CsharpProviderTargetRelation,
         { readonly kind: "signature" }

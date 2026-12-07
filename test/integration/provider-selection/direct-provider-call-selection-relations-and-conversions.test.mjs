@@ -22,6 +22,12 @@ import {
 import {
   instantiateCsharpProviderCall,
 } from "../../../dist/policy/operations/members/index.js";
+import { translateSelectedTargetCall } from "../../../dist/backend/planner/expressions/target-members/selected-call/target.js";
+import { planCsharpOptionalReceiverChain } from "../../../dist/backend/planner/expressions/target-members/selected-call/optional-chain.js";
+import { printCsharpCompilationUnit } from "../../../dist/print/source/printer.js";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   csharpNullableReferenceTargetType,
   csharpNullableValueTargetType,
@@ -637,7 +643,7 @@ test("provider constructor and interface constraints retain the selected type wi
   const implementing = createConstrainedMethodFixture(
     {
       kind: "implements",
-      contract: contractType.id,
+      contract: contractType,
     },
     implementingType,
     {
@@ -656,7 +662,7 @@ test("provider constructor and interface constraints retain the selected type wi
   const unrelated = createConstrainedMethodFixture(
     {
       kind: "implements",
-      contract: contractType.id,
+      contract: contractType,
     },
     concreteType,
     {
@@ -747,6 +753,96 @@ function createConstrainedMethodFixture(
     ...options,
   });
 }
+
+test("Roslyn calls the selected static slot and cannot reselect a decoy overload", context => {
+  const type = name => csharpTargetNamedType("Fixture." + name, undefined, { kind: "named", namespace: ["Fixture"], name });
+  const base = resolve(".temp");
+  mkdirSync(base, { recursive: true });
+  const directory = mkdtempSync(resolve(base, "bound-member-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(resolve(directory, "test.csproj"), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>');
+  writeFileSync(resolve(directory, "Api.cs"), `namespace Fixture;
+public interface ISlot { static abstract int Create(); }
+public class Good : ISlot { public static int Create() => 7; }
+public class Explicit : ISlot { static int ISlot.Create() => 7; public static int Create() => 91; }
+public class Other { public static int Create() => 91; }
+public interface IRefSlot { static abstract ref int Create(); }
+public interface IReadSlot { static abstract ref readonly int Create(); }
+public class Cell : IRefSlot, IReadSlot { public static int Value=7; static ref int IRefSlot.Create()=>ref Value; static ref readonly int IReadSlot.Create()=>ref Value; }
+public class Optional { public static int Reads, Args; public static Optional Read(bool present) { ++Reads; return present ? new Optional() : null; } public static string Arg(){ ++Args; return ""; } public int Choose<T>(string value) where T : struct => 7; public int Choose<T>(object value) => 91; }
+public struct Counter { public int Value; public int Choose<T>(string value) where T : struct => ++Value; public int Choose<T>(object value) => 91; }
+public class Api { public static int Default<T>(decimal price = 12345678901234567890.120M) where T : struct => decimal.GetBits(price)[3] >> 16; public static int Default<T>() => 91; public static int Choose<T>(string value) where T : struct => 7; public static int Choose<T>(object value) => 91; }
+`);
+  for (const [name, dispatch, argument, expected] of [
+    ["implicit", true, type("Good"), 7], ["explicit", true, type("Explicit"), 7], ["unrelated", true, type("Other"), "CS0311"],
+    ["cell", true, type("Cell"), 13], ["read-cell", true, type("Cell"), 7], ["cannot-write", true, type("Cell"), "CS8331"],
+    ["optional", false, csharpSourcePrimitiveTargetType("int32"), 721], ["struct-storage", false, csharpSourcePrimitiveTargetType("int32"), 1], ["struct-temporary", false, csharpSourcePrimitiveTargetType("int32"), 1],
+    ["omitted", false, csharpSourcePrimitiveTargetType("int32"), 3], ["bad-default", false, csharpStringTargetType(), "CS0453"],
+    ["eligible", false, csharpSourcePrimitiveTargetType("int32"), 7], ["ineligible", false, csharpStringTargetType(), "CS0453"],
+  ]) {
+    const selectedType = {};
+    const int32 = csharpSourcePrimitiveTargetType("int32");
+    const optional = name === "optional";
+    const counter = name.startsWith("struct-");
+    const omitted = name === "omitted" || name === "bad-default";
+    const returnRef = name === "cell" ? "ref" : name === "read-cell" || name === "cannot-write" ? "ref readonly" : undefined;
+    const slot = returnRef === "ref" ? "IRefSlot" : returnRef === "ref readonly" ? "IReadSlot" : "ISlot";
+    const member = { ...providerMethod({ static: !counter && !optional, returnType: int32, ...(dispatch ? {
+      id: "Fixture." + slot + ".Create()", declaringType: type(slot), targetName: "Create",
+      csharpInvocation: { kind: "static-member", operation: "call", receiver: { kind: "invocation-type-argument", index: 0 } },
+    } : {
+      id: omitted ? "Fixture.Api.Default<T>(decimal)" : optional ? "Fixture.Optional.Choose<T>(string)" : counter ? "Fixture.Counter.Choose<T>(string)" : "Fixture.Api.Choose<T>(string)", declaringType: type(counter ? "Counter" : optional ? "Optional" : "Api"), targetName: omitted ? "Default" : "Choose",
+      typeParameters: [{ identity: "T", name: "T", constraints: [{ kind: "value-type" }, { kind: "constructible" }] }],
+      parameters: omitted ? [{ ...targetParameter("price", csharpSourcePrimitiveTargetType("decimal"), { optional: true }),
+        defaultValue: { kind: "source-primitive", name: "decimal", value: "12345678901234567890.120" } }] : [targetParameter("value", csharpStringTargetType())],
+      ...(counter || optional ? {} : { csharpInvocation: { kind: "static-member", operation: "call", receiver: { kind: "declaring-type" } } }),
+    }) }), ...(returnRef === undefined ? {} : { csharpReturnPassing: returnRef === "ref" ? "byref-readwrite" : "byref-readonly" }) };
+    const actual = createCallFixture({ declaration: counter || optional ? providerDeclaration() : providerDeclaration({ memberId: null, memberStatic: null, memberKey: null }),
+      member, ...(counter ? { binding: providerBinding({ id: "Fixture.Counter", kind: "struct" }), receiverTarget: type("Counter") } : optional ? { binding: providerBinding({ id: "Fixture.Optional" }), receiverTarget: type("Optional") } : { receiver: false }), methodTypeArguments: [{ selectedType }], additionalSemanticTypes: [[selectedType, argument]],
+      ...(dispatch ? { invocationTypeParameters: [{ sourceTypeParameterIndex: 0, targetTypeParameterIndex: 0 }], selectedTypeParameterCount: 1 }
+        : omitted ? { sourceParameters: [sourceParameter({ selectedType: {}, acceptsOmission: true })], argumentExpressions: [], bindings: [],
+          sourceParametersRelations: [parameterRelation({ sourceAcceptsOmission: true, targetAcceptsOmission: true })] }
+          : { sourceArgumentTargets: [csharpStringTargetType()] }) });
+    const selected = selectCsharpProviderCall(actual.host, actual.call, actual.sourceFile);
+    assert.equal(selected.kind, "resolved");
+    const generatedMethods = new Map();
+    const input = { scope: { generatedMethods }, names: { temporaryName: value => value }, program: {
+      source: { ast: { is: { IsNewExpression: () => false, IsCallExpression: () => false }, pos: () => 3, end: () => 9 } }, operations: { call: () => undefined, nativeRefReturn: () => ({ kind: "not-native" }), property: () => undefined } } };
+    const diagnostics = [];
+    const invoke = (method, args = []) => ({ kind: "InvocationExpression", callee: { kind: "SimpleMemberAccessExpression",
+      receiver: { kind: "IdentifierName", name: "Optional" }, name: method }, arguments: args.map(expression => ({ kind: "Argument", expression })) });
+    const receiverExpression = () => optional ? invoke("Read", [{ kind: "IdentifierName", name: "present" }])
+      : !counter ? assert.fail("no instance receiver") : name === "struct-storage" ? { kind: "IdentifierName", name: "counter" }
+        : { kind: "ObjectCreationExpression", type: { kind: "IdentifierName", name: "Counter" }, arguments: [] };
+    const argumentExpression = () => ({ expression: optional ? invoke("Arg") : { kind: "LiteralExpression", value: "arg" } });
+    const translate = (node, context, expressions, args) => translateSelectedTargetCall(node, actual.source, selected.call,
+      actual.sourceFile, context, diagnostics, expressions, args);
+    if (optional) input.program.operations.call = node => node === actual.call ? { target: selected, jsValue: { kind: "not-applicable" },
+      optionalReceiver: { expression: actual.source.sourceReceiver.expression, guard: true, type: type("Optional"),
+        storage: csharpNullableReferenceTargetType(type("Optional")) }, selectedResultType: csharpNullableValueTargetType(int32) } : undefined;
+    const expression = optional ? planCsharpOptionalReceiverChain(actual.call, actual.sourceFile, input, diagnostics,
+      receiverExpression, argumentExpression, translate).expression : translate(actual.call, input, receiverExpression, argumentExpression);
+    assert.deepEqual(diagnostics, []);
+    const output = printCsharpCompilationUnit({ kind: "CompilationUnit", usings: [], members: [
+      { kind: "NamespaceDeclaration", name: "Fixture", members: [{ kind: "ClassDeclaration", name: "Selected", modifiers: ["public", "static"],
+        members: [...generatedMethods.values(), { kind: "MethodDeclaration", name: "Run", modifiers: ["public", "static"],
+          returnRef, returnType: optional ? { kind: "NullableType", inner: { kind: "PredefinedType", name: "int" } } : { kind: "PredefinedType", name: "int" }, parameters: optional ? [{ name: "present", type: { kind: "PredefinedType", name: "bool" } }] : name === "struct-storage" ? [{ name: "counter", type: { kind: "IdentifierName", name: "Counter" }, passing: "ref" }] : [],
+          body: { kind: "Block", statements: [{ kind: "ReturnStatement", expression, byRef: returnRef !== undefined }] } }] }] }] });
+    writeFileSync(resolve(directory, "Selected.cs"), output);
+    const main = optional ? "if (Selected.Run(false) != null) throw new System.Exception(); System.Console.WriteLine(100 * Selected.Run(true) + 10 * Optional.Reads + Optional.Args);" : name === "struct-storage" ? "var counter = new Counter(); Selected.Run(ref counter); System.Console.WriteLine(counter.Value);" : name === "cell" || name === "cannot-write"
+      ? "Selected.Run() = 13; System.Console.WriteLine(Cell.Value);" : "System.Console.WriteLine(Selected.Run());";
+    writeFileSync(resolve(directory, "Main.cs"), "namespace Fixture; class Program { static void Main() { " + main + " } }");
+    const run = spawnSync("dotnet", ["run", "--project", "test.csproj", "--verbosity", "quiet"], { cwd: directory, encoding: "utf8" });
+    const log = run.stdout + run.stderr;
+    if (typeof expected === "number") {
+      assert.equal(run.status, 0, name + ": " + log);
+      assert.equal(run.stdout.trim().split(/\r?\n/).at(-1), String(expected), name);
+    } else {
+      assert.notEqual(run.status, 0, name);
+      assert.match(log, new RegExp(expected), name + ": " + log);
+    }
+  }
+});
 
 function createCallFixture(options = {}) {
   const declaration = options.declaration ?? providerDeclaration();

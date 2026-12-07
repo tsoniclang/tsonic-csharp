@@ -94,7 +94,7 @@ export type TargetTypeRef =
   | { readonly kind: "target-specific"; readonly target: string; readonly name: string; readonly payloadId?: string };
 
 export type TargetConstraint =
-  | { readonly kind: "implements"; readonly contract: string; readonly typeArguments?: readonly TargetTypeRef[] }
+  | { readonly kind: "implements"; readonly contract: TargetTypeRef }
   | { readonly kind: "value-type" }
   | { readonly kind: "reference-type" }
   | { readonly kind: "constructible" }
@@ -303,9 +303,15 @@ export interface CsharpTargetUnsupportedDefaultValueFact {
   readonly evidence?: readonly { readonly message: string }[];
 }
 
+export type DotnetParameterDefaultValue =
+  | { readonly kind: "null" }
+  | { readonly kind: "string"; readonly value: string }
+  | { readonly kind: "source-primitive"; readonly name: SourcePrimitiveKind; readonly value: string | boolean }
+  | { readonly kind: "enum"; readonly value: string; readonly fieldName?: string };
+
 export interface CsharpTargetParameter extends TargetParameter {
   readonly csharpSequenceHolePolicy?: "number-nan";
-  readonly defaultValue?: unknown;
+  readonly defaultValue?: DotnetParameterDefaultValue;
   readonly unsupportedDefaultValue?: CsharpTargetUnsupportedDefaultValueFact;
   readonly attributes?: readonly CsharpTargetAttributeFact[];
   readonly unsupportedAttributes?: readonly CsharpTargetUnsupportedAttributeFact[];

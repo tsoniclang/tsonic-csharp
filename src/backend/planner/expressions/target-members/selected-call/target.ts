@@ -2,9 +2,10 @@ import { csharpObjectShapeProjectionMethodName } from "../../../../../target-mod
 import { targetTypeRefEquals } from "../../../../../target-model/types/equality.js";
 import { csharpTypeFromTargetTypeRef } from "../../../types/target-types.js";
 import { renderSelectedCsharpTargetMethodTypeArguments } from "../../selected-method-type-arguments.js";
-import { sourceCallIsOptional, translateArrayCreationCall } from "./helpers.js";
+import { selectedMemberExpression, sourceCallIsOptional, translateArrayCreationCall } from "./helpers.js";
 import { translateCsharpSelectedReceiver } from "../../receivers.js";
 import { translateSelectedTargetArguments } from "./arguments.js";
+import { planBoundMemberCall, requiresBoundMember } from "./bound-member.js";
 import { unsupportedNodeDiagnostic } from "../../../diagnostics.js";
 import type { CallArgumentPlanner, ExpressionPlanner } from "../../expression-planner-types.js";
 import type { CsharpArgument, CsharpExpression } from "../../../../target-ast/roslyn/index.js";
@@ -152,10 +153,23 @@ export function translateSelectedTargetCall(
       diagnostics,
     );
   }
-  if (
-    selection.targetMember.csharpInvocation?.kind ===
-      "static-member"
-  ) {
+  const invocation = selection.targetMember.csharpInvocation;
+  if (selection.origin === "provider" && requiresBoundMember(selection)) {
+    const methodArguments = renderSelectedCsharpTargetMethodTypeArguments(selection, node, sourceFile, input, diagnostics);
+    if (methodArguments === undefined) return undefined;
+    let receiver: { readonly expression: CsharpExpression; readonly source: Node } | undefined;
+    if (selection.receiver.kind === "instance") {
+      if (source.sourceReceiver === undefined || sourceCallIsOptional(input, source)) {
+        diagnostics.push(unsupportedNodeDiagnostic(node, "A bound instance call needs its evaluated present receiver."));
+        return undefined;
+      }
+      const expression = translateCsharpSelectedReceiver(source.sourceReceiver, sourceFile, input, diagnostics, planExpression);
+      if (expression === undefined) return undefined;
+      receiver = { expression, source: source.sourceReceiver.expression };
+    }
+    return planBoundMemberCall(node, selection, methodArguments, arguments_, receiver, input, diagnostics);
+  }
+  if (invocation?.kind === "static-member") {
     return translateStaticMemberCall(
       node,
       selection,
@@ -196,85 +210,17 @@ function translateStaticMemberCall(
   if (invocation?.kind !== "static-member") {
     return undefined;
   }
-  const receiverTargetType = invocation.receiver.kind === "declaring-type"
-    ? member.declaringType
-    : selection.targetInvocationTypeArguments[invocation.receiver.index]
-      ?.targetType;
-  const receiverType = receiverTargetType === undefined
-    ? undefined
-    : csharpTypeFromTargetTypeRef(receiverTargetType, input.scope.typeParameterNames);
-  const expectedInvocationArity = invocation.receiver.kind ===
-      "invocation-type-argument"
-    ? 1
-    : 0;
-  if (
-    receiverType === undefined ||
-    selection.targetInvocationTypeArguments.length !== expectedInvocationArity ||
-    (invocation.receiver.kind === "invocation-type-argument" &&
-      invocation.receiver.index !== 0)
-  ) {
-    diagnostics.push(unsupportedNodeDiagnostic(
-      node,
-      "The selected static operation has no exact renderable receiver type.",
-    ));
+  const receiver = member.declaringType === undefined ? undefined
+    : csharpTypeFromTargetTypeRef(member.declaringType, input.scope.typeParameterNames);
+  if (receiver === undefined || invocation.receiver.kind !== "declaring-type" || selection.targetInvocationTypeArguments.length !== 0) {
+    diagnostics.push(unsupportedNodeDiagnostic(node, "The selected static operation needs its exact declaring type."));
     return undefined;
   }
-  const access: CsharpExpression = {
-    kind: "SimpleMemberAccessExpression",
-    receiver: receiverType,
-    name: member.targetName,
-  };
-  if (invocation.operation === "call") {
-    const typeArguments = renderSelectedCsharpTargetMethodTypeArguments(
-      selection,
-      node,
-      sourceFile,
-      input,
-      diagnostics,
-    );
-    if (typeArguments === undefined) {
-      return undefined;
-    }
-    return {
-      kind: "InvocationExpression",
-      callee: typeArguments.length === 0
-        ? access
-        : {
-            kind: "SimpleMemberAccessExpression",
-            receiver: receiverType,
-            name: member.targetName,
-            typeArguments,
-          },
-      arguments: arguments_,
-    };
-  }
-  if (invocation.operation === "property-get") {
-    if (arguments_.length === 0 && invocation.valueParameterIndex === undefined) {
-      return access;
-    }
-  } else {
-    const valueIndex = invocation.valueParameterIndex;
-    const value = valueIndex === undefined ? undefined : arguments_[valueIndex];
-    if (
-      arguments_.length === 1 &&
-      valueIndex === 0 &&
-      value !== undefined &&
-      value.passing === undefined
-    ) {
-      return {
-        kind: "AssignmentExpression",
-        left: access,
-        operatorToken: {
-          kind: invocation.operation === "event-add"
-            ? "PlusEqualsToken"
-            : invocation.operation === "event-remove"
-              ? "MinusEqualsToken"
-              : "EqualsToken",
-        },
-        right: value.expression,
-      };
-    }
-  }
+  const types = invocation.operation === "call"
+    ? renderSelectedCsharpTargetMethodTypeArguments(selection, node, sourceFile, input, diagnostics) : [];
+  if (types === undefined) return undefined;
+  const expression = selectedMemberExpression(receiver, member.targetName, types, arguments_, invocation);
+  if (expression !== undefined) return expression;
   diagnostics.push(unsupportedNodeDiagnostic(
     node,
     "The selected static operation arguments contradict its exact call/property/event contract.",

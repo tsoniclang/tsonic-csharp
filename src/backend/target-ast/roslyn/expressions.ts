@@ -8,7 +8,7 @@ export type CsharpExpression =
       readonly value: string | number | boolean | null;
       readonly stringStyle?: "raw";
     }
-  | { readonly kind: "NumericLiteralExpression"; readonly value: number; readonly suffix?: "F" | "D" | "M" }
+  | { readonly kind: "NumericLiteralExpression"; readonly value: number | string; readonly suffix?: "F" | "D" | "M" }
   | { readonly kind: "IntegerLiteralExpression"; readonly digits: string; readonly suffix: "L" | "UL" }
   | { readonly kind: "CharacterLiteralExpression"; readonly value: string }
   | { readonly kind: "InterpolatedStringExpression"; readonly parts: readonly CsharpInterpolatedStringPart[] }

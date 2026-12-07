@@ -157,3 +157,18 @@ export function translateArrayCreationCall(
     elements: [],
   };
 }
+
+export function selectedMemberExpression(
+  receiver: CsharpExpression, name: string, typeArguments: readonly CsharpTypeNode[],
+  args: readonly CsharpArgument[], invocation: Extract<CsharpTargetMember["csharpInvocation"], { readonly kind: "static-member" }> | undefined,
+): CsharpExpression | undefined {
+  const access: CsharpExpression = { kind: "SimpleMemberAccessExpression", receiver, name,
+    ...(typeArguments.length === 0 ? {} : { typeArguments }) };
+  if (invocation === undefined || invocation.operation === "call") return { kind: "InvocationExpression", callee: access, arguments: args };
+  if (invocation.operation === "property-get") return args.length === 0 && invocation.valueParameterIndex === undefined ? access : undefined;
+  const [value] = args;
+  if (invocation.valueParameterIndex !== 0 || args.length !== 1 || value === undefined || value.passing !== undefined) return undefined;
+  return { kind: "AssignmentExpression", left: access, right: value.expression, operatorToken: {
+    kind: invocation.operation === "event-add" ? "PlusEqualsToken" : invocation.operation === "event-remove" ? "MinusEqualsToken" : "EqualsToken",
+  } };
+}

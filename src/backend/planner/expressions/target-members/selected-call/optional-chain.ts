@@ -1,3 +1,4 @@
+import { requiresBoundMember } from "./bound-member.js";
 import type { Node, SourceFile } from "@tsonic/tsts";
 import type { TargetDiagnostic } from "@tsonic/target-api/artifacts";
 import type { CsharpCallClassification } from "../../../../../analysis/operations/index.js";
@@ -47,7 +48,7 @@ export function planCsharpOptionalReceiverChain(
     !targetTypeRefEquals(entry.classification.sourceResult.nativeType, entry.classification.sourceResult.selectedType));
   if (!chain.some(entry => entry.selected.guard) ||
     !nativeAbsenceBranch && !resultProjection && !chain.some(entry => entry.classification.target?.kind === "resolved" &&
-      entry.classification.target.call.receiver.kind === "target-parameter")) {
+      (entry.classification.target.call.receiver.kind === "target-parameter" || requiresBoundMember(entry.classification.target.call)))) {
     return { handled: false };
   }
   if (chain[chain.length - 1]?.selected.guard !== true) {

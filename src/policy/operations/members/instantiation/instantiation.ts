@@ -216,6 +216,7 @@ export function instantiateCsharpProviderCall(
     call: {
       relation,
       origin: "provider",
+      targetBindingArguments: bindingArguments,
       targetMember,
       receiver: relation.receiver,
       targetMethodTypeArguments: methodArguments,

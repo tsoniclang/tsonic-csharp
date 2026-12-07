@@ -34,7 +34,11 @@ function printRawStringLiteral(value: string): string {
   return `${delimiter}\n${value}\n${delimiter}`;
 }
 
-export function printNumericLiteral(value: number, suffix: "F" | "D" | "M" | undefined): string {
+export function printNumericLiteral(value: number | string, suffix: "F" | "D" | "M" | undefined): string {
+  if (typeof value === "string") {
+    if (!/^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/u.test(value)) throw new Error("Invalid native numeric literal digits.");
+    return value + (suffix ?? "");
+  }
   if (!Number.isFinite(value)) {
     throw new Error("C# numeric literals require finite values.");
   }

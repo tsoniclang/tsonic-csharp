@@ -404,14 +404,5 @@ function implementedConstraintType(
   constraint: Extract<TargetConstraint, { readonly kind: "implements" }>,
   substitutions: ReadonlyMap<string, TargetTypeRef>,
 ): TargetTypeRef {
-  return {
-    kind: "target-named",
-    id: constraint.contract,
-    ...(constraint.typeArguments === undefined
-      ? {}
-      : {
-          typeArguments: constraint.typeArguments.map((argument) =>
-            substituteTargetTypeParameters(argument, substitutions)),
-        }),
-  };
+  return substituteTargetTypeParameters(constraint.contract, substitutions);
 }
