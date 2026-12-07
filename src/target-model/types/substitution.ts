@@ -139,11 +139,8 @@ export function substituteTargetTypeParameters(
         args: type.args.map((argument) => substituteTargetTypeParameters(argument, substitutions)),
         result: substituteTargetTypeParameters(type.result, substitutions),
       };
-    case "associated-type":
-      return { ...type, owner: substituteTargetTypeParameters(type.owner, substitutions) };
     case "source-primitive":
     case "opaque":
-    case "lifetime":
     case "target-specific":
       return type;
   }
@@ -242,14 +239,9 @@ export function inferCsharpTargetTypeParameterBindings(
           left.args.every((argument, index) =>
             match(argument, right.args[index]!)) &&
           match(left.result, right.result);
-      case "associated-type":
-        return right.kind === "associated-type" &&
-          left.name === right.name &&
-          match(left.owner, right.owner);
       case "source-primitive":
       case "type-parameter":
       case "opaque":
-      case "lifetime":
       case "target-specific":
         return targetTypeRefEquals(left, right);
     }

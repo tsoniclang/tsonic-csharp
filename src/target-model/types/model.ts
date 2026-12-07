@@ -91,8 +91,6 @@ export type TargetTypeRef =
   | { readonly kind: "pointer"; readonly pointee: TargetTypeRef; readonly mutability?: "const" | "mut" | "target-defined" }
   | { readonly kind: "function-pointer"; readonly args: readonly TargetTypeRef[]; readonly result: TargetTypeRef; readonly abi?: readonly string[] }
   | { readonly kind: "opaque"; readonly id: string }
-  | { readonly kind: "associated-type"; readonly owner: TargetTypeRef; readonly name: string }
-  | { readonly kind: "lifetime"; readonly name: string }
   | { readonly kind: "target-specific"; readonly target: string; readonly name: string; readonly payloadId?: string };
 
 export type TargetConstraint =
@@ -101,11 +99,7 @@ export type TargetConstraint =
   | { readonly kind: "reference-type" }
   | { readonly kind: "constructible" }
   | { readonly kind: "unmanaged" }
-  | { readonly kind: "copy" }
-  | { readonly kind: "clone" }
   | { readonly kind: "default" }
-  | { readonly kind: "sized" }
-  | { readonly kind: "lifetime"; readonly name: string }
   | { readonly kind: "target-specific"; readonly target: string; readonly name: string; readonly payloadId?: string };
 
 export interface TargetTypeParameter {
@@ -139,7 +133,7 @@ export interface TargetBindingFact {
   readonly sourceName: string;
   readonly targetName: string;
   readonly target: "csharp";
-  readonly kind: "class" | "struct" | "interface" | "trait" | "enum" | "delegate" | "function" | "opaque";
+  readonly kind: "class" | "struct" | "interface" | "enum" | "delegate" | "function" | "opaque";
   readonly typeParameters?: readonly TargetTypeParameter[];
   readonly members?: readonly TargetMember[];
   readonly implementedContracts?: readonly TargetConstraint[];

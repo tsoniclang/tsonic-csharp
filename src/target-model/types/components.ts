@@ -30,15 +30,11 @@ export function csharpTargetTypeComponents(
     case "function-pointer":
       components.push(...type.args, type.result);
       break;
-    case "associated-type":
-      components.push(type.owner);
-      break;
     case "type-parameter":
       components.push(...type.csharpProjection?.arguments ?? []);
       break;
     case "source-primitive":
     case "opaque":
-    case "lifetime":
     case "target-specific":
       break;
   }

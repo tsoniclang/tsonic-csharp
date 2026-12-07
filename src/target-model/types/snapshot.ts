@@ -70,8 +70,6 @@ export function isCsharpTargetTypeRef(value: unknown): value is TargetTypeRef {
       case "function-pointer": valid = list(type.args, depth) && visit(type.result, depth + 1) &&
         (type.abi === undefined || Array.isArray(type.abi) && type.abi.every(string)); break;
       case "opaque": valid = string(type.id); break;
-      case "associated-type": valid = string(type.name) && visit(type.owner, depth + 1); break;
-      case "lifetime": valid = string(type.name); break;
       case "target-specific": valid = string(type.target) && string(type.name) && (type.payloadId === undefined || string(type.payloadId)); break;
     }
     active.delete(input);

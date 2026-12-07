@@ -44,12 +44,8 @@ export function visitCsharpTargetTypeParameters(
       for (const argument of type.args) visitCsharpTargetTypeParameters(argument, visit);
       visitCsharpTargetTypeParameters(type.result, visit);
       return;
-    case "associated-type":
-      visitCsharpTargetTypeParameters(type.owner, visit);
-      return;
     case "source-primitive":
     case "opaque":
-    case "lifetime":
     case "target-specific":
       return;
   }

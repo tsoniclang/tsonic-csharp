@@ -83,15 +83,9 @@ export function csharpApplyExternAliasToTargetType(
         args: type.args.map((argument) => csharpApplyExternAliasToTargetType(argument, specifier)),
         result: csharpApplyExternAliasToTargetType(type.result, specifier),
       };
-    case "associated-type":
-      return {
-        ...type,
-        owner: csharpApplyExternAliasToTargetType(type.owner, specifier),
-      };
     case "source-primitive":
     case "type-parameter":
     case "opaque":
-    case "lifetime":
     case "target-specific":
       return type;
   }

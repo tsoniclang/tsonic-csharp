@@ -233,8 +233,6 @@ function targetTypeImplicitlyConvertsToObject(
     case "pointer":
     case "function-pointer":
     case "opaque":
-    case "associated-type":
-    case "lifetime":
     case "target-specific":
       return false;
   }

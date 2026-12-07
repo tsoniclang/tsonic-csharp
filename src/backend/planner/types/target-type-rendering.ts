@@ -80,8 +80,6 @@ function csharpTypeFromEnrichedTargetTypeRef(
     }
     case "target-specific":
     case "opaque":
-    case "associated-type":
-    case "lifetime":
       return undefined;
   }
 }

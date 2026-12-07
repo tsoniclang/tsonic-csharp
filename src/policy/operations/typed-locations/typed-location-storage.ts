@@ -554,8 +554,6 @@ function classifyCsharpStorageReceiver(
     case "source-global":
     case "type-parameter":
     case "opaque":
-    case "associated-type":
-    case "lifetime":
     case "target-specific":
       return "unknown";
   }

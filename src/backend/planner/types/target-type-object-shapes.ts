@@ -76,13 +76,9 @@ function registerObjectShapeDeclarationsForTargetType(
       }
       registerObjectShapeDeclarationsForTargetType(input, type.result, diagnostics, diagnosticSubject, visited);
       return;
-    case "associated-type":
-      registerObjectShapeDeclarationsForTargetType(input, type.owner, diagnostics, diagnosticSubject, visited);
-      return;
     case "source-primitive":
     case "type-parameter":
     case "opaque":
-    case "lifetime":
     case "target-specific":
       return;
   }
