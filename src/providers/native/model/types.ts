@@ -104,8 +104,6 @@ export interface DotnetTypeDeclaration {
   readonly sourceShape?: DotnetTypeRef;
   readonly targetType?: DotnetTypeRef;
   readonly throwable?: boolean;
-  readonly abstract?: true;
-  readonly unmanagedTypeParameterIndexes?: readonly number[];
 }
 
 export interface DotnetNamespaceDeclaration {

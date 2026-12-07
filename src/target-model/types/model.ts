@@ -522,8 +522,6 @@ export interface CsharpTargetBindingFact extends Omit<TargetBindingFact, "member
   readonly attributes?: readonly CsharpTargetAttributeFact[];
   readonly unsupportedAttributes?: readonly CsharpTargetUnsupportedAttributeFact[];
   readonly conversionOperators?: readonly CsharpTargetConversionOperatorFact[];
-  readonly csharpAbstract?: true;
-  readonly csharpUnmanagedTypeParameterIndexes?: readonly number[];
 }
 
 export function csharpTargetBindingFact(binding: TargetBindingFact | undefined): CsharpTargetBindingFact | undefined {

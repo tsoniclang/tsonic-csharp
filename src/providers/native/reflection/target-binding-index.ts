@@ -265,10 +265,6 @@ function mergeTargetBindingFacts(
     ...(candidateDotnet.csharpType === undefined && existingDotnet.csharpType !== undefined ? { csharpType: existingDotnet.csharpType } : {}),
     ...(candidateDotnet.csharpBaseType === undefined && existingDotnet.csharpBaseType !== undefined ? { csharpBaseType: existingDotnet.csharpBaseType } : {}),
     ...(candidateDotnet.csharpRender === undefined && existingDotnet.csharpRender !== undefined ? { csharpRender: existingDotnet.csharpRender } : {}),
-    ...(candidateDotnet.csharpAbstract === undefined && existingDotnet.csharpAbstract !== undefined ? { csharpAbstract: existingDotnet.csharpAbstract } : {}),
-    ...(candidateDotnet.csharpUnmanagedTypeParameterIndexes === undefined && existingDotnet.csharpUnmanagedTypeParameterIndexes !== undefined
-      ? { csharpUnmanagedTypeParameterIndexes: existingDotnet.csharpUnmanagedTypeParameterIndexes }
-      : {}),
   };
 }
 

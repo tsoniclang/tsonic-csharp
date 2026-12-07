@@ -92,13 +92,6 @@ export function providerBinding(options = {}) {
     ...(options.implementedContracts === undefined
       ? {}
       : { implementedContracts: options.implementedContracts }),
-    ...(options.csharpAbstract === true ? { csharpAbstract: true } : {}),
-    ...(options.csharpUnmanagedTypeParameterIndexes === undefined
-      ? {}
-      : {
-          csharpUnmanagedTypeParameterIndexes:
-            options.csharpUnmanagedTypeParameterIndexes,
-        }),
     ...(options.conversionOperators === undefined
       ? {}
       : { conversionOperators: options.conversionOperators }),
