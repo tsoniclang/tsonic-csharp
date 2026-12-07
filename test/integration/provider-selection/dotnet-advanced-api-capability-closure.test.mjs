@@ -23,7 +23,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const packageName = "@fixture/advanced-native";
 const moduleSpecifier = `${packageName}/ProviderUnsupportedMemberFixtures.js`;
 
-test("advanced .NET API contracts close through provider selection and C# syntax", () => {
+test("advanced .NET API contracts close through provider selection and C# syntax", async context => {
   const assembly = buildUnsupportedMemberFixture();
   const provider = createDotnetReflectionTypeDataProvider({
     references: [assembly],
@@ -131,6 +131,14 @@ test("advanced .NET API contracts close through provider selection and C# syntax
 
   assertCsharpCompilationSucceeded(compiled);
   const output = compiled.artifacts.get("src/Index.cs") ?? "";
+  await context.test("both selected static interface slots use their constrained receiver", () => {
+    for (const [local, member] of [["created", "Create\\(\\)"], ["count", "StaticCount"]]) {
+      const call = output.match(new RegExp(`int ${local} = (\\w+)<ProviderUnsupportedMemberFixtures\\.StaticInterfaceImplementation>\\(\\);`));
+      assert.ok(call, local);
+      assert.match(output, new RegExp(`private static int ${call[1]}<(\\w+)>\\(\\)\\s+where \\1 : ProviderUnsupportedMemberFixtures\\.IStaticInterfaceMember\\s*\\{\\s*return \\1\\.${member};`));
+    }
+    assert.doesNotMatch(output, /StaticInterfaceImplementation\.(?:Create|StaticCount)\b/);
+  });
   assert.match(output, /matrix\[0, 1\] = 42/);
   assert.match(output, /return matrix\[0, 1\]/);
   assert.match(output, /return value\[2, 3\]/);
@@ -140,8 +148,6 @@ test("advanced .NET API contracts close through provider selection and C# syntax
   assert.match(output, /value\.Changed -= \(int __tsonic_arg0\) => callback\(__tsonic_arg0\)/);
   assert.match(output, /events\([^)]*Action<double> callback\)/);
   assert.match(output, /return left \+ right/);
-  assert.match(output, /StaticInterfaceImplementation\.Create\(\)/);
-  assert.match(output, /StaticInterfaceImplementation\.StaticCount/);
   assert.match(output, /GenericHolder<int>\.Echo\(value\)/);
   assert.match(output, /GenericHolder<int>\.StaticValue/);
   assert.match(output, /value\.Echo\(value\.CallbackProperty\)/);
