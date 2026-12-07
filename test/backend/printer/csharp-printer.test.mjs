@@ -114,6 +114,7 @@ test("casts retain the complete lower-precedence operand inside checked expressi
     right: { kind: "IntegerLiteralExpression", digits: "8", suffix: "L" } };
   const cast = { kind: "CastExpression", type: { kind: "PredefinedType", name: "int" }, expression: operand };
   assert.equal(printCsharpExpression({ kind: "CheckedExpression", expression: cast }), "checked((int)(size - 8L))");
+  assert.equal(printCsharpExpression({ kind: "UncheckedExpression", expression: cast }), "unchecked((int)(size - 8L))");
   assert.equal(printCsharpExpression({ ...cast, expression: {
     kind: "ConditionalExpression", condition: { kind: "IdentifierName", name: "ready" },
     whenTrue: operand, whenFalse: { kind: "LiteralExpression", value: 0 },

@@ -1,0 +1,144 @@
+import type { HostProgram } from "@tsonic/host";
+import type { CsharpCompilationUnit, CsharpExpression, CsharpTypeMember } from "../../target-ast/roslyn/index.js";
+import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
+import { planScalarBody, scalarTypeSpelling } from "./scalar-body.js";
+import type { ScalarBodyPlan } from "./scalar-body.js";
+
+type Body = Extract<HostProgram["modules"][number]["bodies"][number], { readonly kind: "selected" }>;
+type Instance = Body["instance"];
+type Origin = Body["mir"]["blocks"][number]["origin"];
+type Definition = Body["tir"]["owner"];
+type LocalPlan = Extract<ScalarBodyPlan, { readonly kind: "complete" }>;
+type Rejected = Extract<ScalarBodyPlan, { readonly kind: "unsupported" }>;
+type Candidate = { readonly name: string; readonly body: Body; readonly exposed: boolean };
+
+export type ScalarProgramPlan =
+  | { readonly kind: "complete"; readonly syntax: CsharpCompilationUnit }
+  | (Omit<Rejected, "origin"> & { readonly origin: Origin | null });
+
+const identifier = (name: string): CsharpExpression => ({ kind: "IdentifierName", name });
+const declined = (operation: string, origin: Origin | null = null): ScalarProgramPlan => ({ kind: "unsupported", operation, origin });
+
+function closed(instance: Instance): boolean {
+  if (instance.bindings.kind !== "instantiated") return false;
+  const { classBindings, methodBindings, capturedBindings, selfBindings } = instance.bindings.bindings;
+  return classBindings.length === 0 && methodBindings.length === 0 && capturedBindings.length === 0 && selfBindings.length === 0;
+}
+
+function available(stem: string, used: Set<string>): string {
+  let suffix = 0;
+  let candidate = stem;
+  while (used.has(candidate)) candidate = `${stem}_${++suffix}`;
+  used.add(candidate);
+  return candidate;
+}
+
+export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
+  const { index } = program;
+  const [initialization] = index.initialization.modules;
+  const readyModules = program.modules.filter(module => module.bodies.some(body => body.kind === "selected"));
+  const [module] = readyModules;
+  if (readyModules.length !== 1 || module === undefined || index.initialization.modules.length !== 1 ||
+    initialization === undefined || initialization.provided !== 0 || !closed(initialization.instance) ||
+    module.module !== index.initialization.entry)
+    return declined("single-module scalar initialization");
+
+  const selected = module.bodies.filter(body => body.kind === "selected");
+  const ready = new Map<Instance["body"], Body>();
+  for (const body of selected) {
+    if (!closed(body.instance) || ready.has(body.instance.body)) return declined("scalar selected instance", body.mir.blocks[0]?.origin);
+    ready.set(body.instance.body, body);
+  }
+
+  const moduleClass = "Module";
+  const moduleRecord = index.modules.find(record => record.module === module.module);
+  if (moduleRecord === undefined) throw new Error("A selected module must carry its checked declaration list.");
+  const ownedDefinitions = new Set(moduleRecord.items.map(item => item.definition));
+  const used = new Set([moduleClass]);
+  const exposed = new Map<Instance["body"], string>();
+  for (const entry of index.initialization.external) {
+    if (entry.module !== module.module || entry.definitions.length !== 1 || entry.storage.length !== 0)
+      return declined("scalar external callable entry");
+    const [definition] = entry.definitions;
+    const candidates = index.initialization.entries.filter(execution =>
+      closed(execution.instance) && ready.get(execution.instance.body)?.tir.owner === definition);
+    const [execution] = candidates;
+    const name = tryCsharpIdentifier(entry.name);
+    if (candidates.length !== 1 || execution === undefined || name === undefined || used.has(name) ||
+      ready.get(execution.instance.body)?.mir.entries[0]?.provided !== execution.provided ||
+      exposed.has(execution.instance.body)) return declined("unambiguous scalar entry");
+    used.add(name);
+    exposed.set(execution.instance.body, name);
+  }
+
+  const initializer = ready.get(initialization.instance.body);
+  if (initializer === undefined) return declined("selected module initializer");
+  const candidates = new Map<Instance["body"], Candidate>();
+  for (const body of selected) {
+    if (body === initializer) continue;
+    const exterior = exposed.get(body.instance.body);
+    candidates.set(body.instance.body, { name: exterior ?? available("body", used), body, exposed: exterior !== undefined });
+  }
+
+  const definitions = new Map<Definition, { readonly name: string; readonly type: string }>();
+  for (const body of selected) {
+    for (const place of body.mir.places) {
+      if (place.base.kind !== "static") continue;
+      const declaration = place.base.definition;
+      if (!ownedDefinitions.has(declaration)) return declined("foreign static storage", place.origin);
+      const native = scalarTypeSpelling(index.types, place.storage);
+      if (native === null || native === "void") return declined("scalar static storage", place.origin);
+      const prior = definitions.get(declaration);
+      if (prior !== undefined) {
+        if (prior.type !== native) return declined("conflicting scalar static storage", place.origin);
+        continue;
+      }
+      definitions.set(declaration, { name: available("field", used), type: native });
+    }
+  }
+
+  function bodyOf(body: Body): ScalarBodyPlan {
+    const signature = index.types.signatures[body.tir.signature];
+    if (signature === undefined) throw new Error("A selected body must carry its signature.");
+    return planScalarBody(body.mir, signature, index.types, {
+      staticField(definition) {
+        const field = definitions.get(definition);
+        return field === undefined ? null : identifier(field.name);
+      },
+      callee(call) {
+        const actual = call.callee;
+        const instance = actual.kind === "direct" ? actual.resolution.activation
+          : actual.kind === "body" && actual.captures.length === 0 ? actual.instance : null;
+        if (instance === null || !closed(instance)) return null;
+        const target = candidates.get(instance.body);
+        if (target === undefined || target.body.mir.entries.length !== 1 ||
+          target.body.mir.entries[0]?.provided !== call.arguments.length) return null;
+        return identifier(target.name);
+      },
+    });
+  }
+
+  const init = bodyOf(initializer);
+  if (init.kind !== "complete") return init;
+  if (init.returnType.kind !== "PredefinedType" || init.returnType.name !== "void") return declined("scalar module completion");
+  const members: CsharpTypeMember[] = [];
+  for (const field of definitions.values()) members.push({
+    kind: "FieldDeclaration", name: field.name, modifiers: ["private", "static"],
+    type: { kind: "PredefinedType", name: field.type },
+  });
+  members.push({ kind: "StaticConstructorDeclaration", name: moduleClass, body: init.block });
+  for (const row of candidates.values()) {
+    const plan = bodyOf(row.body);
+    if (plan.kind !== "complete") return plan;
+    members.push(method(row, plan));
+  }
+  return { kind: "complete", syntax: { kind: "CompilationUnit", usings: [], members: [{
+    kind: "ClassDeclaration", name: moduleClass, modifiers: ["public", "static"], members,
+  }] } };
+}
+
+function method(candidate: Candidate, plan: LocalPlan): CsharpTypeMember {
+  return { kind: "MethodDeclaration", name: candidate.name,
+    modifiers: [candidate.exposed ? "public" : "private", "static"],
+    returnType: plan.returnType, parameters: plan.parameters, body: plan.block };
+}

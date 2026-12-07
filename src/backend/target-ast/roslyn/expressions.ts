@@ -16,7 +16,7 @@ export type CsharpExpression =
   | { readonly kind: "InvocationExpression"; readonly callee: CsharpExpression; readonly arguments: readonly CsharpArgument[] }
   | { readonly kind: "AwaitExpression"; readonly expression: CsharpExpression }
   | { readonly kind: "UnsafeExpression"; readonly expression: CsharpExpression }
-  | { readonly kind: "CheckedExpression"; readonly expression: CsharpExpression }
+  | { readonly kind: "CheckedExpression" | "UncheckedExpression"; readonly expression: CsharpExpression }
   | CsharpObjectCreationExpression
   | { readonly kind: "CastExpression"; readonly type: CsharpTypeNode; readonly expression: CsharpExpression }
   | { readonly kind: "SimpleMemberAccessExpression"; readonly receiver: CsharpExpression; readonly name: string; readonly typeArguments?: readonly CsharpTypeNode[] }

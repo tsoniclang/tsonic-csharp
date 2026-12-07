@@ -61,6 +61,8 @@ export function printCsharpExpression(
       return `unsafe(${context.printExpression(expression.expression)})`;
     case "CheckedExpression":
       return `checked(${context.printExpression(expression.expression)})`;
+    case "UncheckedExpression":
+      return `unchecked(${context.printExpression(expression.expression)})`;
     case "ObjectCreationExpression":
       if (expression.collectionInitializers !== undefined) {
         return printCsharpCollectionInitializer(expression.type, expression.arguments ?? [], expression.collectionInitializers, context);
@@ -151,6 +153,7 @@ function postfixOperandRequiresParentheses(
     case "AwaitExpression":
     case "UnsafeExpression":
     case "CheckedExpression":
+    case "UncheckedExpression":
     case "CastExpression":
     case "BinaryExpression":
     case "AssignmentExpression":

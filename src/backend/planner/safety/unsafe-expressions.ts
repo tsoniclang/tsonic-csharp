@@ -77,6 +77,7 @@ function expressionContainsUnsafe(
     case "ParenthesizedExpression":
     case "AwaitExpression":
     case "CheckedExpression":
+    case "UncheckedExpression":
       return expressionContainsUnsafe(
         expression.expression,
         blockContainsUnsafe,

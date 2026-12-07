@@ -47,6 +47,7 @@
     "test:parallel": "bash \"${TSONIC_ROOT:-../tsonic}/test/scripts/run-parallel.sh\" --scope tsonic-csharp"
   },
   "peerDependencies": {
+    "@tsonic/host": "0.1.2",
     "@tsonic/source-core": "0.1.2",
     "@tsonic/target-api": "0.1.2",
     "@tsonic/tsts": "0.1.2"
@@ -59,6 +60,7 @@
   "devDependencies": {
     "@tsonic/csharp-runtime": "file:../csharp-runtime",
     "@tsonic/csharp-js": "file:../csharp-js",
+    "@tsonic/host": "file:../tsonic/packages/host",
     "@tsonic/js-source-profile": "file:../tsonic/packages/js-source-profile",
     "@tsonic/source-core": "file:../tsonic/packages/source-core",
     "@tsonic/target-api": "file:../tsonic/packages/target-api",
