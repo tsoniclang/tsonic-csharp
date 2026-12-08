@@ -9,7 +9,7 @@ import type { TargetTypeParameter, TargetTypeRef } from "../../../target-model/t
 import { getCsharpNullableElementTargetType } from "../../../target-model/types/nullable.js";
 import type { CsharpArgument, CsharpExpression, CsharpMethodDeclaration, CsharpParameter, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
-import { declaresNativeConstraints, nativeForwardingMethod, nativeForwardingParameters, selectedMemberExpression } from "../types/native-forwarding.js";
+import { declaresNativeConstraints, nativeDefaultExpression, nativeForwardingMethod, nativeForwardingParameters, selectedMemberExpression } from "../types/native-forwarding.js";
 import type { SelectedNominal, SelectedNominalOf } from "./native-nominal.js";
 import { matchesNativeNominal } from "./native-nominal.js";
 import { returnedLocationLocal, scalarType } from "./scalar-body.js";
@@ -179,6 +179,8 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
   const { targetMember } = match;
   if (match.sourceReceiverParameterIndex !== undefined || !directMethod(targetMember)
     || targetMember.declaringType === undefined) return null;
+  const defaults = nativeDefaults(index, call, signature, targetMember, nominal);
+  if (defaults === null) return null;
   const name = tryCsharpIdentifier(targetMember.targetName);
   if (name === undefined) return null;
   const invocation = targetMember.csharpInvocation;
@@ -187,7 +189,7 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
     const receiver = match.inheritedReceiver === undefined ? undefined : csharpQualifiedStaticOwner(targetMember.declaringType);
     if (match.inheritedReceiver !== undefined && receiver === undefined) return null;
     return { kind: "receiver-invoke", name, typeArguments: arguments_.map(argument => argument.syntax),
-      ...(receiver === undefined ? {} : { declaringReceiver: receiver }) };
+      ...(receiver === undefined ? {} : { declaringReceiver: receiver }), ...(defaults === undefined ? {} : { defaults }) };
   }
   const receiver = csharpQualifiedStaticOwner(targetMember.declaringType);
   if (receiver === undefined) return null;
@@ -202,7 +204,7 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
     ? forward(targetMember, typeArguments, generated => forwardStaticMember(generated, targetMember, targetMember.typeParameters ?? [],
       { kind: "declaring-type", receiver, name }))
     : { kind: "SimpleMemberAccessExpression", receiver, name, ...(typeArguments.length === 0 ? {} : { typeArguments }) } satisfies CsharpExpression;
-  return member === null ? null : { kind: "invoke", member };
+  return member === null ? null : { kind: "invoke", member, ...(defaults === undefined ? {} : { defaults }) };
 }
 
 function directMethod(member: NativeMember): boolean {
@@ -240,10 +242,12 @@ function selectedConstrainedSlot(index: Index, body: Body, call: Call, signature
   if (actual.length !== arguments_.length) return null;
   const binders = [...declaringBinders, ...methodBinders];
   if (!matchesScalarAbi(index, body, call, signature, targetMember, binders, actual.slice(0, -1), reflection, nominal)) return null;
+  const defaults = nativeDefaults(index, call, signature, targetMember, nominal);
+  if (defaults === null) return null;
   const member = forward(targetMember, actual.map(argument => argument.syntax), generated =>
     forwardStaticMember(generated, targetMember, binders,
       { kind: "constrained-slot", contract: declaring, methodStart: declaringBinders.length, name: method }));
-  return member === null ? null : { kind: "invoke", member };
+  return member === null ? null : { kind: "invoke", member, ...(defaults === undefined ? {} : { defaults }) };
 }
 
 function forwardStaticMember(name: string, member: NativeMember, binders: readonly TargetTypeParameter[],
@@ -298,12 +302,36 @@ function matchesScalarAbi(index: Index, body: Body, call: Call, signature: Signa
   for (const [position, target] of targetMember.parameters.entries()) {
     const formal = signature.parameters[position];
     const argument = call.arguments[position];
-    if (formal === undefined || argument === undefined || argument.kind === "omitted" || argument.passing !== formal.passing
+    if (formal === undefined || argument === undefined
       || target.passingMode !== formal.passing || target.paramsArray === true || !matches(formal.type, target.type)) return false;
+    if (argument.kind === "omitted") {
+      if (formal.kind !== "optional" || !formal.acceptsOmission || formal.passing !== "by-value" || target.optional !== true) return false;
+      continue;
+    }
+    if (argument.passing !== formal.passing) return false;
     const actual = argument.kind === "place" ? body.places[argument.place]?.storage
       : argument.operand.kind === "place" ? body.places[argument.operand.place]?.storage
         : body.constants[argument.operand.constant]?.type;
     if (actual !== formal.type) return false;
   }
   return true;
+}
+
+function nativeDefaults(index: Index, call: Call, signature: Signature, member: NativeMember, nominal: SelectedNominalOf):
+  readonly CsharpArgument[] | undefined | null {
+  let defaults: CsharpArgument[] | undefined;
+  if (call.callee.kind !== "direct") return undefined;
+  for (const [position, argument] of call.arguments.entries()) {
+    if (argument.kind !== "omitted") continue;
+    const selected = call.callee.resolution.decision.parameters[position];
+    const formal = signature.parameters[position];
+    const target = member.parameters[position];
+    if (selected?.kind !== "native-default" || selected.parameter !== position || formal?.type !== selected.type || target === undefined) return null;
+    const type = target.type.kind === "type-parameter" ? scalarType(index.types, formal.type, nominal)
+      : csharpTypeFromTargetTypeRef(target.type, undefined);
+    const expression = type == null ? undefined : nativeDefaultExpression(target, type);
+    if (expression === undefined) return null;
+    (defaults ??= []).push({ kind: "Argument", expression });
+  }
+  return defaults;
 }

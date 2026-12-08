@@ -1,50 +1,19 @@
-import { csharpRenderShapeForTargetNamedType } from "../../../../../target-model/types/render-shapes.js";
 import { csharpArgumentPassing } from "../../../../../target-model/types/argument-passing.js";
 import type { Node } from "@tsonic/tsts";
 import type { TargetDiagnostic } from "@tsonic/target-api/artifacts";
 import type { CsharpSelectedTargetCall } from "../../../../../analysis/operations/index.js";
-import type { CsharpTargetParameter, TargetTypeRef } from "../../../../../target-model/types/model.js";
+import type { TargetTypeRef } from "../../../../../target-model/types/model.js";
 import type { CsharpArgument, CsharpExpression, CsharpParameter, CsharpTypeNode } from "../../../../target-ast/roslyn/index.js";
 import type { CsharpPlanningContext } from "../../../context.js";
 import { unsupportedNodeDiagnostic } from "../../../diagnostics.js";
 import { csharpTypeFromTargetTypeRef } from "../../../types/target-types.js";
-import { declaresNativeConstraints, nativeForwardingMethod, nativeForwardingParameters, selectedMemberExpression } from "../../../types/native-forwarding.js";
+import { declaresNativeConstraints, nativeDefaultExpression, nativeForwardingMethod, nativeForwardingParameters, selectedMemberExpression } from "../../../types/native-forwarding.js";
 
 export function requiresBoundMember(call: CsharpSelectedTargetCall): boolean {
   const member = call.targetMember;
   const invocation = member.csharpInvocation;
   return call.origin === "provider" && (invocation === undefined || invocation.kind === "static-member") &&
     (invocation?.receiver.kind === "invocation-type-argument" || declaresNativeConstraints(member.typeParameters ?? []));
-}
-
-function omittedValue(parameter: CsharpTargetParameter, type: CsharpTypeNode): CsharpExpression | undefined {
-  const fact = parameter.defaultValue;
-  if (parameter.optional !== true || fact === undefined || parameter.unsupportedDefaultValue !== undefined ||
-    parameter.unsupportedAttributes?.length || parameter.attributes?.some(attribute => {
-      const owner = attribute.attributeType;
-      const shape = owner.kind === "target-named" ? csharpRenderShapeForTargetNamedType(owner) : undefined;
-      return shape?.kind !== "named" || shape.namespace?.join(".") === "System.Runtime.CompilerServices" &&
-        ["CallerMemberNameAttribute", "CallerFilePathAttribute", "CallerLineNumberAttribute", "CallerArgumentExpressionAttribute"].includes(shape.name);
-    })) return undefined;
-  if (fact.kind === "null") return { kind: "DefaultExpression", type };
-  let value: CsharpExpression;
-  if (fact.kind === "string" || typeof fact.value === "boolean") value = { kind: "LiteralExpression", value: fact.value };
-  else if (fact.kind === "source-primitive" && fact.name === "char") value = { kind: "CharacterLiteralExpression", value: fact.value };
-  else {
-    const suffix = fact.kind === "enum" ? undefined : fact.name === "decimal" ? "M" :
-      fact.name === "float64" ? "D" : fact.name === "float32" || fact.name === "float16" ? "F" : undefined;
-    const negative = fact.value.startsWith("-");
-    const digits = negative ? fact.value.slice(1) : fact.value;
-    if ((digits === "NaN" || digits === "Infinity") && (suffix === "F" || suffix === "D")) {
-      value = { kind: "SimpleMemberAccessExpression", receiver: { kind: "PredefinedType", name: suffix === "F" ? "float" : "double" },
-        name: digits === "NaN" ? "NaN" : negative ? "NegativeInfinity" : "PositiveInfinity" };
-    } else {
-      if (!/^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/u.test(digits)) return undefined;
-      value = { kind: "NumericLiteralExpression", value: digits, ...(suffix === undefined ? {} : { suffix }) };
-      if (negative) value = { kind: "PrefixUnaryExpression", operatorToken: { kind: "MinusToken" }, operand: value };
-    }
-  }
-  return { kind: "CastExpression", type, expression: value };
 }
 
 export function planBoundMemberCall(
@@ -121,7 +90,7 @@ export function planBoundMemberCall(
     const passing = csharpArgumentPassing(param.passingMode);
     if (passing === null) return reject("a parameter has no native passing mode");
     if (index >= actualArguments.length && !param.paramsArray) {
-      const expression = omittedValue(param, type);
+      const expression = nativeDefaultExpression(param, type);
       if (expression === undefined || passing !== undefined) return reject("an omitted parameter needs its selected explicit default");
       forwarded.push({ kind: "Argument", expression });
       continue;

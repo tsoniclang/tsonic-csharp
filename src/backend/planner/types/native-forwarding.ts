@@ -1,4 +1,5 @@
-import type { CsharpTargetInvocation, TargetConstraint, TargetTypeParameter } from "../../../target-model/types/model.js";
+import type { CsharpTargetInvocation, CsharpTargetParameter, TargetConstraint, TargetTypeParameter } from "../../../target-model/types/model.js";
+import { csharpRenderShapeForTargetNamedType } from "../../../target-model/types/render-shapes.js";
 import type {
   CsharpArgument, CsharpExpression, CsharpGenericConstraint, CsharpMethodDeclaration, CsharpParameter, CsharpTypeNode, CsharpTypeParameter,
 } from "../../target-ast/roslyn/index.js";
@@ -75,4 +76,34 @@ export function selectedMemberExpression(
   return { kind: "AssignmentExpression", left: access, right: value.expression, operatorToken: {
     kind: invocation.operation === "event-add" ? "PlusEqualsToken" : invocation.operation === "event-remove" ? "MinusEqualsToken" : "EqualsToken",
   } };
+}
+
+export function nativeDefaultExpression(parameter: CsharpTargetParameter, type: CsharpTypeNode): CsharpExpression | undefined {
+  const fact = parameter.defaultValue;
+  if (parameter.optional !== true || fact === undefined || parameter.unsupportedDefaultValue !== undefined ||
+    parameter.unsupportedAttributes?.length || parameter.attributes?.some(attribute => {
+      const owner = attribute.attributeType;
+      const shape = owner.kind === "target-named" ? csharpRenderShapeForTargetNamedType(owner) : undefined;
+      return shape?.kind !== "named" || shape.namespace?.join(".") === "System.Runtime.CompilerServices" &&
+        ["CallerMemberNameAttribute", "CallerFilePathAttribute", "CallerLineNumberAttribute", "CallerArgumentExpressionAttribute"].includes(shape.name);
+    })) return undefined;
+  if (fact.kind === "null") return { kind: "DefaultExpression", type };
+  let value: CsharpExpression;
+  if (fact.kind === "string" || typeof fact.value === "boolean") value = { kind: "LiteralExpression", value: fact.value };
+  else if (fact.kind === "source-primitive" && fact.name === "char") value = { kind: "CharacterLiteralExpression", value: fact.value };
+  else {
+    const suffix = fact.kind === "enum" ? undefined : fact.name === "decimal" ? "M" :
+      fact.name === "float64" ? "D" : fact.name === "float32" || fact.name === "float16" ? "F" : undefined;
+    const negative = fact.value.startsWith("-");
+    const digits = negative ? fact.value.slice(1) : fact.value;
+    if ((digits === "NaN" || digits === "Infinity") && (suffix === "F" || suffix === "D")) {
+      value = { kind: "SimpleMemberAccessExpression", receiver: { kind: "PredefinedType", name: suffix === "F" ? "float" : "double" },
+        name: digits === "NaN" ? "NaN" : negative ? "NegativeInfinity" : "PositiveInfinity" };
+    } else {
+      if (!/^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/u.test(digits)) return undefined;
+      value = { kind: "NumericLiteralExpression", value: digits, ...(suffix === undefined ? {} : { suffix }) };
+      if (negative) value = { kind: "PrefixUnaryExpression", operatorToken: { kind: "MinusToken" }, operand: value };
+    }
+  }
+  return { kind: "CastExpression", type, expression: value };
 }

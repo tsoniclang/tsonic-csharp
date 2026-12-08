@@ -527,6 +527,69 @@ export function peer(value: Peer, select: boolean): boolean { return value.Selec
     System.Console.Write(Module.peer(new InheritedFixture.Peer(), true));`, { reference: assembly }), "True:False:False");
 });
 
+test("native optional formals distinguish defaults, supplied values and supplied absence", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-native-default-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace DefaultFixture;
+public static class Api {
+    public static bool Read(bool flag = true) => flag;
+    public static bool Text(string? value = "near") => value == "near";
+    public static bool Caller([System.Runtime.CompilerServices.CallerMemberName] string name = "") => name == "";
+}
+`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const provider = 'import { Api } from "@tsonic/dotnet/DefaultFixture.js";';
+  const receive = (program, options, reflection) => createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  const result = await compileReflectedSource(`${provider}
+export function omitted(): boolean { return Api.Read(); }
+export function supplied(): boolean { return Api.Read(false); }
+export function missing(): boolean { return Api.Text(); }
+export function absent(): boolean { return Api.Text(undefined); }
+export function callerSupplied(): boolean { return Api.Caller(""); }`, ["omitted", "supplied", "missing", "absent", "callerSupplied"],
+  (program, options, reflection) => {
+    const forms = new Map();
+    for (const entry of program.index.initialization.external) {
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const [call] = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
+      const { parameters, completion } = call.callee.resolution.decision;
+      const [formal] = program.index.types.signatures[completion.signature].parameters;
+      const [mapping] = parameters;
+      assert.equal(formal.acceptsOmission, true);
+      if (mapping.kind === "native-default") assert.equal(mapping.type, formal.type);
+      forms.set(entry.name, [program.index.types.terms[formal.type].kind, call.arguments[0].kind,
+        mapping.kind === "converted-argument" ? mapping.conversion.kind : mapping.kind]);
+    }
+    assert.deepEqual(forms.get("omitted"), ["primitive", "omitted", "native-default"]);
+    assert.deepEqual(forms.get("supplied"), ["primitive", "value", "literal-fit"]);
+    assert.deepEqual(forms.get("missing"), ["optional", "omitted", "native-default"]);
+    assert.deepEqual(forms.get("absent"), ["optional", "value", "absence"]);
+    return receive(program, options, reflection);
+  }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.equal(runNative(result.value.artifacts[0],
+    'System.Console.Write($"{Module.omitted()}:{Module.supplied()}:{Module.missing()}:{Module.absent()}:{Module.callerSupplied()}");',
+    { reference: assembly, nullable: true }), "True:False:True:False:True");
+
+  let handoffs = 0;
+  const wrongType = await compileReflectedSource(`${provider}
+export function invalid(): boolean { return Api.Read(undefined); }`, ["invalid"], (...args) => {
+    handoffs += 1;
+    return receive(...args);
+  }, [assembly]);
+  assert.equal(wrongType.kind, "refused");
+  assert.equal(handoffs, 0);
+  assert.equal(wrongType.diagnostics[0]?.code.rendered, "TSONIC_NO_APPLICABLE_NATIVE_CANDIDATE");
+  const contextual = await compileReflectedSource(`${provider}
+export function invalid(): boolean { return Api.Caller(); }`, ["invalid"], receive, [assembly]);
+  assert.equal(contextual.kind, "refused");
+  assert.match(contextual.diagnostics[0]?.message ?? "", /scalar direct callee/u);
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
