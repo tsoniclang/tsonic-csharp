@@ -245,6 +245,45 @@ export function print(value: string): string {
   assert.equal(runNative(artifact, 'System.Console.Write(Module.print("native text"));', { nullable: true }), "native text\n\nliteral\nnative text");
 });
 
+test("reflected static generic calls use the completed native signature and exact type arguments", async () => {
+  const source = `import { RuntimeHelpers } from "@tsonic/dotnet/System.Runtime.CompilerServices.js";
+import { Activator } from "@tsonic/dotnet/System.js";
+export function references(): boolean { return RuntimeHelpers.IsReferenceOrContainsReferences<string>(); }
+export function values(): boolean { return RuntimeHelpers.IsReferenceOrContainsReferences<number>(); }
+export function createValue(): number { return Activator.CreateInstance<number>(); }`;
+  const result = await compileReflectedSource(source, ["references", "values", "createValue"], (program, options, reflection) => {
+    const helpers = /::System\.Runtime\.CompilerServices\.RuntimeHelpers\.IsReferenceOrContainsReferences``1\(\)$/u;
+    const activator = /::System\.Activator\.CreateInstance``1\(\)$/u;
+    for (const [name, kind, endpoint] of [["references", "string", helpers], ["values", "primitive", helpers], ["createValue", "primitive", activator]]) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies)
+        .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const call = body.mir.blocks.find(block => block.terminator.kind === "call").terminator;
+      assert.equal(call.callee.kind, "direct");
+      const { api, completion, implementationBindings } = call.callee.resolution.decision;
+      assert.notEqual(api.signature, completion.signature);
+      const record = program.index.signatures.find(row => row.kind === "api-signature" && row.definition === api.declaration
+        && row.signature === completion.signature && row.bindings.kind === "instantiated"
+        && row.bindings.bindings.methodBindings[0]?.type === implementationBindings.methodBindings[0]?.type);
+      assert.match(record.provider.signatureId, endpoint);
+      assert.equal(implementationBindings.methodBindings.length, 1);
+      const [binding] = implementationBindings.methodBindings;
+      assert.equal(binding.kind, "bound");
+      const operand = program.index.types.terms[binding.type];
+      assert.equal(operand.kind, kind);
+      if (kind === "primitive") assert.equal(operand.primitive, "float64");
+      if (name === "createValue") assert.equal(program.index.types.signatures[completion.signature].result, binding.type);
+    }
+    return createSelectedCsharpReceiver(reflection)(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /global::System\.Runtime\.CompilerServices\.RuntimeHelpers\.IsReferenceOrContainsReferences<string>\(\)/u);
+  assert.match(artifact.text, /global::System\.Runtime\.CompilerServices\.RuntimeHelpers\.IsReferenceOrContainsReferences<double>\(\)/u);
+  assert.match(artifact.text, /global::System\.Activator\.CreateInstance<double>\(\)/u);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.references()}:{Module.values()}:{Module.createValue()}");'), "True:False:0");
+});
+
 test("the C# declaration provider preserves distinct primitive and language module identities", () => {
   const provider = createCsharpSourceVirtualModulesProvider();
   const context = { resolutionMode: "import" };

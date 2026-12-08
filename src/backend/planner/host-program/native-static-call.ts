@@ -1,10 +1,11 @@
+import { bindingVectorKey } from "@tsonic/host";
 import type { HostProgram } from "@tsonic/host";
 import type { ExtensionDiagnostic } from "@tsonic/tsts";
 import type { DotnetReflectionTypeDataProvider } from "../../../providers/native/reflection/provider.js";
 import type { DotnetTargetMemberProjection } from "../../../providers/native/relations/target-relations.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
 import type { TargetTypeRef } from "../../../target-model/types/model.js";
-import type { CsharpExpression } from "../../target-ast/roslyn/index.js";
+import type { CsharpExpression, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
 import { scalarType } from "./scalar-body.js";
 
@@ -20,9 +21,26 @@ type NativeCallees = {
   readonly referenceFailure: () => ExtensionDiagnostic | undefined;
 };
 
-function emptyBindings(bindings: Decision["bindings"]): boolean {
-  return bindings.classBindings.length === 0 && bindings.methodBindings.length === 0
-    && bindings.capturedBindings.length === 0 && bindings.selfBindings.length === 0;
+function staticBindings(bindings: Decision["bindings"]): boolean {
+  return bindings.classBindings.length === 0 && bindings.capturedBindings.length === 0 && bindings.selfBindings.length === 0;
+}
+
+type MethodArgument = { readonly type: Type; readonly syntax: CsharpTypeNode };
+
+function methodArguments(index: Index, decision: Decision): readonly MethodArgument[] | null {
+  const binders = index.types.signatures[decision.api.signature]?.typeParameters;
+  const bindings = decision.bindings.methodBindings;
+  if (binders === undefined || binders.length !== bindings.length) return null;
+  const actual = new Map(bindings.map(row => [row.parameter, row]));
+  const result: MethodArgument[] = [];
+  for (const binder of binders) {
+    const binding = actual.get(binder.declaration);
+    if (binding?.kind !== "bound") return null;
+    const syntax = scalarType(index.types, binding.type);
+    if (syntax === null) return null;
+    result.push({ type: binding.type, syntax });
+  }
+  return result;
 }
 
 function sameScalar(index: Index, source: Type, native: TargetTypeRef): boolean {
@@ -36,20 +54,25 @@ function sameScalar(index: Index, source: Type, native: TargetTypeRef): boolean 
 }
 
 export function selectedNativeStaticCalls(index: Index, reflection: DotnetReflectionTypeDataProvider): NativeCallees {
-  const byDeclaration = new Map<Candidate["definition"], Map<Candidate["signature"], Candidate>>();
+  const byDeclaration = new Map<Candidate["definition"], Map<string, Candidate | null>>();
   for (const record of index.signatures) {
-    if (record.kind !== "api-signature" || record.provider === null
-      || (record.bindings.kind === "instantiated" && !emptyBindings(record.bindings.bindings))) continue;
+    if (record.kind !== "api-signature" || record.provider === null || record.bindings.kind !== "instantiated"
+      || !staticBindings(record.bindings.bindings)) continue;
+    const key = `${record.signature}:${bindingVectorKey(record.bindings.bindings)}`;
     const signatures = byDeclaration.get(record.definition);
-    if (signatures === undefined) byDeclaration.set(record.definition, new Map([[record.signature, record]]));
-    else signatures.set(record.signature, record);
+    if (signatures === undefined) byDeclaration.set(record.definition, new Map([[key, record]]));
+    else signatures.set(key, signatures.has(key) ? null : record);
   }
   let checked = false;
   let failure: ExtensionDiagnostic | undefined;
   return {
     referenceFailure: () => failure,
     callee(body, call, decision) {
-      const record = byDeclaration.get(decision.api.declaration)?.get(decision.api.signature);
+      const signatures = byDeclaration.get(decision.api.declaration);
+      if (signatures === undefined || !staticBindings(decision.bindings) || !staticBindings(decision.implementationBindings)) return null;
+      const binding = bindingVectorKey(decision.implementationBindings);
+      if (binding !== bindingVectorKey(decision.bindings)) return null;
+      const record = signatures.get(`${decision.completion.signature}:${binding}`);
       if (record?.provider == null) return null;
       const selected = selectedNativeStaticCallee(index, body, call, decision, record.provider, reflection);
       if (selected !== null && !checked) {
@@ -64,17 +87,18 @@ export function selectedNativeStaticCalls(index: Index, reflection: DotnetReflec
 function selectedNativeStaticCallee(index: Index, body: Body, call: Call, decision: Decision,
   identity: NonNullable<Candidate["provider"]>, reflection: DotnetReflectionTypeDataProvider): CsharpExpression | null {
   const { api } = decision;
-  if (api.role !== "api-signature" || api.body !== null || !emptyBindings(decision.bindings)
-    || !emptyBindings(decision.implementationBindings)) return null;
+  if (api.role !== "api-signature" || api.body !== null) return null;
   const { module, exportId, memberId, signatureId } = identity;
   if (module.providerId !== reflection.identity.id || module.providerVersion !== reflection.identity.version
     || memberId === null || signatureId === null) return null;
-  const signature = index.types.signatures[api.signature];
+  const signature = index.types.signatures[decision.completion.signature];
   if (signature === undefined || call.arguments.length !== signature.parameters.length) return null;
+  const arguments_ = methodArguments(index, decision);
+  if (arguments_ === null) return null;
   const projections = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
   let match: DotnetTargetMemberProjection | null = null;
   for (const projection of projections) {
-    if (!matchesScalarAbi(index, body, call, signature, projection)) continue;
+    if (!matchesScalarAbi(index, body, call, signature, projection, arguments_)) continue;
     if (match !== null) return null;
     match = projection;
   }
@@ -83,25 +107,31 @@ function selectedNativeStaticCallee(index: Index, body: Body, call: Call, decisi
   if (match.sourceReceiverParameterIndex !== undefined || targetMember.kind !== "method"
     || targetMember.static !== true || targetMember.declaringType === undefined
     || targetMember.csharpReturnPassing !== undefined || targetMember.csharpInvocation !== undefined
-    || targetMember.receiverPassing !== undefined || (targetMember.typeParameters?.length ?? 0) !== 0
+    || targetMember.receiverPassing !== undefined || (targetMember.csharpMethodTypeArgumentProjections?.length ?? 0) !== 0
     || (targetMember.csharpArtifactRequirements?.length ?? 0) !== 0
     || targetMember.csharpBinaryExecutionDriver !== undefined) return null;
   const receiver = csharpQualifiedStaticOwner(targetMember.declaringType);
   const name = tryCsharpIdentifier(targetMember.targetName);
-  return receiver === undefined || name === undefined ? null : { kind: "SimpleMemberAccessExpression", receiver, name };
+  return receiver === undefined || name === undefined ? null : { kind: "SimpleMemberAccessExpression", receiver, name,
+    ...(arguments_.length === 0 ? {} : { typeArguments: arguments_.map(argument => argument.syntax) }) };
 }
 
 function matchesScalarAbi(index: Index, body: Body, call: Call, signature: Signature,
-  projection: DotnetTargetMemberProjection): boolean {
+  projection: DotnetTargetMemberProjection, arguments_: readonly MethodArgument[]): boolean {
   const { targetMember } = projection;
+  const binders = targetMember.typeParameters ?? [];
+  if (binders.length !== arguments_.length) return false;
+  const matches = (source: Type, native: TargetTypeRef): boolean => native.kind === "type-parameter"
+    ? native.csharpProjection === undefined && arguments_[binders.findIndex(binder => binder.identity === native.identity)]?.type === source
+    : sameScalar(index, source, native);
   if (targetMember.returnType === undefined
-    || !sameScalar(index, signature.result, targetMember.returnType)
+    || !matches(signature.result, targetMember.returnType)
     || targetMember.parameters.length !== signature.parameters.length) return false;
   for (const [position, target] of targetMember.parameters.entries()) {
     const formal = signature.parameters[position];
     const argument = call.arguments[position];
     if (formal === undefined || argument === undefined || argument.kind === "omitted" || argument.passing !== formal.passing
-      || target.passingMode !== formal.passing || target.paramsArray === true || !sameScalar(index, formal.type, target.type)) return false;
+      || target.passingMode !== formal.passing || target.paramsArray === true || !matches(formal.type, target.type)) return false;
     const actual = argument.kind === "place" ? body.places[argument.place]?.storage
       : argument.operand.kind === "place" ? body.places[argument.operand.place]?.storage
         : body.constants[argument.operand.constant]?.type;
