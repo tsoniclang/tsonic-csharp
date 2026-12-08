@@ -1,4 +1,5 @@
 import { csharpRenderShapeForTargetNamedType } from "../../../../../target-model/types/render-shapes.js";
+import { csharpArgumentPassing } from "../../../../../target-model/types/argument-passing.js";
 import { selectedMemberExpression } from "./helpers.js";
 import type { Node } from "@tsonic/tsts";
 import type { TargetDiagnostic } from "@tsonic/target-api/artifacts";
@@ -149,9 +150,8 @@ export function planBoundMemberCall(
   for (const [index, param] of member.parameters.entries()) {
     const type = render(param.type);
     if (type === undefined) return reject("a parameter type has no native spelling");
-    const passing = param.passingMode === "byref-readwrite" ? "ref" : param.passingMode === "byref-writeonly-must-init" ? "out"
-      : param.passingMode === "byref-readonly" ? "in" : undefined;
-    if (passing === undefined && param.passingMode !== "by-value") return reject("a parameter has no native passing mode");
+    const passing = csharpArgumentPassing(param.passingMode);
+    if (passing === null) return reject("a parameter has no native passing mode");
     if (index >= actualArguments.length && !param.paramsArray) {
       const expression = omittedValue(param, type);
       if (expression === undefined || passing !== undefined) return reject("an omitted parameter needs its selected explicit default");

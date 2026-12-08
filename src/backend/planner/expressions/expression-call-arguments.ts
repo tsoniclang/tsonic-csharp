@@ -5,6 +5,7 @@ import {
 } from "@tsonic/tsts";
 import type { TargetTypeRef } from "../../../target-model/types/index.js";
 import type { CsharpTargetParameter } from "../../../target-model/types/index.js";
+import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
 import type { TargetDiagnostic } from "@tsonic/target-api/artifacts";
 import type {
   CsharpArgument,
@@ -132,17 +133,7 @@ function planCallArgumentExpression(
 function csharpSupportsArgumentPassingMode(
   mode: CsharpTargetParameter["passingMode"],
 ): boolean {
-  switch (mode) {
-    case "by-value":
-    case "byref-writeonly-must-init":
-    case "byref-readwrite":
-    case "byref-readonly":
-      return true;
-    case "borrow-shared":
-    case "borrow-mut":
-    case "move":
-      return false;
-  }
+  return csharpArgumentPassing(mode) !== null;
 }
 
 function getCsharpArgumentPassing(
@@ -150,17 +141,8 @@ function getCsharpArgumentPassing(
   node: Node,
   diagnostics: TargetDiagnostic[],
 ): CsharpArgument["passing"] {
-  switch (mode) {
-    case "by-value":
-      return undefined;
-    case "byref-writeonly-must-init":
-      return "out";
-    case "byref-readwrite":
-      return "ref";
-    case "byref-readonly":
-      return "in";
-    default:
-      diagnostics.push(unsupportedNodeDiagnostic(node, `C# argument emission does not support finalized argument-passing mode '${mode}'.`));
-      return undefined;
-  }
+  const passing = csharpArgumentPassing(mode);
+  if (passing !== null) return passing;
+  diagnostics.push(unsupportedNodeDiagnostic(node, `C# argument emission does not support finalized argument-passing mode '${mode}'.`));
+  return undefined;
 }

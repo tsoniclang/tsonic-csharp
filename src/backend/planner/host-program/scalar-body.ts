@@ -1,6 +1,7 @@
 import type { HostProgram, MirOperand } from "@tsonic/host";
 import { optionalValueDomainOf } from "@tsonic/host";
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
+import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import type {
   CsharpArgument, CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode,
@@ -278,10 +279,13 @@ function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBo
       let omitted = false;
       for (const argument of end.arguments) {
         if (argument.kind === "omitted") { omitted = true; continue; }
-        if (omitted || argument.kind !== "value" || argument.passing !== "by-value") return refuse(end.origin, "scalar by-value argument");
-        const expression = operandOf(body, types, names, argument.operand);
+        const passing = csharpArgumentPassing(argument.passing);
+        if (omitted || passing === null || (argument.kind === "place") !== (passing !== undefined))
+          return refuse(end.origin, "scalar argument transport");
+        const expression = argument.kind === "place" ? placeOf(body, types, names, argument.place, "location")
+          : operandOf(body, types, names, argument.operand);
         if (expression === null) return refuse(end.origin, "scalar argument operand");
-        arguments_.push({ kind: "Argument", expression });
+        arguments_.push(passing === undefined ? { kind: "Argument", expression } : { kind: "Argument", expression, passing });
         provided += 1;
       }
       const callee = names.callee(end, provided);

@@ -31,8 +31,8 @@ export interface DotnetTargetBindingIndex extends DotnetTargetRelationLookup {
   readonly rememberModule: (module: DotnetModuleModel, request: DotnetProviderCacheRequest) => void;
   readonly getByTargetId: (targetId: string) => TargetBindingFact | undefined;
   readonly getUniqueByMetadataName: (metadataName: string) => TargetBindingFact | undefined;
-  readonly getExactMemberSignature: (moduleSpecifier: string, exportId: string, memberId: string,
-    signatureId: string) => DotnetTargetMemberProjection | null;
+  readonly getQualifiedMemberSignatures: (moduleSpecifier: string, exportId: string, memberId: string,
+    signatureId: string) => readonly DotnetTargetMemberProjection[];
 }
 
 export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
@@ -79,7 +79,8 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
       for (const [signatureId, candidates] of projections.signatureProjections) {
         for (const candidate of candidates) {
           rememberProjection(signatureProjectionsByProviderId, signatureId, candidate);
-          if (!targetOnlyDeclarations.has(declaration)) rememberProjection(sourceSignatures, signatureId, candidate);
+          if (!targetOnlyDeclarations.has(declaration))
+            rememberProjection(sourceSignatures, providerSignatureProjectionKey(candidate.targetBinding.id, signatureId), candidate);
         }
       }
       for (
@@ -164,16 +165,9 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
     getTargetMembersForProviderMember(memberId: string): readonly DotnetTargetMemberProjection[] {
       return memberProjectionsByProviderId.get(memberId) ?? [];
     },
-    getExactMemberSignature(moduleSpecifier, exportId, memberId, signatureId) {
-      const projections = sourceSignaturesByModule.get(moduleSpecifier)?.get(providerSignatureProjectionKey(memberId, signatureId));
-      if (projections === undefined) return null;
-      let result: DotnetTargetMemberProjection | null = null;
-      for (const projection of projections) {
-        if (projection.targetBinding.id !== exportId) continue;
-        if (result !== null) return null;
-        result = projection;
-      }
-      return result;
+    getQualifiedMemberSignatures(moduleSpecifier, exportId, memberId, signatureId) {
+      const memberSignature = providerSignatureProjectionKey(memberId, signatureId);
+      return sourceSignaturesByModule.get(moduleSpecifier)?.get(providerSignatureProjectionKey(exportId, memberSignature)) ?? [];
     },
     getTargetMembersForProviderSignature(
       memberId: string,

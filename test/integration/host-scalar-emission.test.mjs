@@ -18,7 +18,7 @@ const fixtureFiles = name => pathToFileURL(resolve(hostRoot, "test/host-units/fi
 const defaultOptions = { kind: "record", fields: [] };
 const emitScalarTarget = createSelectedCsharpReceiver(null);
 
-test("a reflected Math method emits and runs from the selected bodyless Host endpoint", async () => {
+async function compileReflectedSource(source, names, handoff) {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { analysisInput } = await import(fixtureFiles("front/analysis-input.mjs"));
   const fixture = await loadFrontFixture();
@@ -29,11 +29,6 @@ test("a reflected Math method emits and runs from the selected bodyless Host end
     storage: { toolBuildRoot: resolve(repoRoot, ".temp/host-reflected-tool"), cacheRoot: resolve(repoRoot, ".temp/host-reflected-cache") } });
   const binding = createDotnetSourceDeclarationProvider({ provider: reflection, targetFramework: "net10.0" });
   const extensions = createCheckerExtensions([{ reference, value: { kind: "declaration-provider", value: binding } }]);
-  const source = `import { Math } from "@tsonic/dotnet/System.js";
-export function pick(value: number): number { return Math.BitIncrement(value); }
-export function natural(value: number): number { return Math.Log(value); }
-export function logarithm(value: number, radix: number): number { return Math.Log(value, radix); }`;
-  const names = ["pick", "natural", "logarithm"];
   const { limits } = analysisInput(fixture, "sdk-minimal", source, names);
   const snapshot = fixture.projectSnapshot({
     sourceFiles: { "main.ts": source },
@@ -44,9 +39,18 @@ export function logarithm(value: number, radix: number): number { return Math.Lo
   });
   const prepared = prepareImports({ navigationCapture: limits.navigationCapture }, snapshot.source.input);
   assert.equal(prepared.kind, "ok", prepared.diagnostics[0]?.message);
+  return compilePreparedTarget({ snapshot: { ...snapshot, source: prepared.value, nativeFacts: csharpNativeFacts() }, limits, extensions },
+    (program, options) => handoff(program, options, reflection, providerPackage));
+}
+
+test("a reflected Math method emits and runs from the selected bodyless Host endpoint", async () => {
+  const source = `import { Math } from "@tsonic/dotnet/System.js";
+export function pick(value: number): number { return Math.BitIncrement(value); }
+export function natural(value: number): number { return Math.Log(value); }
+export function logarithm(value: number, radix: number): number { return Math.Log(value, radix); }`;
+  const names = ["pick", "natural", "logarithm"];
   let handoffs = 0;
-  const emitNative = createSelectedCsharpReceiver(reflection);
-  const result = compilePreparedTarget({ snapshot: { ...snapshot, source: prepared.value, nativeFacts: csharpNativeFacts() }, limits, extensions }, (program, options) => {
+  const result = await compileReflectedSource(source, names, (program, options, reflection, providerPackage) => {
     handoffs += 1;
     function selected(name, width) {
       const entry = program.index.initialization.external.find(row => row.name === name);
@@ -87,17 +91,17 @@ export function logarithm(value: number, radix: number): number { return Math.Lo
     const declined = emitScalarTarget(program, options);
     assert.equal(declined.kind, "refused");
     assert.match(declined.diagnostics[0].message, /scalar direct callee/u);
-    assert.equal(reflection.selectedMemberSignature("@tsonic/dotnet/System.Collections.js", identity.module.providerModuleId,
-      identity.exportId, identity.memberId, identity.signatureId), null);
-    assert.equal(reflection.selectedMemberSignature(identity.module.moduleSpecifier, identity.module.providerModuleId,
-      identity.exportId, identity.signatureId, identity.memberId), null);
+    assert.equal(reflection.qualifiedMemberSignatures("@tsonic/dotnet/System.Collections.js", identity.module.providerModuleId,
+      identity.exportId, identity.memberId, identity.signatureId).length, 0);
+    assert.equal(reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
+      identity.exportId, identity.signatureId, identity.memberId).length, 0);
     const unary = selected("natural", 1).identity;
     const binary = selected("logarithm", 2).identity;
     assert.equal(unary.memberId, binary.memberId);
     assert.notEqual(unary.signatureId, binary.signatureId);
-    assert.equal(reflection.selectedMemberSignature(identity.module.moduleSpecifier, identity.module.providerModuleId,
-      identity.exportId, identity.memberId, unary.signatureId), null);
-    return emitNative(program, options);
+    assert.equal(reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
+      identity.exportId, identity.memberId, unary.signatureId).length, 0);
+    return createSelectedCsharpReceiver(reflection)(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   assert.equal(handoffs, 1);
@@ -106,6 +110,63 @@ export function logarithm(value: number, radix: number): number { return Math.Lo
   const driver = `System.Console.Write(System.BitConverter.DoubleToInt64Bits(Module.pick(1.0)));
 System.Console.Write($":{Module.natural(1.0)}:{Module.logarithm(64.0, 2.0)}");`;
   assert.equal(runNative(artifact, driver), "4607182418800017409:0:6");
+});
+
+test("a reflected scalar ref call mutates the original caller cell", async () => {
+  const source = `import { Interlocked } from "@tsonic/dotnet/System.Threading.js";
+export function replace(value: number, next: number): number {
+  let current: number = value;
+  Interlocked.Exchange(current, next);
+  return current;
+}
+export function previous(value: number, next: number): number {
+  let current: number = value;
+  return Interlocked.Exchange(current, next);
+}
+export function afterBarrier(value: number): number {
+  Interlocked.MemoryBarrier();
+  return value;
+}`;
+  const names = ["replace", "previous", "afterBarrier"];
+  const result = await compileReflectedSource(source, names, (program, options, reflection) => {
+    for (const name of ["replace", "previous"]) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies)
+        .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const call = body.mir.blocks.map(block => block.terminator).find(end => end.kind === "call" && end.callee.kind === "direct");
+      const [location, replacement] = call.arguments;
+      assert.equal(location.kind, "place");
+      assert.equal(location.passing, "byref-readwrite");
+      assert.equal(body.mir.places[location.place].base.kind, "local");
+      assert.equal(replacement.kind, "value");
+      const { api } = call.callee.resolution.decision;
+      assert.equal(call.callee.resolution.activation, null);
+      const signature = program.index.types.signatures[api.signature];
+      assert.deepEqual(signature.parameters.map(row => [row.passing, program.index.types.terms[row.type].primitive]),
+        [["byref-readwrite", "float64"], ["by-value", "float64"]]);
+      const { provider } = program.index.signatures.find(row => row.kind === "api-signature" &&
+        row.definition === api.declaration && row.signature === api.signature);
+      const { module, exportId, memberId, signatureId } = provider;
+      const group = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
+      assert.equal(group.some(row => row.targetMember.parameters[0].type.name === "float32"), true);
+      assert.equal(group.filter(row => row.targetMember.parameters[0].type.name === "float64").length, 1);
+    }
+    return createSelectedCsharpReceiver(reflection)(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal((artifact.text.match(/global::System\.Threading\.Interlocked\.Exchange\(ref local\d+, local\d+\)/gu) ?? []).length, 2);
+  assert.match(artifact.text, /global::System\.Threading\.Interlocked\.MemoryBarrier\(\);/u);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.replace(1.25, 2.5)}:{Module.previous(1.25, 2.5)}:{Module.afterBarrier(4.0)}");'),
+    "2.5:1.25:4");
+
+  for (const invalid of [source.replace("let current:", "const current:"), source.replace("Exchange(current, next)", "Exchange(1.25, next)")]) {
+    const denied = await compileReflectedSource(invalid, names, () => assert.fail("no hidden temporary or writable copy may replace the original argument"));
+    assert.equal(denied.kind, "refused");
+    assert.deepEqual(denied.diagnostics.map(row => row.code.rendered), ["TSONIC_NO_APPLICABLE_NATIVE_CANDIDATE"]);
+    assert.match(denied.diagnostics[0].message, /requires .* (storage operand|storage type)/u);
+    assert.equal(denied.diagnostics[0].site.kind, "source");
+  }
 });
 
 test("the C# declaration provider preserves distinct primitive and language module identities", () => {
