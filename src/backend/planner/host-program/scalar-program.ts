@@ -52,6 +52,7 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
   }
   const used = new Set<string>();
   const exposed = new Map<string, { readonly name: string; readonly provided: ReadonlySet<number> }>();
+  const exposedStorage = new Map<string, Definition>();
   const byDefinition = new Map<Definition, { readonly identity: string; readonly provided: Set<number> } | null>();
   for (const execution of index.initialization.entries) {
     const identity = instanceKey(execution.instance);
@@ -64,17 +65,23 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
     else byDefinition.set(definition, null);
   }
   for (const entry of index.initialization.external) {
-    if (!selectedModules.has(entry.module) || entry.definitions.length !== 1 || entry.storage.length !== 0)
-      return declined("scalar external callable entry");
+    if (!selectedModules.has(entry.module) || entry.definitions.length !== 1)
+      return declined("scalar external entry");
     const [definition] = entry.definitions;
-    if (definition === undefined) return declined("scalar external callable entry");
-    const execution = byDefinition.get(definition);
+    const execution = entry.storage.length === 0 ? byDefinition.get(definition) : null;
+    if (entry.storage.length === 0 && execution == null) return declined("unambiguous scalar entry");
+    const origin = execution == null ? undefined : ready.get(execution.identity)?.mir.blocks[0]?.origin;
     const name = tryCsharpIdentifier(entry.name);
-    if (execution == null) return declined("unambiguous scalar entry");
-    const origin = ready.get(execution.identity)?.mir.blocks[0]?.origin;
     if (name === undefined) return declined(`native spelling for export '${entry.name}'`, origin);
-    if (used.has(name) || exposed.has(execution.identity)) return declined("unambiguous scalar entry", origin);
+    if (used.has(name)) return declined("unambiguous scalar entry", origin);
     used.add(name);
+    if (execution == null) {
+      if (entry.storage.length !== 1 || entry.storage[0]?.definition !== definition || entry.storage[0].bindings.kind !== "instantiated")
+        return declined("selected scalar external storage");
+      exposedStorage.set(name, definition);
+      continue;
+    }
+    if (exposed.has(execution.identity)) return declined("unambiguous scalar entry", origin);
     exposed.set(execution.identity, { name, provided: execution.provided });
   }
 
@@ -160,6 +167,39 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
     modifiers: csharpTypeRequiresUnsafe(field.type) ? ["private", "static", "unsafe"] : ["private", "static"],
     type: field.type,
   });
+  if (exposedStorage.size !== 0) {
+    const requested = new Set(exposedStorage.values());
+    const headers = new Map<Definition, { readonly reassignable: boolean; readonly storage: Body["mir"]["result"]; readonly origin: Origin }>();
+    for (const module of program.modules) {
+      if (module.tree.kind !== "ready-root") continue;
+      for (const statement of module.tree.root.statements.nodes) {
+        if (statement.kind !== "ready-statement" || statement.node.kind !== "VariableStatement") continue;
+        const list = statement.node.declarationList;
+        if (list.tsonic.role !== "ordinary") continue;
+        for (const declaration of list.declarations.nodes) {
+          const binding = declaration.tsonic;
+          if (!("declaration" in binding) || binding.declaration.kind !== "definition" || !requested.has(binding.declaration.definition)) continue;
+          headers.set(binding.declaration.definition, { reassignable: !list.flags.includes("Const"), storage: binding.storage, origin: declaration.origin });
+        }
+      }
+    }
+    for (const [name, definition] of exposedStorage) {
+      const field = definitions.get(definition);
+      const header = headers.get(definition);
+      if (field === undefined || header === undefined || field.storage !== header.storage)
+        return declined("original selected static export cell", header?.origin);
+      const location = member(field.name);
+      members.push({
+        kind: "PropertyDeclaration", name, type: field.type,
+        modifiers: csharpTypeRequiresUnsafe(field.type) ? ["public", "static", "unsafe"] : ["public", "static"],
+        getter: { kind: "Block", statements: [{ kind: "ReturnStatement", expression: location }] },
+        ...(header.reassignable ? { setterModifiers: ["internal"], setter: { kind: "Block", statements: [{
+          kind: "ExpressionStatement", expression: { kind: "AssignmentExpression", operatorToken: { kind: "EqualsToken" },
+            left: location, right: identifier("value") },
+        }] } } : {}),
+      });
+    }
+  }
   members.push({ kind: "StaticConstructorDeclaration", name: moduleClass, body: { kind: "Block", statements: startup } });
   for (const entries of candidates.values()) for (const row of entries.values()) {
     const plan = bodyOf(row);

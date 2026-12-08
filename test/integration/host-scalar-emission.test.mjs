@@ -600,6 +600,56 @@ System.Console.WriteLine($"{Module.total()}:{Module.readAnswer()}:{Module.count(
   assert.equal(output, "42:42:3:0:-2147483648");
 });
 
+test("selected static exports expose their native cell and preserve declaration mutability", async () => {
+  const source = `
+export { answer, current, replace, readStarts } from "./state.js";
+export { current as alias } from "./bridge.js";`;
+  const state = `
+import type { int } from "@tsonic/csharp/types.js";
+let starts: int = 0;
+function setup(): int { starts = starts + 1; return 17; }
+export const answer = 42;
+export let current: int = setup();
+export function replace(value: int): int { current = value; return current; }
+export function readStarts(): int { return starts; }`;
+  const names = ["answer", "current", "alias", "replace", "readStarts"];
+  const result = await compileSource(source, names, (program, options) => {
+    const entries = program.index.initialization.external;
+    const answer = entries.find(row => row.name === "answer");
+    const current = entries.find(row => row.name === "current");
+    const alias = entries.find(row => row.name === "alias");
+    assert.equal(answer.storage.length, 1);
+    assert.equal(current.storage.length, 1);
+    assert.deepEqual(alias.storage, current.storage);
+    assert.equal(program.index.initialization.modules.length, 3);
+    assert.notEqual(answer.storage[0].definition, current.storage[0].definition);
+    const cells = program.modules.flatMap(module => module.bodies).filter(body => body.kind === "selected")
+      .flatMap(body => body.mir.places.filter(place => place.base.kind === "static" && place.base.definition === answer.storage[0].definition));
+    assert.equal(cells.length > 0 && cells.every(cell => program.index.types.terms[cell.storage].primitive === "int64"), true);
+    return emitScalarTarget(program, options);
+  }, defaultOptions, { sources: { "state.ts": state, "bridge.ts": 'export { current } from "./state.js";' } });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /public static long answer\b/u);
+  assert.match(artifact.text, /public static int current\b/u);
+  assert.match(artifact.text, /public static int alias\b/u);
+  assert.equal((artifact.text.match(/internal set/gu) ?? []).length, 2);
+  assert.equal(runNative(artifact, `
+long answer = Module.answer;
+System.Console.Write($"{answer}:{Module.current}:{Module.alias}:{Module.readStarts()}:");
+Module.replace(23);
+System.Console.Write($"{Module.current}:{Module.alias}:");
+Module.alias = 31;
+System.Console.Write($"{Module.current}:{Module.alias}:{Module.readStarts()}");
+`), "42:17:17:1:23:23:31:31:1");
+  assert.throws(() => runNative(artifact, "Module.answer = 2L;"),
+    error => error.status !== 0 && /\bCS0200\b/u.test(error.stdout));
+
+  const refused = await compileSource("export let unready: int;", ["unready"],
+    () => assert.fail("An external storage cell without a completed initializer must never reach C# emission."));
+  assert.deepEqual(refused.diagnostics.map(row => row.code.rendered), ["TSONIC_STATIC_READ_BEFORE_INITIALIZATION"]);
+});
+
 test("coalescing a native pointer evaluates the fallback only for null", async () => {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { installedMemoryInput } = await import(fixtureFiles("front/native-memory.mjs"));
