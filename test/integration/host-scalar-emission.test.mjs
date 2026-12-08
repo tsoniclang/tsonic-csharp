@@ -169,6 +169,43 @@ export function afterBarrier(value: number): number {
   }
 });
 
+test("a reflected native output initializes the original local only on normal return", async () => {
+  const source = `import { Double } from "@tsonic/dotnet/System.js";
+export function parse(text: string): number {
+  let value: number;
+  Double.TryParse(text, value);
+  return value;
+}`;
+  const result = await compileReflectedSource(source, ["parse"], (program, options, reflection) => {
+    const entry = program.index.initialization.external.find(row => row.name === "parse");
+    const body = program.modules.flatMap(module => module.bodies)
+      .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const call = body.mir.blocks.find(block => block.terminator.kind === "call").terminator;
+    const returned = body.mir.blocks.find(block => block.terminator.kind === "return").terminator;
+    const output = call.arguments[1];
+    assert.equal(output.kind, "place");
+    assert.equal(output.passing, "byref-writeonly-must-init");
+    assert.equal(body.mir.places[output.place].base.kind, "local");
+    assert.deepEqual(returned.value, { kind: "place", place: output.place });
+    const { api, completion } = call.callee.resolution.decision;
+    const { provider } = program.index.signatures.find(row => row.kind === "api-signature"
+      && row.definition === api.declaration && row.signature === completion.signature);
+    assert.match(provider.signatureId, /::System\.Double\.TryParse\(.*::System\.String,out .*::System\.Double\)$/u);
+    return createSelectedCsharpReceiver(reflection)(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /global::System\.Double\.TryParse\(local\d+, out (local\d+)\);\s+return \1;/u);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.parse("42")}:{Module.parse("not a number")}");', { nullable: true }), "42:0");
+
+  const invalid = source.replace("Double.TryParse(text, value);",
+    "try { Double.TryParse(text, value); } catch { return value; }");
+  const denied = await compileReflectedSource(invalid, ["parse"], () => assert.fail("The unwind did not initialize the output."));
+  assert.equal(denied.kind, "refused");
+  assert.deepEqual(denied.diagnostics.map(row => [row.code.rendered, row.site.origin.start]),
+    [["TSONIC_READ_BEFORE_INITIALIZATION", invalid.indexOf("return value;") + "return ".length]]);
+});
+
 test("a reflected call retains transitive canonical declarations without a public import facade", async () => {
   const source = `import { GC } from "@tsonic/dotnet/System.js";
 export function collect(value: number): number { GC.Collect(); return value; }`;
