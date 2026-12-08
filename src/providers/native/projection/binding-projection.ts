@@ -1,16 +1,14 @@
 import type {
+  CsharpTargetBindingFact,
   TargetBindingFact,
   TargetTypeRef,
-} from "../../../policy/types/index.js";
+} from "../../../target-model/types/model.js";
 import type {
   DotnetExportDeclaration,
   DotnetTypeDeclaration,
   DotnetTypeKind,
 } from "../model/types.js";
-import {
-  type CsharpTargetBindingFact,
-  csharpTargetNamedType,
-} from "../../../policy/types/index.js";
+import { csharpTargetNamedType } from "../../../target-model/types/factories.js";
 import type {
   DotnetUnsupportedConstraintDeclaration,
   DotnetUnsupportedMemberDeclaration,
