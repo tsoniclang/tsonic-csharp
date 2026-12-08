@@ -19,7 +19,7 @@ const defaultOptions = { kind: "record", fields: [] };
 const selectedPaths = { projectDirectory: repoRoot, targetOutputRoot: resolve(repoRoot, ".temp", "selected-output") };
 const emitScalarTarget = createSelectedCsharpReceiver(null, selectedPaths);
 
-async function compileReflectedSource(source, names, handoff, references = []) {
+async function compileReflectedSource(source, names, handoff, references = [], { options = defaultOptions, sources = {} } = {}) {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { analysisInput } = await import(fixtureFiles("front/analysis-input.mjs"));
   const fixture = await loadFrontFixture();
@@ -32,7 +32,7 @@ async function compileReflectedSource(source, names, handoff, references = []) {
   const extensions = createCheckerExtensions([{ reference, value: { kind: "declaration-provider", value: binding } }]);
   const { limits } = analysisInput(fixture, "sdk-minimal", source, names);
   const snapshot = fixture.projectSnapshot({
-    sourceFiles: { "main.ts": source },
+    sourceFiles: { "main.ts": source, ...sources },
     libraries: [{ name: "lib.es5.d.ts", text: fixture.sdk.barebonesLibContent }],
     providerPackages: [{ root: providerRoot, name: "@tsonic/target-csharp" }],
     declarationProviders: [reference],
@@ -40,7 +40,8 @@ async function compileReflectedSource(source, names, handoff, references = []) {
   });
   const prepared = prepareImports({ navigationCapture: limits.navigationCapture }, snapshot.source.input);
   assert.equal(prepared.kind, "ok", prepared.diagnostics[0]?.message);
-  return compilePreparedTarget({ snapshot: { ...snapshot, source: prepared.value, nativeFacts: csharpNativeFacts() }, limits, extensions },
+  const selection = { ...snapshot.selection, target: { ...snapshot.selection.target, options } };
+  return compilePreparedTarget({ snapshot: { ...snapshot, selection, source: prepared.value, nativeFacts: csharpNativeFacts() }, limits, extensions },
     (program, options) => handoff(program, options, reflection, providerPackage));
 }
 
@@ -1441,9 +1442,53 @@ test("selected C# project output keeps admitted options and never writes the use
   });
   assert.deepEqual(reserved.diagnostics.map(row => row.code.rendered), ["CSHARP_PROJECT_PROPERTY_OWNERSHIP_INVALID"]);
   assert.equal(Object.hasOwn(reserved, "value"), false);
-  const executable = await compileSource(source, ["add"], emitScalarTarget, { kind: "record", fields: [["outputType", "Exe"]] });
-  assert.deepEqual(executable.diagnostics.map(row => row.code.rendered), ["CSHARP_UNSUPPORTED_SELECTED_OPERATION"]);
-  assert.equal(Object.hasOwn(executable, "value"), false);
+});
+
+test("a generated executable starts the selected module schedule, not an authored Main", async () => {
+  const source = `
+import { step } from "./dependency.js";
+import { Console } from "@tsonic/dotnet/System.js";
+step();
+Console.WriteLine("entry");
+export function Main(): void { Console.WriteLine("authored decoy"); }`;
+  const sources = { "dependency.ts": `
+import { Console } from "@tsonic/dotnet/System.js";
+Console.WriteLine("dependency");
+export function step(): void { Console.WriteLine("step"); }` };
+  const options = { kind: "record", fields: [["assemblyName", "SelectedExecutable"], ["namespace", "Δ.event"], ["outputType", "Exe"]] };
+  const receiver = (program, settings, reflection) => {
+    const { initialization } = program.index;
+    assert.equal(initialization.modules.length, 2);
+    const bodies = program.modules.flatMap(module => module.bodies).filter(row => row.kind === "selected");
+    const last = bodies.find(row => row.instance.body === initialization.modules.at(-1).instance.body);
+    assert.equal(last.tir.root.origin.module, initialization.entry);
+    assert.equal(initialization.external.some(entry => entry.name === "Main"), true);
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, settings);
+  };
+  const result = await compileReflectedSource(source, ["Main"], receiver, [], { options, sources });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [sourceFile, projectFile] = result.value.artifacts;
+  assert.match(sourceFile.text, /public static void Main\(\)/u);
+  assert.match(sourceFile.text, /private static void Main\(\)/u);
+  assert.doesNotMatch(sourceFile.text, /static Module\(\)/u);
+  assert.equal(projectFile.path, "SelectedExecutable.csproj");
+  assert.match(projectFile.text, /<StartupObject>Δ\.event\.TsonicEntrypoint<\/StartupObject>/u);
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "selected-executable-"));
+  for (const artifact of result.value.artifacts) writeFileSync(resolve(project, artifact.path), artifact.text);
+  const output = execFileSync("dotnet", ["run", "--project", projectFile.path, "--configuration", "Release", "--disable-build-servers"],
+    { cwd: project, encoding: "utf8", env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" } }).trim();
+  assert.equal(output, "dependency\nstep\nentry");
+
+  const crossed = await compileReflectedSource(source, ["Main"], receiver, [], { sources, options: {
+    kind: "record", fields: [...options.fields, ["properties", { kind: "record", fields: [["startupobject", "Decoy"]] }]],
+  } });
+  assert.deepEqual(crossed.diagnostics.map(row => row.code.rendered), ["CSHARP_PROJECT_PROPERTY_OWNERSHIP_INVALID"]);
+  assert.equal(Object.hasOwn(crossed, "value"), false);
+  const invalid = await compileReflectedSource(source + "\nunresolved;", ["Main"], () =>
+    assert.fail("an invalid entry source must not emit or invoke dotnet"), [], { options, sources });
+  assert.deepEqual(invalid.diagnostics.map(row => row.code.rendered), ["TS2304"]);
 });
 
 test("the admitted C# namespace qualifies generated declarations and every selected use", async () => {

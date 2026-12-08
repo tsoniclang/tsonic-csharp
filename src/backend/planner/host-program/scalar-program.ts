@@ -18,7 +18,7 @@ type Rejected = Extract<ScalarBodyPlan, { readonly kind: "unsupported" }>;
 type Candidate = { readonly name: string; readonly body: Body; readonly entry: Body["mir"]["entries"][number]; readonly exposed: boolean };
 
 export type ScalarProgramPlan =
-  | { readonly kind: "complete"; readonly syntax: CsharpCompilationUnit }
+  | { readonly kind: "complete"; readonly syntax: CsharpCompilationUnit; readonly startupType: string | null }
   | { readonly kind: "provider-refused"; readonly origin: Origin; readonly diagnostic: ExtensionDiagnostic }
   | (Omit<Rejected, "origin"> & { readonly origin: Origin | null });
 
@@ -34,7 +34,7 @@ function available(stem: string, used: Set<string>): string {
 }
 
 export function planScalarProgram(program: HostProgram, reflection: DotnetReflectionTypeDataProvider | null,
-  namespace: string | null): ScalarProgramPlan {
+  namespace: string | null, entryMode: "generated-executable" | "module-initialization"): ScalarProgramPlan {
   const { index } = program;
   const selectedModules = new Set<HostProgram["modules"][number]["module"]>();
   const ready = new Map<string, Body>();
@@ -155,16 +155,18 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
 
   const initializers = new Set<Candidate>();
   const startup: CsharpStatement[] = [];
+  let startsEntry = false;
   for (const execution of index.initialization.modules) {
     const entry = candidates.get(instanceKey(execution.instance))?.get(execution.provided);
-    if (entry === undefined || entry.exposed || execution.provided !== 0 || initializers.has(entry))
+    if (entry === undefined || entry.exposed || execution.provided !== 0 || initializers.has(entry) || entry.body.tir.root.kind !== "SourceFile")
       return declined("selected scalar module initializer", entry?.body.mir.blocks[0]?.origin);
+    if (entry.body.tir.root.origin.module === index.initialization.entry) startsEntry = true;
     initializers.add(entry);
     startup.push({ kind: "ExpressionStatement", expression: {
       kind: "InvocationExpression", callee: member(entry.name), arguments: [],
     } });
   }
-  if (startup.length === 0) return declined("selected scalar module initialization");
+  if (!startsEntry) return declined("selected scalar entry-module initialization");
   const members: CsharpTypeMember[] = [];
   for (const field of definitions.values()) members.push({
     kind: "FieldDeclaration", name: field.name,
@@ -204,7 +206,8 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
       });
     }
   }
-  members.push({ kind: "StaticConstructorDeclaration", name: moduleClass, body: { kind: "Block", statements: startup } });
+  if (entryMode === "module-initialization")
+    members.push({ kind: "StaticConstructorDeclaration", name: moduleClass, body: { kind: "Block", statements: startup } });
   for (const entries of candidates.values()) for (const row of entries.values()) {
     const plan = bodyOf(row);
     if (plan.kind !== "complete") {
@@ -213,18 +216,23 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
     }
     if (initializers.has(row) && (plan.returnType.kind !== "PredefinedType" || plan.returnType.name !== "void" || plan.parameters.length !== 0))
       return declined("scalar module completion", row.body.mir.blocks[0]?.origin);
-    members.push(method(row, plan));
+    members.push(method(row, plan, row.exposed ? "public" : entryMode === "generated-executable" && initializers.has(row) ? "internal" : "private"));
   }
   if (native !== null) for (const forwarder of native.forwarders()) members.push(forwarder);
   const holder: CsharpClassDeclaration = {
     kind: "ClassDeclaration", name: moduleClass, modifiers: ["public", "static"], members,
   };
-  return { kind: "complete", syntax: { kind: "CompilationUnit", usings: [],
-    members: [namespace === null ? holder : { kind: "NamespaceDeclaration", name: namespace, members: [holder] }] } };
+  const declarations: CsharpClassDeclaration[] = [holder];
+  const startupType = entryMode === "generated-executable" ? "TsonicEntrypoint" : null;
+  if (startupType !== null) declarations.push({ kind: "ClassDeclaration", name: startupType, modifiers: ["internal", "static"], members: [{
+    kind: "MethodDeclaration", name: "Main", modifiers: ["private", "static"], returnType: { kind: "PredefinedType", name: "void" },
+    parameters: [], body: { kind: "Block", statements: startup },
+  }] });
+  return { kind: "complete", startupType, syntax: { kind: "CompilationUnit", usings: [],
+    members: namespace === null ? declarations : [{ kind: "NamespaceDeclaration", name: namespace, members: declarations }] } };
 }
 
-function method(candidate: Candidate, plan: LocalPlan): CsharpTypeMember {
-  const access = candidate.exposed ? "public" : "private";
+function method(candidate: Candidate, plan: LocalPlan, access: "public" | "internal" | "private"): CsharpTypeMember {
   return { kind: "MethodDeclaration", name: candidate.name,
     modifiers: plan.unsafe ? [access, "static", "unsafe"] : [access, "static"],
     returnType: plan.returnType, parameters: plan.parameters, body: plan.block };

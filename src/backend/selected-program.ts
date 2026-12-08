@@ -50,16 +50,8 @@ export function createSelectedCsharpReceiver(reflection: DotnetReflectionTypeDat
     const properties = csharpProjectProperties(configuration, name => forbidden.push(name));
     if (forbidden.length !== 0) return refuseCsharp("CSHARP_PROJECT_PROPERTY_OWNERSHIP_INVALID",
       `C# target property '${forbidden[0]}' is target-owned and must use its dedicated target option.`, null);
-    if (configuration.project.kind === "generated" && configuration.outputType === "Exe")
-      return refuseCsharp(unsupported, "C# selected emission needs an executable entry point before it can generate an executable project.", null);
-    const project: CsharpProjectFile | null = configuration.project.kind === "user-owned" ? null : {
-      sdk: "Microsoft.NET.Sdk", path: `${assemblyName}.csproj`, properties, runtimeProjects: [],
-      references: configuration.references.map(reference => reference.kind === "project"
-        ? { ...reference, include: resolve(paths.projectDirectory, reference.include) }
-        : reference.kind === "assembly" && reference.hintPath !== undefined
-          ? { ...reference, hintPath: resolve(paths.projectDirectory, reference.hintPath) } : reference),
-    };
-    const plan = planScalarProgram(program, reflection, namespace);
+    const plan = planScalarProgram(program, reflection, namespace,
+      configuration.project.kind === "generated" && configuration.outputType === "Exe" ? "generated-executable" : "module-initialization");
     if (plan.kind === "unsupported") return refuseCsharp(unsupported, `C# scalar emission does not support ${plan.operation}.`, plan.origin);
     if (plan.kind === "provider-refused") {
       const { diagnostic, origin } = plan;
@@ -71,6 +63,16 @@ export function createSelectedCsharpReceiver(reflection: DotnetReflectionTypeDat
         arguments: [], related: [], fix: null,
       }] };
     }
+    const startupObject = plan.startupType === null ? null : configuration.namespace === undefined
+      ? plan.startupType : `${configuration.namespace}.${plan.startupType}`;
+    const project: CsharpProjectFile | null = configuration.project.kind === "user-owned" ? null : {
+      sdk: "Microsoft.NET.Sdk", path: `${assemblyName}.csproj`, runtimeProjects: [],
+      properties: startupObject === null ? properties : [...properties, { name: "StartupObject", value: startupObject }],
+      references: configuration.references.map(reference => reference.kind === "project"
+        ? { ...reference, include: resolve(paths.projectDirectory, reference.include) }
+        : reference.kind === "assembly" && reference.hintPath !== undefined
+          ? { ...reference, hintPath: resolve(paths.projectDirectory, reference.hintPath) } : reference),
+    };
     return { kind: "ok", value: materializeSelectedOutput({ path: "Module.cs", unit: plan.syntax }, project), diagnostics: [] };
   };
 }

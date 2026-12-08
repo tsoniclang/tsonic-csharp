@@ -2,7 +2,7 @@ import type { CsharpTargetConfiguration } from "../configuration/model.js";
 import type { CsharpProjectProperty } from "./model.js";
 
 const targetOwnedProperties = new Set([
-  "allowunsafeblocks", "features", "implicitusings", "langversion", "nullable", "outputtype", "publishaot", "targetframework",
+  "allowunsafeblocks", "features", "implicitusings", "langversion", "nullable", "outputtype", "publishaot", "startupobject", "targetframework",
 ]);
 
 export function csharpAssemblyName(value: string): string | undefined {
