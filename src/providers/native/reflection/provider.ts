@@ -5,7 +5,7 @@ import type {
   ProviderDeclarationMaterialization,
   ProviderDeclarationModel,
 } from "@tsonic/tsts";
-import type { NativeNominalHoldingOf } from "@tsonic/host";
+import type { NativeNominalHoldingOf, NativeResultLocationOf } from "@tsonic/host";
 import type {
   TargetBindingFact,
 } from "../../../target-model/types/model.js";
@@ -133,6 +133,7 @@ export interface DotnetReflectionTypeDataProviderOptions {
 
 export interface DotnetReflectionTypeDataProvider extends DotnetTypeDataProvider {
   readonly nominalHoldingOf: NativeNominalHoldingOf;
+  readonly resultLocationOf: NativeResultLocationOf;
   qualifiedNominalBinding(declaration: Parameters<NativeNominalHoldingOf>[0]): TargetBindingFact | undefined;
   qualifiedMemberSignatures(moduleSpecifier: string, providerModuleId: string, exportId: string, memberId: string,
     signatureId: string): readonly DotnetTargetMemberProjection[];
@@ -426,6 +427,14 @@ export function createDotnetReflectionTypeDataProvider(
     nominalHoldingOf(declaration) {
       const binding = qualifiedNominalBinding(declaration);
       return binding?.kind === "class" || binding?.kind === "interface" ? "by-reference" : binding?.kind === "struct" ? "in-place" : null;
+    },
+    resultLocationOf(signature) {
+      const { module, exportId, memberId, signatureId } = signature;
+      if (signatureId === null || module.providerId !== providerIdentity.id || module.providerVersion !== providerIdentity.version) return null;
+      const candidates = memberId === null
+        ? typeDataProvider.qualifiedFunctionSignatures(module.moduleSpecifier, module.providerModuleId, exportId, signatureId)
+        : typeDataProvider.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
+      return candidates.length === 1 ? candidates[0]?.targetMember.csharpReturnPassing ?? null : null;
     },
     qualifiedMemberSignatures(moduleSpecifier, providerModuleId, exportId, memberId, signatureId) {
       if (dotnetProviderModuleRequest(moduleSpecifier, moduleSpecifierPolicy)?.moduleSpecifier !== providerModuleId) return [];

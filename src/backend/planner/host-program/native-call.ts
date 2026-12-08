@@ -12,7 +12,7 @@ import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../type
 import { declaresNativeConstraints, nativeForwardingMethod, nativeForwardingParameters, selectedMemberExpression } from "../types/native-forwarding.js";
 import type { SelectedNominal, SelectedNominalOf } from "./native-nominal.js";
 import { matchesNativeNominal } from "./native-nominal.js";
-import { scalarType } from "./scalar-body.js";
+import { returnedLocationLocal, scalarType } from "./scalar-body.js";
 import type { ScalarCallTarget } from "./scalar-body.js";
 
 type Index = HostProgram["index"];
@@ -283,6 +283,8 @@ function matchesScalarAbi(index: Index, body: Body, call: Call, signature: Signa
   const matches = (source: Type, native: TargetTypeRef): boolean => native.kind === "type-parameter"
     ? native.csharpProjection === undefined && arguments_[binders.findIndex(binder => binder.identity === native.identity)]?.type === source
     : matchesNativeValue(index, source, native, reflection, nominal);
+  const location = returnedLocationLocal(body, call.destination);
+  if (location !== null && targetMember.csharpReturnPassing !== location.mode) return false;
   if (targetMember.returnType === undefined
     || !matches(signature.result, targetMember.returnType)
     || targetMember.parameters.length !== signature.parameters.length) return false;

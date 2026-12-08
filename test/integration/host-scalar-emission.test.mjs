@@ -31,7 +31,8 @@ async function compileReflectedSource(source, names, handoff, references = [], {
     storage: { toolBuildRoot: resolve(repoRoot, ".temp/host-reflected-tool"), cacheRoot: resolve(repoRoot, ".temp/host-reflected-cache") } });
   const binding = createDotnetSourceDeclarationProvider({ provider: reflection, targetFramework: "net10.0" });
   const extensions = createCheckerExtensions([
-    { reference, value: { kind: "declaration-provider", value: binding }, nominalHoldingOf: reflection.nominalHoldingOf },
+    { reference, value: { kind: "declaration-provider", value: binding }, nominalHoldingOf: reflection.nominalHoldingOf,
+      resultLocationOf: reflection.resultLocationOf },
     { reference: language, value: { kind: "declaration-provider", value: createCsharpSourceVirtualModulesProvider() } },
   ]);
   const { limits } = analysisInput(fixture, "sdk-minimal", source, names);
@@ -472,6 +473,82 @@ export function read(${formal}): boolean { return ${adapter.sourceName}<${implem
   assert.equal(decoy.kind, "ok", decoy.diagnostics[0]?.message);
   assert.throws(() => runNative(decoy.value.artifacts[0], invoke, { reference: assembly }),
     error => error.status !== 0 && /\bCS0311\b/u.test(error.stdout));
+});
+
+test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-managed-location-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace LocationFixture;
+public static class Api {
+    private static bool left, right, useRight;
+    private static int borrows;
+    public static void Reset() { left = right = useRight = false; borrows = 0; }
+    public static ref bool Borrow() {
+       borrows++;
+       if (useRight) return ref right;
+       return ref left;
+    }
+    public static ref readonly bool ReadOnly() => ref left;
+    public static bool Change(bool value) { useRight = true; return value; }
+    public static void Write(ref bool destination, bool value) { destination = value; }
+    public static bool Check(in bool source) => source;
+    public static bool WroteLeft() => left && !right && borrows == 1;
+    public static bool NoBorrow() => borrows == 0;
+}
+`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const authored = `import { Api } from "@tsonic/dotnet/LocationFixture.js";
+export function update(perform: boolean, choose: boolean): boolean {
+  Api.Reset();
+  if (!perform) return Api.NoBorrow();
+  Api.Write(Api.Borrow(), Api.Change(choose) ? Api.Change(true) : Api.Change(false));
+  return Api.WroteLeft();
+}
+export function observe(): boolean { return Api.Check(Api.ReadOnly()); }`;
+  const result = await compileReflectedSource(authored, ["update", "observe"], (program, options, reflection) => {
+    for (const [name, mode, passing] of [["update", "byref-readwrite", "byref-readwrite"], ["observe", "byref-readonly", "byref-readonly"]]) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const locals = body.mir.locals.filter(local => local.role.kind === "returned-location");
+      assert.deepEqual(locals.map(local => [local.mode, local.source]), [[mode, null]]);
+      const [local] = locals;
+      const place = body.mir.places.find(row => row.base.kind === "local" && row.base.local === local.id);
+      const calls = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
+      const producer = calls.find(call => call.destination === place.id);
+      const consumer = calls.find(call => call.arguments[0]?.kind === "place" && call.arguments[0].place === place.id);
+      assert.ok(producer && consumer);
+      const mapping = consumer.callee.resolution.decision.parameters[0];
+      assert.deepEqual([mapping.kind, mapping.location, mapping.passing, consumer.arguments[0].passing],
+        ["returned-location", mode, passing, passing]);
+      const { api, completion } = producer.callee.resolution.decision;
+      const { provider } = program.index.signatures.find(row => row.kind === "api-signature" && row.definition === api.declaration
+        && row.signature === completion.signature);
+      assert.equal(reflection.resultLocationOf(provider), mode);
+      assert.equal(reflection.resultLocationOf({ ...provider, module: { ...provider.module, providerModuleId: "@tsonic/dotnet/System.js" } }), null);
+    }
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  const slot = /ref bool (local\d+) = ref global::LocationFixture\.Api\.Borrow\(\);/u.exec(artifact.text);
+  assert.ok(slot);
+  assert.ok(artifact.text.indexOf(".Api.Change(", slot.index) > slot.index);
+  assert.ok(artifact.text.includes(`.Api.Write(ref ${slot[1]},`));
+  assert.match(artifact.text, /ref readonly bool local\d+ = ref global::LocationFixture\.Api\.ReadOnly\(\)/u);
+  assert.doesNotMatch(artifact.text, /\bunsafe\b|Unsafe\./u);
+  assert.equal(runNative(artifact, `using System;
+    Console.Write($"{Module.update(false, true)}:{Module.update(true, false)}:{Module.update(true, true)}:{Module.observe()}");`,
+  { reference: assembly }), "True:False:True:True");
+
+  const readonly = await compileReflectedSource(authored.replace("Api.Write(Api.Borrow()", "Api.Write(Api.ReadOnly()"), ["update"],
+    () => assert.fail("A readonly returned location cannot reach native emission as writable."), [assembly]);
+  assert.equal(readonly.kind, "refused");
+  assert.deepEqual(readonly.diagnostics.map(row => row.code.rendered), ["TSONIC_NO_APPLICABLE_NATIVE_CANDIDATE"]);
 });
 
 test("a supplied native delegate keeps its identity and actual indirect invocation", async () => {

@@ -8,6 +8,7 @@ export interface CsharpBlock {
 }
 
 export type CsharpStatement =
+  | { readonly kind: "EmptyStatement" }
   | { readonly kind: "ReturnStatement"; readonly expression?: CsharpExpression; readonly byRef?: false }
   | { readonly kind: "ReturnStatement"; readonly expression: CsharpExpression; readonly byRef: true }
   | { readonly kind: "YieldReturnStatement"; readonly expression: CsharpExpression }

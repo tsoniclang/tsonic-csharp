@@ -14,6 +14,7 @@ import type {
 type PublishedBody = HostProgram["modules"][number]["bodies"][number];
 type MirBody = Extract<PublishedBody, { readonly kind: "selected" }>["mir"];
 type MirBlock = MirBody["blocks"][number];
+type MirLocal = MirBody["locals"][number];
 type Entry = MirBody["entries"][number];
 type Terminator = MirBlock["terminator"];
 type Call = Extract<Terminator, { readonly kind: "call" }>;
@@ -204,6 +205,19 @@ function placeOf(body: MirBody, types: Types, names: ScalarBodyNames, id: MirPla
   if (scalarTypeSpelling(types, place.storage) === "string") return selected;
   return { kind: "InvocationExpression", arguments: [],
     callee: { kind: "SimpleMemberAccessExpression", receiver: selected, name: "GetValueOrDefault" } };
+}
+
+type ReturnedLocationLocal = MirLocal & { readonly mode: "byref-readonly" | "byref-readwrite" };
+
+function isReturnedLocationLocal(local: MirLocal | undefined): local is ReturnedLocationLocal {
+  return local?.role.kind === "returned-location" && local.source === null && (local.mode === "byref-readonly" || local.mode === "byref-readwrite");
+}
+
+export function returnedLocationLocal(body: MirBody, destination: Call["destination"]): ReturnedLocationLocal | null {
+  if (destination === null) return null;
+  const place = body.places[destination];
+  const local = place?.base.kind === "local" ? body.locals[place.base.local] : undefined;
+  return isReturnedLocationLocal(local) ? local : null;
 }
 
 function operandOf(body: MirBody, types: Types, names: ScalarBodyNames, operand: MirOperand): CsharpExpression | null {
@@ -521,6 +535,14 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
       }
       const destination = end.destination === null ? null : placeOf(body, types, names, end.destination, "location");
       if (end.destination !== null && destination === null) return refuse(end.origin, "scalar result location");
+      const location = returnedLocationLocal(body, end.destination);
+      if (location !== null) {
+        const type = scalarType(types, location.storage, names.nominal);
+        if (end.callee.kind !== "direct" || end.callee.resolution.activation !== null || type === null)
+          return refuse(end.origin, "managed result location carrier");
+        return transfer(end.next, [{ kind: "LocalDeclarationStatement", name: localName(location.id), type,
+          initializer: expression, refKind: location.mode === "byref-readonly" ? "ref-readonly" : "ref" }]);
+      }
       return transfer(end.next, [destination === null ? { kind: "ExpressionStatement", expression } : assignment(destination, expression)]);
     }
     case "invoke": {
@@ -619,6 +641,8 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
     } else if (local.role.kind === "capture" && (local.mode === "captured-value" || local.mode === "captured-location")) {
       const name = localName(local.id);
       captures[local.role.index] = local.mode === "captured-location" ? { name, type, passing: "ref" } : { name, type };
+    } else if (local.role.kind === "returned-location") {
+      if (!isReturnedLocationLocal(local)) return refuse(local.origin, "managed result location mode");
     } else if (local.mode === "local") {
       variables.push({ kind: "LocalDeclarationStatement", name: localName(local.id), type });
     } else return refuse(local.origin, "scalar local passing mode");
@@ -684,8 +708,8 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
   for (const { id } of body.blocks) {
     const rows = statements.get(id)?.emitted;
     if (rows === undefined) continue;
-    if (!targets.has(label(id))) variables.push(...rows);
-    else variables.push({ kind: "LabeledStatement", name: label(id), statement: { kind: "Block", body: content(rows) } });
+    if (targets.has(label(id))) variables.push({ kind: "LabeledStatement", name: label(id), statement: { kind: "EmptyStatement" } });
+    variables.push(...rows);
   }
   return { kind: "complete", parameters, returnType: result, block: content(variables), unsafe };
 }
