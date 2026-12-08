@@ -6,6 +6,7 @@ import { maskNonCode } from "./source-code-mask.mjs";
 export const approvedProductPackages = Object.freeze([
   "@tsonic/csharp-js",
   "@tsonic/csharp-runtime",
+  "@tsonic/host",
   "@tsonic/js-source-profile",
   "@tsonic/source-core",
   "@tsonic/target-api",
@@ -130,6 +131,10 @@ export const nativeProductBoundaryImportRules = Object.freeze([
   {
     id: "unapproved-product-import",
     replacement: `Product source may import only approved first-party packages: ${approvedProductPackages.join(", ")}.`,
+  },
+  {
+    id: "host-private-product-import",
+    replacement: "Consume the selected target handoff through the public @tsonic/host package entry.",
   },
 ]);
 
@@ -271,7 +276,11 @@ function collectSpecifierFindings(file, text, index, specifier) {
     return [finding(file, "node-builtin-without-node-prefix", text, index, specifier)];
   }
 
-  return approvedProductPackageSet.has(packageNameForSpecifier(specifier))
+  const packageName = packageNameForSpecifier(specifier);
+  if (packageName === "@tsonic/host" && specifier !== packageName)
+    return [finding(file, "host-private-product-import", text, index, specifier)];
+
+  return approvedProductPackageSet.has(packageName)
     ? []
     : [finding(file, "unapproved-product-import", text, index, specifier)];
 }

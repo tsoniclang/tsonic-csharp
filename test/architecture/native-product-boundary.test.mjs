@@ -98,6 +98,20 @@ test("native product boundary scanner ignores fixture strings", () => {
   assert.deepEqual(findings.map(formatNativeProductBoundaryFinding), []);
 });
 
+test("the Host peer exposes the selected handoff, not private compiler owners", () => {
+  const manifest = JSON.stringify({ type: "module", peerDependencies: { "@tsonic/host": "0.1.2" } });
+  assert.deepEqual(collectNativeProductManifestFindingsFromText("package.json", manifest), []);
+  const findings = collectNativeProductBoundaryFindingsFromSources([{ file: "src/backend/target.ts", text: [
+    'import type { TargetHandoff } from "@tsonic/host";',
+    'import { analyzeHostProgram } from "@tsonic/host/dist/pipeline/index.js";',
+    'import { wrong } from "@tsonic/host-internal";',
+  ].join("\n") }]);
+  assert.deepEqual(findings.map(row => [row.ruleId, row.snippet]), [
+    ["host-private-product-import", "@tsonic/host/dist/pipeline/index.js"],
+    ["unapproved-product-import", "@tsonic/host-internal"],
+  ]);
+});
+
 test("native product boundary scanner distinguishes CommonJS require from method APIs", () => {
   const findings = collectNativeProductBoundaryFindingsFromSources([
     {
