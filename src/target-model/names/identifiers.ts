@@ -17,6 +17,16 @@ export function isPlainCsharpIdentifier(value: string): boolean {
   return tryCsharpIdentifier(value) === value;
 }
 
+export function tryCsharpNamespace(value: string): string | undefined {
+  const segments: string[] = [];
+  for (const segment of value.split(".")) {
+    const name = tryCsharpIdentifier(segment);
+    if (name === undefined) return undefined;
+    segments.push(name);
+  }
+  return segments.join(".");
+}
+
 export function sanitizePathSegment(value: string): string {
   const identifier = tryCsharpIdentifier(value);
   if (identifier === undefined || identifier.startsWith("@")) {

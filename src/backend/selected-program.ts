@@ -1,28 +1,35 @@
 import { hostDiagnosticCode } from "@tsonic/host";
 import type { TargetHandoff } from "@tsonic/host";
 import type { DotnetReflectionTypeDataProvider } from "../providers/native/reflection/provider.js";
+import { tryCsharpNamespace } from "../target-model/names/identifiers.js";
 import { materializeSelectedSource } from "./emission/materialize.js";
 import { planScalarProgram } from "./planner/host-program/scalar-program.js";
 
 type SelectedSourceOrigin = Extract<ReturnType<typeof planScalarProgram>, { readonly kind: "unsupported" }>["origin"];
 
 const unsupported = "CSHARP_UNSUPPORTED_SELECTED_OPERATION";
-const unsupportedCode = hostDiagnosticCode(unsupported);
+const invalidNamespace = "CSHARP_PROJECT_NAMESPACE_INVALID";
 
-function refuseSelectedScalar(operation: string, origin: SelectedSourceOrigin): ReturnType<TargetHandoff> {
+function refuseCsharp(code: string, message: string, origin: SelectedSourceOrigin): ReturnType<TargetHandoff> {
   return { kind: "refused", diagnostics: [{
-    code: { kind: "host", name: unsupportedCode, rendered: unsupported }, severity: "error",
+    code: { kind: "host", name: hostDiagnosticCode(code), rendered: code }, severity: "error",
     site: origin === null ? { kind: "none" } : { kind: "source", origin },
-    source: "tsonic-csharp", evidence: [], message: `C# scalar emission does not support ${operation}.`,
+    source: "tsonic-csharp", evidence: [], message,
     arguments: [], related: [], fix: null,
   }] };
 }
 
 export function createSelectedCsharpReceiver(reflection: DotnetReflectionTypeDataProvider | null): TargetHandoff {
   return (program, options) => {
-    if (options.fields.length !== 0) return refuseSelectedScalar("explicit target options", null);
-    const plan = planScalarProgram(program, reflection);
-    if (plan.kind === "unsupported") return refuseSelectedScalar(plan.operation, plan.origin);
+    let namespace: string | null = null;
+    for (const [key, value] of options.fields) {
+      if (key !== "namespace") return refuseCsharp(unsupported, `C# scalar emission does not support target option '${key}'.`, null);
+      const name = typeof value === "string" ? tryCsharpNamespace(value) : undefined;
+      if (name === undefined) return refuseCsharp(invalidNamespace, "C# target namespace must be a dot-separated C# identifier path.", null);
+      namespace = name;
+    }
+    const plan = planScalarProgram(program, reflection, namespace);
+    if (plan.kind === "unsupported") return refuseCsharp(unsupported, `C# scalar emission does not support ${plan.operation}.`, plan.origin);
     if (plan.kind === "provider-refused") {
       const { diagnostic, origin } = plan;
       return { kind: "refused", diagnostics: [{

@@ -11,7 +11,7 @@ import type {
   CsharpTargetConfiguration,
 } from "../../target-model/configuration/model.js";
 import {
-  sanitizeIdentifier,
+  tryCsharpNamespace,
 } from "../../target-model/names/identifiers.js";
 import type {
   CsharpProjectProperty,
@@ -123,8 +123,8 @@ function csharpNamespace(
   value: string,
   diagnostics: TargetDiagnostic[],
 ): string | undefined {
-  const segments = value.split(".");
-  if (segments.some((segment) => !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(segment))) {
+  const name = tryCsharpNamespace(value);
+  if (name === undefined) {
     diagnostics.push(projectDiagnostic(
       "CSHARP_PROJECT_NAMESPACE_INVALID",
       "C# target namespace must be a dot-separated C# identifier path.",
@@ -132,7 +132,7 @@ function csharpNamespace(
     ));
     return undefined;
   }
-  return segments.map(sanitizeIdentifier).join(".");
+  return name;
 }
 
 function csharpProjectProperties(

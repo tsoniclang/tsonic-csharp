@@ -43,6 +43,22 @@ test("an injected provider toolchain cannot contradict the selected compilation"
   assert.equal(resolveDotnetProviderToolPaths({ ...options, targetFramework: "net10.0", projectDirectory: process.cwd() }).toolchain, toolchain);
 });
 
+test("project and selected-source emission use C# namespace identifiers without ASCII restrictions", () => {
+  const selected = context("net10.0");
+  const classify = namespace => analyzeCsharpProject(createCsharpTargetConfiguration({
+    ...selected.target, options: { ...selected.target.options, namespace },
+  }, process.cwd(), resolve(".temp/source-runtime-contract/out")), []);
+  const valid = classify("Δ.event");
+  assert.equal(valid.kind, "resolved");
+  assert.equal(valid.value.namespace, "Δ.@event");
+  const absent = classify(undefined);
+  assert.equal(absent.kind, "resolved");
+  assert.equal(absent.value.namespace, "Tsonic.Generated");
+  const invalid = classify("Δ..event");
+  assert.equal(invalid.kind, "rejected");
+  assert.deepEqual(invalid.diagnostics.map(diagnostic => diagnostic.code), ["CSHARP_PROJECT_NAMESPACE_INVALID"]);
+});
+
 test("a native project resolves only its selected runtime and a missing JS runtime still refuses JS", async () => {
   const reads = [];
   const hook = registerHooks({

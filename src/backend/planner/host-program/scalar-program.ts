@@ -1,9 +1,10 @@
 import type { HostProgram } from "@tsonic/host";
 import { instanceKey } from "@tsonic/host";
 import type { ExtensionDiagnostic } from "@tsonic/tsts";
-import type { CsharpCompilationUnit, CsharpExpression, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import type { CsharpClassDeclaration, CsharpCompilationUnit, CsharpExpression, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
 import type { DotnetReflectionTypeDataProvider } from "../../../providers/native/reflection/provider.js";
+import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { planScalarBody, scalarType } from "./scalar-body.js";
 import type { ScalarBodyPlan } from "./scalar-body.js";
 import { selectedNativeStaticCalls } from "./native-static-call.js";
@@ -31,7 +32,8 @@ function available(stem: string, used: Set<string>): string {
   return candidate;
 }
 
-export function planScalarProgram(program: HostProgram, reflection: DotnetReflectionTypeDataProvider | null): ScalarProgramPlan {
+export function planScalarProgram(program: HostProgram, reflection: DotnetReflectionTypeDataProvider | null,
+  namespace: string | null): ScalarProgramPlan {
   const { index } = program;
   const native = reflection === null ? null : selectedNativeStaticCalls(index, reflection);
   const selectedModules = new Set<HostProgram["modules"][number]["module"]>();
@@ -77,9 +79,11 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
   }
 
   const moduleClass = available("Module", used);
+  const moduleOwner: CsharpTypeNode = { kind: "AliasQualifiedName", alias: "global",
+    name: namespace === null ? identifier(moduleClass) : qualifiedCsharpType(namespace, moduleClass) };
   const member = (name: string): CsharpExpression => ({
     kind: "SimpleMemberAccessExpression",
-    receiver: { kind: "AliasQualifiedName", alias: "global", name: identifier(moduleClass) },
+    receiver: moduleOwner,
     name,
   });
   const candidates = new Map<string, ReadonlyMap<number, Candidate>>();
@@ -163,9 +167,11 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
       return declined("scalar module completion", row.body.mir.blocks[0]?.origin);
     members.push(method(row, plan));
   }
-  return { kind: "complete", syntax: { kind: "CompilationUnit", usings: [], members: [{
+  const holder: CsharpClassDeclaration = {
     kind: "ClassDeclaration", name: moduleClass, modifiers: ["public", "static"], members,
-  }] } };
+  };
+  return { kind: "complete", syntax: { kind: "CompilationUnit", usings: [],
+    members: [namespace === null ? holder : { kind: "NamespaceDeclaration", name: namespace, members: [holder] }] } };
 }
 
 function method(candidate: Candidate, plan: LocalPlan): CsharpTypeMember {

@@ -547,11 +547,35 @@ test("source refusal never invokes the receiver and unsupported scalar target in
   assert.deepEqual(source.diagnostics.map(row => row.code.rendered), ["TS2304"]);
 
   const unsupported = await compileSource("export function total(): int { return 42; }", ["total"], emitScalarTarget,
-    { kind: "record", fields: [["namespace", "Selected"]] });
+    { kind: "record", fields: [["unknownSetting", "Selected"]] });
   assert.equal(unsupported.kind, "refused");
   assert.deepEqual(unsupported.diagnostics.map(row => row.code.rendered), ["CSHARP_UNSUPPORTED_SELECTED_OPERATION"]);
-  assert.match(unsupported.diagnostics[0].message, /explicit target options/u);
+  assert.match(unsupported.diagnostics[0].message, /target option 'unknownSetting'/u);
   assert.equal(Object.hasOwn(unsupported, "value"), false);
+});
+
+test("the admitted C# namespace qualifies generated declarations and every selected use", async () => {
+  const program = `
+    const answer: int = 42;
+    export function Module(): int { return answer; }
+    export function total(): int { return Module(); }`;
+  const options = { kind: "record", fields: [["namespace", "Δ.event"]] };
+  const result = await compileSource(program, ["Module", "total"], emitScalarTarget, options);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /namespace Δ\.@event/u);
+  assert.match(artifact.text, /class Module_1/u);
+  assert.match(artifact.text, /global::Δ\.@event\.Module_1\.Module\(/u);
+  assert.match(artifact.text, /global::Δ\.@event\.Module_1\.field/u);
+  assert.equal(runNative(artifact, "System.Console.Write(Δ.@event.Module_1.total());"), "42");
+
+  for (const invalid of ["Δ..event", 42]) {
+    const denied = await compileSource(program, ["Module", "total"], emitScalarTarget,
+      { kind: "record", fields: [["namespace", invalid]] });
+    assert.equal(denied.kind, "refused");
+    assert.deepEqual(denied.diagnostics.map(row => row.code.rendered), ["CSHARP_PROJECT_NAMESPACE_INVALID"]);
+    assert.equal(Object.hasOwn(denied, "value"), false);
+  }
 });
 
 test("C# generated names cannot capture the selected authored member", async () => {
