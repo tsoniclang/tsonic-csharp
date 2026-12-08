@@ -194,6 +194,18 @@ export function collect(value: number): number { GC.Collect(); return value; }`;
   assert.equal(runNative(artifact, "System.Console.Write(Module.collect(42.0));"), "42");
 });
 
+test("a reflected derived class retains its imported canonical base without an executable body", async () => {
+  const source = `import { Thread } from "@tsonic/dotnet/System.Threading.js";
+export function barrier(value: number): number { Thread.MemoryBarrier(); return value; }`;
+  const result = await compileReflectedSource(source, ["barrier"], (program, options, reflection) =>
+    createSelectedCsharpReceiver(reflection)(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /global::System\.Threading\.Thread\.MemoryBarrier\(\);/u);
+  assert.doesNotMatch(artifact.text, /CriticalFinalizerObject/u);
+  assert.equal(runNative(artifact, "System.Console.Write(Module.barrier(42.0));"), "42");
+});
+
 test("the C# declaration provider preserves distinct primitive and language module identities", () => {
   const provider = createCsharpSourceVirtualModulesProvider();
   const context = { resolutionMode: "import" };
