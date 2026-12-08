@@ -622,6 +622,9 @@ public struct Cell {
 }
 public static class Api {
     public static Cell CopyIncrement(Cell cell) { cell.Count++; return cell; }
+    public static void Replace(ref Cell cell, Cell replacement) { cell = replacement; cell.Count++; }
+    public static void Initialize(out Cell cell, Cell seed) { cell = seed; cell.Count++; }
+    public static bool Read(in Cell cell) => cell.Shared.Flag;
 }
 `);
   const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
@@ -639,8 +642,49 @@ export function reorder(value: Cell, replacement: Cell, flag: boolean): Cell {
   current.Act((current = replacement, flag));
   return current;
 }
+export function replace(value: Cell, replacement: Cell): Cell {
+  let current: Cell = value;
+  Api.Replace(current, replacement);
+  return current;
+}
+export function initialize(seed: Cell): Cell {
+  let current: Cell;
+  Api.Initialize(current, seed);
+  return current;
+}
+export function read(value: Cell): boolean { return Api.Read(value); }
+export function keepAfterRead(value: Cell): Cell { Api.Read(value); return value; }
 `;
-  const result = await compileReflectedSource(source, ["update", "copy", "reorder"], (program, options, reflection) => {
+  const { pipelineWiring } = await import(new URL("../pipeline/wiring.js", import.meta.resolve("@tsonic/host")));
+  const summaries = [];
+  const original = pipelineWiring.summaries.convergeComponent;
+  pipelineWiring.summaries.convergeComponent = (...args) => {
+    const result = original(...args);
+    if (result.kind === "complete") for (const row of result.value) {
+      if (row.result.kind === "ok" && !("kind" in row.result.value)) summaries.push(row.result.value);
+    }
+    return result;
+  };
+  const result = await compileReflectedSource(source, ["update", "copy", "reorder", "replace", "initialize", "read", "keepAfterRead"], (program, options, reflection) => {
+    for (const name of ["update", "replace", "initialize", "keepAfterRead"]) {
+      const [execution] = program.index.initialization.external.find(row => row.name === name).definitions;
+      const row = program.modules.flatMap(module => module.bodies).find(body => body.kind === "selected" && body.tir.owner === execution);
+      const summary = summaries.find(value => value.key.execution.instance.body === row.tir.body);
+      const origins = summary.arena.origins[summary.result];
+      if (name === "keepAfterRead") {
+        assert.equal(origins.kind, "complete");
+        assert.equal(origins.producers.length, 1);
+      } else {
+        const [call] = row.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call" && end.callee.kind === "direct"
+          && end.callee.resolution.activation === null);
+        assert.equal(origins.kind, "open");
+        assert.equal(origins.boundaries.some(id => {
+          const boundary = summary.arena.boundaries[id];
+          return boundary.kind === "opaque-invocation" && boundary.at.kind === "node" && boundary.at.node.kind === "body"
+            && boundary.at.node.value.body === call.tir.body && boundary.at.node.value.node === call.tir.node;
+        }), true, name);
+      }
+    }
     const entry = program.index.initialization.external.find(row => row.name === "update");
     const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
     const [method] = body.mir.blocks.map(block => block.terminator).filter(row => row.kind === "call" && row.receiver !== null);
@@ -652,11 +696,14 @@ export function reorder(value: Cell, replacement: Cell, flag: boolean): Cell {
     const local = place.base.local;
     assert.equal(body.mir.locals[local].role.kind, "user");
     return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
-  }, [assembly]);
+  }, [assembly]).finally(() => { pipelineWiring.summaries.convergeComponent = original; });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
   assert.match(artifact.text, /global::StructFixture\.Api\.CopyIncrement\(local\d+\)/u);
   assert.match(artifact.text, /local\d+\.Act\(/u);
+  assert.match(artifact.text, /global::StructFixture\.Api\.Replace\(ref local\d+, local\d+\)/u);
+  assert.match(artifact.text, /global::StructFixture\.Api\.Initialize\(out local\d+, local\d+\)/u);
+  assert.match(artifact.text, /global::StructFixture\.Api\.Read\(in local\d+\)/u);
   assert.doesNotMatch(artifact.text, /\b(?:new|unsafe)\b/u);
   assert.equal(runNative(artifact, `using System;
     var initial = new StructFixture.Cell { Count = 7, Shared = new StructFixture.Token() };
@@ -665,8 +712,20 @@ export function reorder(value: Cell, replacement: Cell, flag: boolean): Cell {
     var copied = Module.copy(initial);
     var reordered = Module.reorder(initial, other, true);
     Console.Write($"{initial.Count}:{updated.Count}:{copied.Count}:{other.Count}:{reordered.Count}:");
-    Console.Write($"{initial.Shared.Flag}:{other.Shared.Flag}:{ReferenceEquals(initial.Shared, updated.Shared)}");
-  `, { reference: assembly }), "7:8:8:2:3:True:True:True");
+    Console.Write($"{initial.Shared.Flag}:{other.Shared.Flag}:{ReferenceEquals(initial.Shared, updated.Shared)}:");
+    var replaced = Module.replace(initial, other);
+    var initialized = Module.initialize(initial);
+    Console.Write($"{replaced.Count}:{initialized.Count}:{ReferenceEquals(replaced.Shared, other.Shared)}:{Module.read(initialized)}:{Module.keepAfterRead(initial).Count}");
+  `, { reference: assembly }), "7:8:8:2:3:True:True:True:3:8:True:True:7");
+  const failing = await compileReflectedSource(`
+import { Api, type Cell } from "@tsonic/dotnet/StructFixture.js";
+export function beforeWrite(seed: Cell): Cell {
+  let current: Cell;
+  try { Api.Initialize(current, seed); } catch { return current; }
+  return seed;
+}`, ["beforeWrite"], () => assert.fail("The unwind must not acquire the normal out initialization."), [assembly]);
+  assert.equal(failing.kind, "refused");
+  assert.equal(failing.diagnostics.some(row => row.code.rendered === "TSONIC_READ_BEFORE_INITIALIZATION"), true);
 });
 
 test("native event add and remove consume the same delegate without wrapping or omission", async () => {
