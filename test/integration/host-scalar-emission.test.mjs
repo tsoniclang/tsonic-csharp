@@ -9,12 +9,69 @@ import { emitScalarTarget } from "../../dist/backend/selected-program.js";
 import { csharpNativeFacts } from "../../dist/compilation/native-facts.js";
 import { csharpSourceSemanticsModules } from "../../dist/source/profiles/source-modules.js";
 import { createCsharpSourceVirtualModulesProvider } from "../../dist/source/profiles/source-virtual-modules.js";
+import { createDotnetReflectionTypeDataProvider, createDotnetSourceDeclarationProvider } from "../../dist/public/provider-dotnet.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const hostRoot = resolve(repoRoot, process.env.TSONIC_ROOT ?? "../tsonic");
 const fixtureFiles = name => pathToFileURL(resolve(hostRoot, "test/host-units/fixtures", name)).href;
 
 const defaultOptions = { kind: "record", fields: [] };
+
+test("a reflected Math method provides a real bodyless Host call endpoint without executing a declaration", async () => {
+  const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
+  const { analysisInput } = await import(fixtureFiles("front/analysis-input.mjs"));
+  const fixture = await loadFrontFixture();
+  const providerRoot = "/project/node_modules/@tsonic/target-csharp";
+  const providerPackage = fixture.packageOf(providerRoot);
+  const reference = { package: providerPackage, version: "1.0.0", moduleSpecifier: "./provider/dotnet", exportId: "reflection" };
+  const reflection = createDotnetReflectionTypeDataProvider({ projectDirectory: repoRoot, targetFramework: "net10.0",
+    storage: { toolBuildRoot: resolve(repoRoot, ".temp/host-reflected-tool"), cacheRoot: resolve(repoRoot, ".temp/host-reflected-cache") } });
+  const binding = createDotnetSourceDeclarationProvider({ provider: reflection, targetFramework: "net10.0" });
+  const extensions = createCheckerExtensions([{ reference, value: { kind: "declaration-provider", value: binding } }]);
+  const source = 'import { Math } from "@tsonic/dotnet/System.js"; export function pick(value: number): number { return Math.BitIncrement(value); }';
+  const { limits } = analysisInput(fixture, "sdk-minimal", source, ["pick"]);
+  const snapshot = fixture.projectSnapshot({
+    sourceFiles: { "main.ts": source },
+    libraries: [{ name: "lib.es5.d.ts", text: fixture.sdk.barebonesLibContent }],
+    providerPackages: [{ root: providerRoot, name: "@tsonic/target-csharp" }],
+    declarationProviders: [reference],
+    externalEntries: [{ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name: "pick" }],
+  });
+  const prepared = prepareImports({ navigationCapture: limits.navigationCapture }, snapshot.source.input);
+  assert.equal(prepared.kind, "ok", prepared.diagnostics[0]?.message);
+  let handoffs = 0;
+  const result = compilePreparedTarget({ snapshot: { ...snapshot, source: prepared.value, nativeFacts: csharpNativeFacts() }, limits, extensions }, program => {
+    handoffs += 1;
+    const entry = program.index.initialization.external.find(row => row.name === "pick");
+    const body = program.modules.flatMap(module => module.bodies)
+      .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const calls = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
+    assert.equal(calls.length, 1);
+    const [{ callee }] = calls;
+    assert.equal(callee.kind, "direct");
+    const { api } = callee.resolution.decision;
+    assert.equal(api.role, "api-signature");
+    assert.equal(api.body, null);
+    assert.equal(callee.resolution.activation, null);
+    const signature = program.index.types.signatures[api.signature];
+    assert.deepEqual(signature.parameters.map(row => program.index.types.terms[row.type].primitive), ["float64"]);
+    assert.equal(program.index.types.terms[signature.result].primitive, "float64");
+    const [owner] = program.index.modules.filter(module => module.package === providerPackage
+      && module.items.some(item => item.definition === api.declaration));
+    assert.ok(owner, "the completed call names a declaration from the actual reflection provider");
+    const chapter = program.modules.find(module => module.module === owner.module);
+    assert.equal(chapter.tree.kind, "checked-root");
+    assert.deepEqual(chapter.bodies, []);
+    const math = chapter.tree.root.statements.nodes.find(row => row.kind === "ClassDeclaration" && row.name.text === "Math");
+    const member = math.members.nodes.find(row => row.tsonic?.definition === api.declaration);
+    assert.equal(member.name.text, "BitIncrement");
+    assert.equal(member.body, null);
+    assert.deepEqual(member.tsonic.core.provider, { kind: "available", value: api.declaration });
+    return { kind: "ok", value: { artifacts: [], roots: [], contracts: [] }, diagnostics: [] };
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.equal(handoffs, 1);
+});
 
 test("the C# declaration provider preserves distinct primitive and language module identities", () => {
   const provider = createCsharpSourceVirtualModulesProvider();
