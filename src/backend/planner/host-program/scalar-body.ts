@@ -201,6 +201,19 @@ function numericComparisonToken(operator: string): CsharpBinaryOperatorToken | n
   }
 }
 
+function signedInteger(carrier: string): boolean {
+  return carrier === "int32" || carrier === "int64";
+}
+
+function wrappingBinaryToken(operator: string): CsharpBinaryOperatorToken | null {
+  switch (operator) {
+    case "+": return { kind: "PlusToken" };
+    case "-": return { kind: "MinusToken" };
+    case "*": return { kind: "AsteriskToken" };
+    default: return null;
+  }
+}
+
 function scalarStatement(statement: MirStatement, body: MirBody, types: Types, names: ScalarBodyNames,
   indexed: IndexedAccess | null): CsharpStatement | Refused | null {
   if (statement.kind === "storage-live" || statement.kind === "storage-dead") return null;
@@ -253,37 +266,42 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     const operand = operandOf(body, types, names, value.operand);
     if (operand === null) return refuse(statement.origin, value.kind);
     const receiver = operands[0];
-    const extent = types.terms[result];
+    const resultType = types.terms[result];
     if (operation.kind === "string-extent" || operation.kind === "array-extent" && operation.holding === "by-reference"
-      && receiver !== undefined && types.terms[receiver]?.kind === "array" && extent?.kind === "primitive" && extent.primitive === "int32")
+      && receiver !== undefined && types.terms[receiver]?.kind === "array" && resultType?.kind === "primitive" && resultType.primitive === "int32")
       return assignment(destination, { kind: "SimpleMemberAccessExpression", receiver: operand, name: "Length" });
-    if (operation.kind !== "native-operator" || operation.carrier !== "float64"
-      || operation.operator !== "+" && operation.operator !== "-") return refuse(statement.origin, value.kind);
-    return assignment(destination, {
+    if (operation.kind !== "native-operator" || operation.operator !== "+" && operation.operator !== "-")
+      return refuse(statement.origin, value.kind);
+    const wrapping = operation.operator === "-" && signedInteger(operation.carrier)
+      && resultType?.kind === "primitive" && resultType.primitive === operation.carrier;
+    if (operation.carrier !== "float64" && !wrapping) return refuse(statement.origin, value.kind);
+    const expression: CsharpExpression = {
       kind: "PrefixUnaryExpression", operatorToken: { kind: operation.operator === "+" ? "PlusToken" : "MinusToken" }, operand,
-    });
+    };
+    return assignment(destination, wrapping ? { kind: "UncheckedExpression", expression } : expression);
   }
   if (value.kind !== "binary") return refuse(statement.origin, value.kind);
   const decision = value.operation.decision;
   const operation = decision.operation;
   if (decision.execution.kind !== "pure") return refuse(statement.origin, "binary operation");
-  const signedScalar = (carrier: string): boolean => carrier === "int32" || carrier === "int64";
-  const wrappingAdd = operation.kind === "native-operator" && signedScalar(operation.carrier) && operation.operator === "+";
-  const comparison = operation.kind === "native-operator" && (signedScalar(operation.carrier) || operation.carrier === "float64") ||
-    operation.kind === "mixed-integer-comparison" && signedScalar(operation.left) && signedScalar(operation.right)
+  const result = types.terms[decision.result];
+  const wrapping = operation.kind === "native-operator" && signedInteger(operation.carrier)
+    && result?.kind === "primitive" && result.primitive === operation.carrier ? wrappingBinaryToken(operation.operator) : null;
+  const comparison = operation.kind === "native-operator" && (signedInteger(operation.carrier) || operation.carrier === "float64") ||
+    operation.kind === "mixed-integer-comparison" && signedInteger(operation.left) && signedInteger(operation.right)
     ? numericComparisonToken(operation.operator) : null;
   const [firstType, secondType] = decision.operands;
   const presence = operation.kind === "absence-test" && firstType !== undefined && secondType !== undefined &&
     (optionalScalar(types, firstType) !== null && absenceType(types, secondType) ||
       optionalScalar(types, secondType) !== null && absenceType(types, firstType));
-  const operatorToken: CsharpBinaryOperatorToken | null = wrappingAdd ? { kind: "PlusToken" }
-    : presence ? { kind: operation.negated ? "ExclamationEqualsToken" : "EqualsEqualsToken" } : comparison;
+  const operatorToken: CsharpBinaryOperatorToken | null = wrapping
+    ?? (presence ? { kind: operation.negated ? "ExclamationEqualsToken" : "EqualsEqualsToken" } : comparison);
   if (operatorToken === null) return refuse(statement.origin, "binary operation");
   const left = operandOf(body, types, names, value.left);
   const right = operandOf(body, types, names, value.right);
   if (left === null || right === null) return refuse(statement.origin, "binary operands");
   const expression: CsharpExpression = { kind: "BinaryExpression", left, right, operatorToken };
-  return assignment(destination, wrappingAdd ? { kind: "UncheckedExpression", expression } : expression);
+  return assignment(destination, wrapping !== null ? { kind: "UncheckedExpression", expression } : expression);
 }
 
 interface ScalarTransfer {
@@ -366,7 +384,20 @@ function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBo
       return transfer(end.next, [destination === null ? { kind: "ExpressionStatement", expression } : assignment(destination, expression)]);
     }
     case "invoke": {
-      const { operation } = end.operation.decision;
+      const { operation, execution, result } = end.operation.decision;
+      if (operation.kind === "native-operator" && operation.operator === "/" && signedInteger(operation.carrier)) {
+        const resultType = types.terms[result];
+        const [dividend, divisor] = end.operands;
+        if (end.unwind.kind !== "escape" || execution.kind !== "invocation" || execution.failure !== "unwind"
+          || execution.writesStorage || resultType?.kind !== "primitive" || resultType.primitive !== operation.carrier
+          || end.destination === null || end.operands.length !== 2 || dividend === undefined || divisor === undefined)
+          return refuse(end.origin, "signed division transfer");
+        const destination = placeOf(body, types, names, end.destination, "location");
+        const left = operandOf(body, types, names, dividend);
+        const right = operandOf(body, types, names, divisor);
+        return destination === null || left === null || right === null ? refuse(end.origin, "signed division operands")
+          : transfer(end.next, [assignment(destination, { kind: "BinaryExpression", left, right, operatorToken: { kind: "SlashToken" } })]);
+      }
       if ((operation.kind !== "pointer-read" && operation.kind !== "pointer-write") || end.unwind.kind !== "none")
         return refuse(end.origin, "scalar invocation");
       const [address, value] = end.operands;
@@ -472,7 +503,10 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
     }
     const end = scalarEnd(block.terminator, body, types, names, body.blocks[id + 1]?.id, indexed);
     if ("kind" in end) return end;
-    unsafe ||= block.terminator.kind === "invoke";
+    if (block.terminator.kind === "invoke") {
+      const { kind } = block.terminator.operation.decision.operation;
+      unsafe ||= kind === "pointer-read" || kind === "pointer-write";
+    }
     emitted.push(...end.statements);
     for (const row of end.statements) {
       if (row.kind === "GotoStatement") targets.add(row.label);

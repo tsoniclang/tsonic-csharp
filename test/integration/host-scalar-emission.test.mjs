@@ -659,6 +659,75 @@ System.Console.Write($"{Bits(Module.fraction())}:{Bits(Module.negative(0D))}:{Bi
   }
 });
 
+test("selected signed arithmetic keeps its wrapping width in a checked C# project", async () => {
+  const source = `
+import type { long } from "@tsonic/csharp/types.js";
+export function difference(left: int, right: int): int { return left - right; }
+export function product(left: int, right: int): int { return left * right; }
+export function negated(value: int): int { return -value; }
+export function wideDifference(left: long, right: long): long { return left - right; }
+export function wideProduct(left: long, right: long): long { return left * right; }
+export function wideNegated(value: long): long { return -value; }`;
+  const names = ["difference", "product", "negated", "wideDifference", "wideProduct", "wideNegated"];
+  const result = await compileSource(source, names, (program, options) => {
+    for (const [position, entryName] of names.entries()) {
+      const entry = program.index.initialization.external.find(row => row.name === entryName);
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
+        && row.tir.owner === entry.definitions[0]);
+      const operations = body.mir.blocks.flatMap(block => block.statements).flatMap(statement => statement.kind === "assign"
+        && (statement.value.kind === "unary" || statement.value.kind === "binary") ? [statement.value.operation.decision] : []);
+      const operator = position % 3 === 1 ? "*" : "-";
+      const carrier = position < 3 ? "int32" : "int64";
+      assert.equal(operations.length, 1);
+      assert.deepEqual(operations[0].operation, { kind: "native-operator", operator, carrier });
+      assert.equal(program.index.types.terms[operations[0].result].primitive, carrier);
+      assert.equal(operations[0].execution.kind, "pure");
+    }
+    return emitScalarTarget(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal((artifact.text.match(/\bunchecked\(/gu) ?? []).length, 6);
+  assert.doesNotMatch(artifact.text, /\b(?:double|decimal|BigInteger)\b/u);
+  assert.equal(runNative(artifact, `using System;
+    Console.Write($"{Module.difference(int.MinValue, 1)}:{Module.product(int.MaxValue, 2)}:{Module.negated(int.MinValue)}:" +
+      $"{Module.wideDifference(long.MinValue, 1L)}:{Module.wideProduct(long.MaxValue, 2L)}:{Module.wideNegated(long.MinValue)}");
+  `), "2147483647:-2:-2147483648:9223372036854775807:-2:-9223372036854775808");
+});
+
+test("selected signed division retains native rounding and the actual unwind", async () => {
+  const source = `
+import type { long } from "@tsonic/csharp/types.js";
+export function divide(left: int, right: int): int { return left / right; }
+export function wideDivide(left: long, right: long): long { return left / right; }`;
+  const names = ["divide", "wideDivide"];
+  const result = await compileSource(source, names, (program, options) => {
+    for (const [position, entryName] of names.entries()) {
+      const entry = program.index.initialization.external.find(row => row.name === entryName);
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
+        && row.tir.owner === entry.definitions[0]);
+      const [invoke] = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "invoke");
+      const carrier = position === 0 ? "int32" : "int64";
+      assert.deepEqual(invoke.operation.decision.operation, { kind: "native-operator", operator: "/", carrier });
+      assert.deepEqual(invoke.operation.decision.execution, { kind: "invocation", writesStorage: false, failure: "unwind" });
+      assert.equal(invoke.unwind.kind, "escape");
+      assert.deepEqual(body.mir.blocks[invoke.next].terminator.value, { kind: "place", place: invoke.destination });
+    }
+    return emitScalarTarget(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal((artifact.text.match(/local\d+ \/ local\d+/gu) ?? []).length, 2);
+  assert.doesNotMatch(artifact.text, /\b(?:double|decimal|BigInteger|throw|unchecked|unsafe)\b/u);
+  assert.equal(runNative(artifact, `using System;
+    Console.Write($"{Module.divide(-7, 2)}:{Module.wideDivide(7L, -2L)}:");
+    try { Module.divide(1, 0); } catch (DivideByZeroException) { Console.Write("zero32:"); }
+    try { Module.wideDivide(1L, 0L); } catch (DivideByZeroException) { Console.Write("zero64:"); }
+    try { Module.divide(int.MinValue, -1); } catch (OverflowException) { Console.Write("overflow32:"); }
+    try { Module.wideDivide(long.MinValue, -1L); } catch (OverflowException) { Console.Write("overflow64"); }
+  `), "-3:-3:zero32:zero64:overflow32:overflow64");
+});
+
 test("the selected native string extent counts UTF-16 code units without allocating", async () => {
   const source = String.raw`
 export function count(text: string): number { return text.length; }
