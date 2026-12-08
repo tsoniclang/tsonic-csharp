@@ -105,7 +105,7 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
   };
   const rejected = (failure: Rejected): ScalarProgramPlan => referenceFailure === undefined
     ? failure : { kind: "provider-refused", origin: failure.origin, diagnostic: referenceFailure };
-  const nominal = selectedNativeNominals(index, reflection, admitReferences);
+  const nominal = selectedNativeNominals(index, reflection, admitReferences, (type, selected) => scalarType(index.types, type, selected));
   const native = reflection === null ? null : selectedNativeCalls(index, reflection, nominal, {
     newName: () => available("native", used), qualify: member,
   }, admitReferences);

@@ -36,8 +36,8 @@ type ForwardingScope = {
   readonly qualify: (name: string) => Extract<CsharpExpression, { readonly kind: "SimpleMemberAccessExpression" }>;
 };
 
-function nativeBindings(bindings: Decision["bindings"], receiver: Type | null): boolean {
-  if (bindings.classBindings.length !== 0 || bindings.capturedBindings.length !== 0) return false;
+function nativeBindings(bindings: Decision["bindings"], receiver: Type | null, instance: SelectedNominal | null): boolean {
+  if (bindings.classBindings.length !== (instance?.source.arguments.length ?? 0) || bindings.capturedBindings.length !== 0) return false;
   if (receiver === null) return bindings.selfBindings.length === 0;
   const [self] = bindings.selfBindings;
   return bindings.selfBindings.length === 1 && self?.kind === "bound" && self.type === receiver;
@@ -61,9 +61,12 @@ function methodArguments(index: Index, decision: Decision, nominal: SelectedNomi
   return result;
 }
 
-function sameScalar(index: Index, source: Type, native: TargetTypeRef, nominal: SelectedNominalOf): boolean {
+type NativeValueMatch = (source: Type, native: TargetTypeRef) => boolean;
+
+function sameScalar(index: Index, source: Type, native: TargetTypeRef, nominal: SelectedNominalOf, matches: NativeValueMatch): boolean {
   const term = index.types.terms[source];
-  if (term?.kind === "declared") return matchesNativeNominal(nominal(term), native);
+  if (term?.kind === "declared") return matchesNativeNominal(nominal(term), native, matches);
+  if (term?.kind === "array") return native.kind === "array" && (native.rank ?? 1) === 1 && matches(term.element, native.element);
   let emitted = scalarType(index.types, source, nominal);
   let required = csharpTypeFromTargetTypeRef(native, undefined);
   if (emitted?.kind === "NullableType" && required?.kind === "NullableType") {
@@ -74,10 +77,10 @@ function sameScalar(index: Index, source: Type, native: TargetTypeRef, nominal: 
 }
 
 function matchesNativeValue(index: Index, source: Type, native: TargetTypeRef, reflection: DotnetReflectionTypeDataProvider,
-  nominalOf: SelectedNominalOf): boolean {
+  nominalOf: SelectedNominalOf, matches: NativeValueMatch): boolean {
   const offered = index.types.terms[source];
   const callable = offered?.kind === "optional" ? index.types.terms[offered.value] : offered;
-  if (callable?.kind !== "callable") return sameScalar(index, source, native, nominalOf);
+  if (callable?.kind !== "callable") return sameScalar(index, source, native, nominalOf, matches);
   const element = getCsharpNullableElementTargetType(native);
   const nominal = element ?? native;
   if ((offered?.kind === "optional") !== (element !== undefined) || nominal.kind !== "target-named"
@@ -95,10 +98,10 @@ function matchesNativeValue(index: Index, source: Type, native: TargetTypeRef, r
   if (bound?.kind !== "delegate" || bound.id !== nominal.id) return false;
   for (const [position, formal] of signature.parameters.entries()) {
     const type = arguments_[position];
-    if (type === undefined || !sameScalar(index, formal.type, type, nominalOf)) return false;
+    if (type === undefined || !matches(formal.type, type)) return false;
   }
   const returned = arguments_[signature.parameters.length];
-  return returnsVoid || returned !== undefined && sameScalar(index, signature.result, returned, nominalOf);
+  return returnsVoid || returned !== undefined && matches(signature.result, returned);
 }
 
 export function selectedNativeCalls(index: Index, reflection: DotnetReflectionTypeDataProvider, nominal: SelectedNominalOf,
@@ -119,10 +122,10 @@ export function selectedNativeCalls(index: Index, reflection: DotnetReflectionTy
       if (signatures === undefined) return null;
       const storage = call.receiver?.kind === "place" ? body.places[call.receiver.place]?.storage : undefined;
       if (call.receiver !== null && storage === undefined) return null;
-      if (!nativeBindings(decision.bindings, storage ?? null) || !nativeBindings(decision.implementationBindings, storage ?? null)) return null;
       const term = storage === undefined ? undefined : index.types.terms[storage];
       const receiver = term?.kind === "declared" ? nominal(term) : null;
       if (call.receiver !== null && receiver === null) return null;
+      if (!nativeBindings(decision.bindings, storage ?? null, receiver) || !nativeBindings(decision.implementationBindings, storage ?? null, receiver)) return null;
       const binding = bindingVectorKey(decision.implementationBindings);
       if (binding !== bindingVectorKey(decision.bindings)) return null;
       const record = signatures.get(`${decision.completion.signature}:${binding}`);
@@ -166,12 +169,20 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
   const projections = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
   let match: DotnetTargetMemberProjection | null = null;
   for (const projection of projections) {
-    const { targetMember } = projection;
+    const { targetMember, targetBinding } = projection;
     if ((targetMember.static === true) !== (instance === null)) continue;
-    if (instance !== null && (targetMember.declaringType === undefined || !matchesNativeNominal(instance, targetMember.declaringType)
-      && (projection.inheritedReceiver !== instance.identity || projection.targetBinding.kind !== "class"
-        || targetMember.declaringType.kind !== "target-named" || targetMember.declaringType.id !== projection.targetBinding.id))) continue;
-    if (!matchesScalarAbi(index, body, call, signature, targetMember, targetMember.typeParameters ?? [], arguments_, reflection, nominal)) continue;
+    const classBinders = targetBinding.typeParameters ?? [];
+    const classArguments = instance?.source.arguments ?? [];
+    if (classBinders.length !== classArguments.length) continue;
+    const bindings = nativeArgumentTypes([...classBinders, ...(targetMember.typeParameters ?? [])],
+      [...classArguments, ...arguments_.map(argument => argument.type)]);
+    if (bindings === null) continue;
+    const matches = nativeValueMatch(index, reflection, nominal, bindings);
+    if (instance !== null && (targetMember.declaringType === undefined
+      || !matchesNativeNominal(instance, targetMember.declaringType, matches)
+        && (classArguments.length !== 0 || projection.inheritedReceiver !== instance.identity || targetBinding.kind !== "class"
+          || targetMember.declaringType.kind !== "target-named" || targetMember.declaringType.id !== targetBinding.id))) continue;
+    if (!matchesScalarAbi(body, call, signature, targetMember, matches)) continue;
     if (match !== null) return null;
     match = projection;
   }
@@ -222,7 +233,8 @@ function selectedConstrainedSlot(index: Index, body: Body, call: Call, signature
   const method = tryCsharpIdentifier(targetMember.targetName);
   if (!directMethod(targetMember) || targetMember.static !== true || targetBinding.kind !== "interface"
     || declaring?.kind !== "target-named" || declaring.id !== targetBinding.id || method === undefined
-    || invocation?.kind !== "static-member" || invocation.operation !== "call" && invocation.operation !== "property-get"
+    || invocation?.kind !== "static-member"
+    || invocation.operation !== "call" && invocation.operation !== "property-get" && invocation.operation !== "property-set"
     || invocation.receiver.kind !== "invocation-type-argument" || invocation.receiver.index !== 0
     || invocationTypeParameters.length !== 1 || projection.selectedTypeParameterCount !== arguments_.length
     || projection.sourceReceiverParameterIndex !== undefined) return null;
@@ -241,7 +253,8 @@ function selectedConstrainedSlot(index: Index, body: Body, call: Call, signature
   }
   if (actual.length !== arguments_.length) return null;
   const binders = [...declaringBinders, ...methodBinders];
-  if (!matchesScalarAbi(index, body, call, signature, targetMember, binders, actual.slice(0, -1), reflection, nominal)) return null;
+  const bindings = nativeArgumentTypes(binders, actual.slice(0, -1).map(argument => argument.type));
+  if (bindings === null || !matchesScalarAbi(body, call, signature, targetMember, nativeValueMatch(index, reflection, nominal, bindings))) return null;
   const defaults = nativeDefaults(index, call, signature, targetMember, nominal);
   if (defaults === null) return null;
   const member = forward(targetMember, actual.map(argument => argument.syntax), generated =>
@@ -287,13 +300,26 @@ function forwardStaticMember(name: string, member: NativeMember, binders: readon
   return nativeForwardingMethod(name, typeParameters, parameters, returnType, returnRef, expression);
 }
 
-function matchesScalarAbi(index: Index, body: Body, call: Call, signature: Signature,
-  targetMember: NativeMember, binders: readonly TargetTypeParameter[], arguments_: readonly MethodArgument[], reflection: DotnetReflectionTypeDataProvider,
-  nominal: SelectedNominalOf): boolean {
-  if (binders.length !== arguments_.length) return false;
+function nativeArgumentTypes(binders: readonly TargetTypeParameter[], arguments_: readonly Type[]): ReadonlyMap<string, Type> | null {
+  if (binders.length !== arguments_.length) return null;
+  const bindings = new Map<string, Type>();
+  for (const [position, binder] of binders.entries()) {
+    const argument = arguments_[position];
+    if (argument === undefined || bindings.has(binder.identity)) return null;
+    bindings.set(binder.identity, argument);
+  }
+  return bindings;
+}
+
+function nativeValueMatch(index: Index, reflection: DotnetReflectionTypeDataProvider, nominal: SelectedNominalOf,
+  bindings: ReadonlyMap<string, Type>): NativeValueMatch {
   const matches = (source: Type, native: TargetTypeRef): boolean => native.kind === "type-parameter"
-    ? native.csharpProjection === undefined && arguments_[binders.findIndex(binder => binder.identity === native.identity)]?.type === source
-    : matchesNativeValue(index, source, native, reflection, nominal);
+    ? native.csharpProjection === undefined && bindings.get(native.identity) === source
+    : matchesNativeValue(index, source, native, reflection, nominal, matches);
+  return matches;
+}
+
+function matchesScalarAbi(body: Body, call: Call, signature: Signature, targetMember: NativeMember, matches: NativeValueMatch): boolean {
   const location = returnedLocationLocal(body, call.destination);
   if (location !== null && targetMember.csharpReturnPassing !== location.mode) return false;
   if (targetMember.returnType === undefined

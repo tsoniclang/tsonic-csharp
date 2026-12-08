@@ -29,11 +29,11 @@ export function csharpTypeFromTargetTypeRef(
       : rendered;
 }
 
-export function csharpQualifiedStaticOwner(type: TargetTypeRef): CsharpTypeNode | undefined {
-  if (type.kind !== "target-named" || (type.typeArguments?.length ?? 0) !== 0) return undefined;
+export function csharpQualifiedStaticOwner(type: TargetTypeRef, arguments_: readonly CsharpTypeNode[] = []): CsharpTypeNode | undefined {
+  if (type.kind !== "target-named" || (type.typeArguments?.length ?? 0) !== arguments_.length) return undefined;
   const shape = csharpRenderShapeForTargetNamedType(type);
   if (shape?.kind !== "named" || shape.usingNamespace !== undefined) return undefined;
-  const name = csharpNamedTypeFromRenderShape(shape, [], undefined);
+  const name = csharpNamedTypeFromRenderShape(shape, arguments_, undefined);
   if (name === undefined || name.kind === "AliasQualifiedName") return name;
   return { kind: "AliasQualifiedName", alias: "global", name };
 }

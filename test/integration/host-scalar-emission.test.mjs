@@ -394,16 +394,23 @@ public interface ISlot {
     static abstract bool Selected();
     static abstract Value Echo<Value>(Value value);
     static abstract bool Present { get; }
+    static abstract bool Flag { get; set; }
 }
 public sealed class Good : ISlot {
+    static bool saved;
     static bool ISlot.Selected() => true;
     static Value ISlot.Echo<Value>(Value value) => value;
     static bool ISlot.Present => true;
+    static bool ISlot.Flag { get => saved; set => saved = !value; }
     public static bool Selected() => false;
     public static Value Echo<Value>(Value value) => default!;
     public static bool Present => false;
+    public static bool Flag { get => false; set { } }
 }
-public sealed class Decoy { public static bool Selected() => false; }
+public sealed class Decoy {
+    public static bool Selected() => false;
+    public static bool Flag { get; set; }
+}
 }
 namespace SlotPeer {
 public interface ISlot { static abstract bool Selected(); }
@@ -417,12 +424,13 @@ public sealed class Good : ISlot { public static bool Selected() => false; }
   const moduleSpecifier = "@tsonic/dotnet/SlotFixture.js";
   const peerModule = "@tsonic/dotnet/SlotPeer.js";
   const provider = createDotnetReflectionTypeDataProvider({ references: [assembly] });
-  function discover(specifier, owner, targetName) {
+  function discover(specifier, owner, targetName, parameterCount) {
     const module = getCompleteDotnetModule(provider, specifier);
     assert.ok("exports" in module);
     const slot = module.exports.find(row => row.kind === "type" && row.metadataName === owner);
     assert.ok(slot);
-    const adapter = module.exports.find(row => row.kind === "function" && row.targetBindingId === slot.targetId && row.targetName === targetName);
+    const adapter = module.exports.find(row => row.kind === "function" && row.targetBindingId === slot.targetId && row.targetName === targetName
+      && (parameterCount === undefined || row.signatures[0]?.parameters.length === parameterCount));
     assert.ok(adapter);
     return adapter;
   }
@@ -469,6 +477,28 @@ export function read(${formal}): boolean { return ${adapter.sourceName}<${implem
   assert.equal(property.kind, "ok", property.diagnostics[0]?.message);
   assert.match(property.value.artifacts[0].text, /return TDispatch\.Present;/u);
   assert.equal(runNative(property.value.artifacts[0], invoke, { reference: assembly }), "True");
+  const get = discover(moduleSpecifier, "SlotFixture.ISlot", "Flag", 0);
+  const set = discover(moduleSpecifier, "SlotFixture.ISlot", "Flag", 1);
+  assert.notEqual(get.targetId, set.targetId);
+  const update = implementation => compileReflectedSource(`
+import { ${get.sourceName}, ${set.sourceName}, type ${implementation} } from "${moduleSpecifier}";
+export function update(value: boolean): boolean {
+  ${set.sourceName}<${implementation}>(value);
+  return ${get.sourceName}<${implementation}>();
+}`, ["update"], (program, options, reflection) => {
+    const arm = program.index.signatures.find(row => row.kind === "api-signature" && row.provider?.exportId === set.targetId);
+    assert.equal(arm.provider.signatureId, set.signatures[0].sourceId);
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  }, [assembly]);
+  const assigned = await update("Good");
+  assert.equal(assigned.kind, "ok", assigned.diagnostics[0]?.message);
+  assert.match(assigned.value.artifacts[0].text, /TDispatch\.Flag = argument0;/u);
+  const invokeUpdate = 'System.Console.Write($"{Module.update(false)}:{Module.update(true)}");';
+  assert.equal(runNative(assigned.value.artifacts[0], invokeUpdate, { reference: assembly }), "True:False");
+  const crossed = await update("Decoy");
+  assert.equal(crossed.kind, "ok", crossed.diagnostics[0]?.message);
+  assert.throws(() => runNative(crossed.value.artifacts[0], invokeUpdate, { reference: assembly }),
+    error => error.status !== 0 && /\bCS0311\b/u.test(error.stdout));
   const decoy = await compile(selected, "Decoy", "", "", "");
   assert.equal(decoy.kind, "ok", decoy.diagnostics[0]?.message);
   assert.throws(() => runNative(decoy.value.artifacts[0], invoke, { reference: assembly }),
@@ -588,6 +618,68 @@ export function invalid(): boolean { return Api.Read(undefined); }`, ["invalid"]
 export function invalid(): boolean { return Api.Caller(); }`, ["invalid"], receive, [assembly]);
   assert.equal(contextual.kind, "refused");
   assert.match(contextual.diagnostics[0]?.message ?? "", /scalar direct callee/u);
+});
+
+test("native generic nominals use the supplied instance arguments at storage and the declaring slot", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-generic-native-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace GenericFixture;
+public class Item<T> {
+    readonly T value;
+    public Item(T value) => this.value = value;
+    public virtual T Read() => value;
+    public U Echo<U>(U value) => value;
+}
+public sealed class Override : Item<bool> {
+    public Override() : base(false) { }
+    public override bool Read() => true;
+}
+public static class Api {
+    public static Item<bool> Keep(Item<bool> value) => value;
+    public static Item<Item<bool>> Nested(Item<Item<bool>> value) => value;
+}
+`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const provider = 'import { Api, Item } from "@tsonic/dotnet/GenericFixture.js";';
+  const authored = `${provider}
+export function keep(value: Item<boolean>): Item<boolean> { return Api.Keep(value); }
+export function nested(value: Item<Item<boolean>>): Item<Item<boolean>> { return Api.Nested(value); }
+export function read(value: Item<boolean>): boolean { return value.Read(); }
+export function echo(value: Item<string>, input: boolean): boolean { return value.Echo<boolean>(input); }`;
+  const result = await compileReflectedSource(authored, ["keep", "nested", "read", "echo"],
+    (program, options, reflection) => {
+      const entry = program.index.initialization.external.find(row => row.name === "echo");
+      const source = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const [call] = source.mir.blocks.map(block => block.terminator).filter(term => term.kind === "call");
+      const { classBindings, methodBindings } = call.callee.resolution.decision.bindings;
+      assert.equal(classBindings.length, 1);
+      assert.equal(methodBindings.length, 1);
+      assert.equal(program.index.types.terms[classBindings[0].type].kind, "string");
+      assert.deepEqual(program.index.types.terms[methodBindings[0].type], { kind: "primitive", primitive: "bool" });
+      return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /global::GenericFixture\.Item<global::GenericFixture\.Item<bool>>/u);
+  assert.match(artifact.text, /global::GenericFixture\.Item<string>/u);
+  assert.match(artifact.text, /\.Echo<bool>\(/u);
+  assert.equal(runNative(artifact, `
+    using System;
+    var value = new GenericFixture.Item<bool>(false);
+    var nested = new GenericFixture.Item<GenericFixture.Item<bool>>(value);
+    Console.Write($"{ReferenceEquals(value, Module.keep(value))}:{ReferenceEquals(nested, Module.nested(nested))}:");
+    Console.Write($"{Module.read(value)}:{Module.read(new GenericFixture.Override())}:{Module.echo(new GenericFixture.Item<string>("text"), true)}");
+  `, { reference: assembly }), "True:True:False:True:True");
+  const wrongArgument = await compileReflectedSource(`${provider}
+export function invalid(value: Item<string>): Item<boolean> { return Api.Keep(value); }`,
+  ["invalid"], () => assert.fail("A crossed native type argument must not reach emission"), [assembly]);
+  assert.equal(wrongArgument.kind, "refused");
+  assert.equal(wrongArgument.diagnostics[0]?.code.rendered, "TS2345");
 });
 
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
