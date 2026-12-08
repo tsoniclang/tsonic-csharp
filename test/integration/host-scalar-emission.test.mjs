@@ -695,6 +695,79 @@ export function wideNegated(value: long): long { return -value; }`;
   `), "2147483647:-2:-2147483648:9223372036854775807:-2:-9223372036854775808");
 });
 
+test("selected Boolean negation and signed bitwise operations keep their native carriers", async () => {
+  const source = `
+import type { long } from "@tsonic/csharp/types.js";
+export function negate(flag: boolean): boolean { return !flag; }
+export function and(left: int, right: int): int { return left & right; }
+export function or(left: long, right: long): long { return left | right; }
+export function xor(left: int, right: int): int { return left ^ right; }
+export function complement32(value: int): int { return ~value; }
+export function complement64(value: long): long { return ~value; }`;
+  const names = ["negate", "and", "or", "xor", "complement32", "complement64"];
+  const result = await compileSource(source, names, (program, options) => {
+    const selected = new Map(program.modules.flatMap(module => module.bodies)
+      .filter(body => body.kind === "selected").map(body => [body.tir.owner, body]));
+    for (const [index, entryName] of names.entries()) {
+      const entry = program.index.initialization.external.find(row => row.name === entryName);
+      const body = selected.get(entry.definitions[0]);
+      const matches = body.mir.blocks.flatMap(block => block.statements).filter(statement => statement.kind === "assign" &&
+        (statement.value.kind === "unary" || statement.value.kind === "binary"));
+      const operation = ["!", "&", "|", "^", "~", "~"][index];
+      const carrier = ["bool", "int32", "int64", "int32", "int32", "int64"][index];
+      assert.equal(matches.length, 1);
+      const { decision } = matches[0].value.operation;
+      assert.deepEqual(decision.operation, { kind: "native-operator", operator: operation, carrier });
+      assert.equal(decision.execution.kind, "pure");
+      assert.equal(program.index.types.terms[decision.result].primitive, carrier);
+    }
+    return emitScalarTarget(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /local\d+ = ~local\d+;/u);
+  assert.doesNotMatch(artifact.text, /\b(?:double|BigInteger|unsafe)\b/u);
+  assert.equal(runNative(artifact, `
+System.Console.Write($"{Module.negate(true)}:{Module.negate(false)}:{Module.and(-1, 5)}:{Module.or(long.MinValue, 1L)}:" +
+  $"{Module.xor(-1, 0x40000000)}:{Module.complement32(int.MinValue)}:{Module.complement64(long.MinValue)}");
+`), "False:True:5:-9223372036854775807:-1073741825:2147483647:9223372036854775807");
+});
+
+test("selected signed shifts use the native width and discard only unused count bits", async () => {
+  const source = `
+import type { long } from "@tsonic/csharp/types.js";
+export function left32(value: int, count: int): int { return value << count; }
+export function signed32(value: int, count: int): int { return value >> count; }
+export function zero32(value: int, count: int): int { return value >>> count; }
+export function left64(value: long, count: long): long { return value << count; }
+export function signed64(value: long, count: long): long { return value >> count; }`;
+  const names = ["left32", "signed32", "zero32", "left64", "signed64"];
+  const result = await compileSource(source, names, (program, options) => {
+    const selected = new Map(program.modules.flatMap(module => module.bodies)
+      .filter(body => body.kind === "selected").map(body => [body.tir.owner, body]));
+    for (const [index, entryName] of names.entries()) {
+      const entry = program.index.initialization.external.find(row => row.name === entryName);
+      const body = selected.get(entry.definitions[0]);
+      const [shift] = body.mir.blocks.flatMap(block => block.statements).filter(statement => statement.kind === "assign" &&
+        statement.value.kind === "binary");
+      const carrier = index < 3 ? "int32" : "int64";
+      assert.deepEqual(shift.value.operation.decision.operation,
+        { kind: "native-operator", operator: ["<<", ">>", ">>>", "<<", ">>"][index], carrier });
+      assert.equal(shift.value.operation.decision.execution.kind, "pure");
+      assert.equal(program.index.types.terms[shift.value.operation.decision.result].primitive, carrier);
+    }
+    return emitScalarTarget(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /local\d+ >>> local\d+/u);
+  assert.match(artifact.text, /long left64\(long local\d+, long local\d+\)/u);
+  assert.equal(runNative(artifact, `
+System.Console.Write($"{Module.left32(1, -1)}:{Module.signed32(int.MinValue, 32)}:{Module.zero32(-1, 1)}:" +
+  $"{Module.left64(1L, 4294967359L)}:{Module.signed64(long.MinValue, 4294967360L)}");
+`), "-2147483648:-2147483648:2147483647:-9223372036854775808:-9223372036854775808");
+});
+
 test("selected signed division retains native rounding and the actual unwind", async () => {
   const source = `
 import type { long } from "@tsonic/csharp/types.js";

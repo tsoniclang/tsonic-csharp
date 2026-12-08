@@ -219,6 +219,18 @@ function wrappingBinaryToken(operator: string): CsharpBinaryOperatorToken | null
   }
 }
 
+function integerBitwiseToken(operator: string): CsharpBinaryOperatorToken | null {
+  switch (operator) {
+    case "&": return { kind: "AmpersandToken" };
+    case "|": return { kind: "BarToken" };
+    case "^": return { kind: "CaretToken" };
+    case "<<": return { kind: "LessThanLessThanToken" };
+    case ">>": return { kind: "GreaterThanGreaterThanToken" };
+    case ">>>": return { kind: "GreaterThanGreaterThanGreaterThanToken" };
+    default: return null;
+  }
+}
+
 function scalarStatement(statement: MirStatement, body: MirBody, types: Types, names: ScalarBodyNames,
   indexed: IndexedAccess | null): CsharpStatement | Refused | null {
   if (statement.kind === "storage-live" || statement.kind === "storage-dead" || statement.kind === "array-finish") return null;
@@ -296,13 +308,18 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     if (operation.kind === "string-extent" || operation.kind === "array-extent" && operation.holding === "by-reference"
       && receiver !== undefined && types.terms[receiver]?.kind === "array" && resultType?.kind === "primitive" && resultType.primitive === "int32")
       return assignment(destination, lengthOf(operand));
-    if (operation.kind !== "native-operator" || operation.operator !== "+" && operation.operator !== "-")
-      return refuse(statement.origin, value.kind);
-    const wrapping = operation.operator === "-" && signedInteger(operation.carrier)
-      && resultType?.kind === "primitive" && resultType.primitive === operation.carrier;
-    if (operation.carrier !== "float64" && !wrapping) return refuse(statement.origin, value.kind);
+    if (operation.kind !== "native-operator") return refuse(statement.origin, value.kind);
+    const { operator, carrier } = operation;
+    if (resultType?.kind !== "primitive" || resultType.primitive !== carrier) return refuse(statement.origin, value.kind);
+    if (operator === "!" && carrier === "bool")
+      return assignment(destination, { kind: "PrefixUnaryExpression", operatorToken: { kind: "ExclamationToken" }, operand });
+    if (operator === "~" && signedInteger(carrier))
+      return assignment(destination, { kind: "PrefixUnaryExpression", operatorToken: { kind: "TildeToken" }, operand });
+    if (operator !== "+" && operator !== "-") return refuse(statement.origin, value.kind);
+    const wrapping = operator === "-" && signedInteger(carrier);
+    if (carrier !== "float64" && !wrapping) return refuse(statement.origin, value.kind);
     const expression: CsharpExpression = {
-      kind: "PrefixUnaryExpression", operatorToken: { kind: operation.operator === "+" ? "PlusToken" : "MinusToken" }, operand,
+      kind: "PrefixUnaryExpression", operatorToken: { kind: operator === "+" ? "PlusToken" : "MinusToken" }, operand,
     };
     return assignment(destination, wrapping ? { kind: "UncheckedExpression", expression } : expression);
   }
@@ -311,8 +328,10 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   const operation = decision.operation;
   if (decision.execution.kind !== "pure") return refuse(statement.origin, "binary operation");
   const result = types.terms[decision.result];
-  const wrapping = operation.kind === "native-operator" && signedInteger(operation.carrier)
-    && result?.kind === "primitive" && result.primitive === operation.carrier ? wrappingBinaryToken(operation.operator) : null;
+  const integer = operation.kind === "native-operator" && signedInteger(operation.carrier)
+    && result?.kind === "primitive" && result.primitive === operation.carrier ? operation : null;
+  const wrapping = integer === null ? null : wrappingBinaryToken(integer.operator);
+  const bitwise = integer === null ? null : integerBitwiseToken(integer.operator);
   const comparison = operation.kind === "native-operator" && (signedInteger(operation.carrier) || operation.carrier === "float64") ||
     operation.kind === "mixed-integer-comparison" && signedInteger(operation.left) && signedInteger(operation.right)
     ? numericComparisonToken(operation.operator) : null;
@@ -320,13 +339,17 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   const presence = operation.kind === "absence-test" && firstType !== undefined && secondType !== undefined &&
     (optionalScalar(types, firstType) !== null && absenceType(types, secondType) ||
       optionalScalar(types, secondType) !== null && absenceType(types, firstType));
-  const operatorToken: CsharpBinaryOperatorToken | null = wrapping
+  const operatorToken: CsharpBinaryOperatorToken | null = wrapping ?? bitwise
     ?? (presence ? { kind: operation.negated ? "ExclamationEqualsToken" : "EqualsEqualsToken" } : comparison);
   if (operatorToken === null) return refuse(statement.origin, "binary operation");
   const left = operandOf(body, types, names, value.left);
   const right = operandOf(body, types, names, value.right);
   if (left === null || right === null) return refuse(statement.origin, "binary operands");
-  const expression: CsharpExpression = { kind: "BinaryExpression", left, right, operatorToken };
+  const wideShift = integer?.carrier === "int64" && (operatorToken.kind === "LessThanLessThanToken" ||
+    operatorToken.kind === "GreaterThanGreaterThanToken" || operatorToken.kind === "GreaterThanGreaterThanGreaterThanToken");
+  const expression: CsharpExpression = { kind: "BinaryExpression", left, operatorToken,
+    right: wideShift ? { kind: "UncheckedExpression", expression: { kind: "CastExpression", type: { kind: "PredefinedType", name: "int" },
+      expression: right } } : right };
   return assignment(destination, wrapping !== null ? { kind: "UncheckedExpression", expression } : expression);
 }
 
