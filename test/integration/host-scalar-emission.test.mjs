@@ -279,6 +279,23 @@ test("optional native values preserve zero and false separately from absence", a
   `), "0:False\n17:True\nFalse:False\nTrue:True\n-2147483648:True\nFalse:True\nTrue:-9223372036854775808:1");
 });
 
+test("a selected scalar assertion preserves its carrier and takes the absence failure", async () => {
+  const outcome = await compileSource(`
+    export function required(value:int|undefined):int { return value!; }
+    export function alreadyPresent(value:int):int { return value!; }
+  `, ["required", "alreadyPresent"], emitScalarTarget);
+  assert.equal(outcome.kind, "ok", outcome.diagnostics[0]?.message);
+  const [artifact] = outcome.value.artifacts;
+  assert.match(artifact.text, /public static int required\(int\? local\d+\)/u);
+  assert.match(artifact.text, /public static int alreadyPresent\(int local\d+\)/u);
+  assert.equal((artifact.text.match(/GetValueOrDefault\(\)/gu) ?? []).length, 1);
+  assert.equal((artifact.text.match(/NullReferenceException\(/gu) ?? []).length, 1);
+  assert.equal(runNative(artifact, `using System;
+    Console.WriteLine($"{Module.required(int.MinValue)}:{Module.alreadyPresent(0)}");
+    try { Module.required(null); } catch (NullReferenceException) { Console.WriteLine("absent"); }
+  `), "-2147483648:0\nabsent");
+});
+
 test("the C# receiver calls each selected scalar specialization of the same source body", async () => {
   const emit = (program, options) => {
     const chosen = program.modules.flatMap(module => module.bodies).filter(body => body.kind === "selected"
