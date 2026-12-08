@@ -39,7 +39,7 @@ const refuse = (origin: Origin, operation: string): Refused => ({ kind: "unsuppo
 function scalarTypeSpelling(types: Types, type: Type): string | null {
   const term = types.terms[type];
   if (term?.kind === "intrinsic" && term.intrinsic === "void") return "void";
-  if (term?.kind !== "primitive" || term.primitive !== "bool" && term.primitive !== "int32" && term.primitive !== "int64") return null;
+  if (term?.kind !== "primitive") return null;
   const render = csharpSourcePrimitiveCsharpRender(term.primitive);
   return render.kind === "predefined" ? render.name : null;
 }

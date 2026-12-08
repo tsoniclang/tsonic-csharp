@@ -147,6 +147,34 @@ System.Console.WriteLine($"{Module.total()}:{Module.readAnswer()}:{Module.count(
   assert.equal(output, "42:42:3:0:-2147483648");
 });
 
+test("the C# receiver calls each selected scalar specialization of the same source body", async () => {
+  const emit = (program, options) => {
+    const chosen = program.modules.flatMap(module => module.bodies).filter(body => body.kind === "selected"
+      && body.instance.bindings.kind === "instantiated" && body.instance.bindings.bindings.methodBindings.length !== 0);
+    assert.equal(chosen.length, 2);
+    assert.equal(chosen[0].instance.body, chosen[1].instance.body);
+    assert.deepEqual(chosen.map(body => program.index.types.terms[body.mir.result].primitive).sort(), ["bool", "float64"]);
+    return emitScalarTarget(program, options);
+  };
+  const result = await compileSource(`
+function echo<T>(value:T):T { return value; }
+export function booleanValue(value:boolean):boolean { return echo(value); }
+export function numericValue(value:number):number { return echo(value); }`, ["booleanValue", "numericValue"], emit);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  const boolean = /private static bool (body\w*)\(bool \w+\)/u.exec(artifact.text);
+  const numeric = /private static double (body\w*)\(double \w+\)/u.exec(artifact.text);
+  assert.ok(boolean && numeric);
+  assert.notEqual(boolean[1], numeric[1]);
+  assert.match(artifact.text, new RegExp(`= ${boolean[1]}\\(local\\d+\\);`, "u"));
+  assert.match(artifact.text, new RegExp(`= ${numeric[1]}\\(local\\d+\\);`, "u"));
+  const observed = runNative(artifact, `using System;
+Console.WriteLine($"{Module.booleanValue(true)}:{Module.booleanValue(false)}:{Module.numericValue(1.25) * 4}");
+Console.WriteLine(BitConverter.DoubleToInt64Bits(Module.numericValue(-0.0)) == long.MinValue);
+Console.WriteLine(double.IsNaN(Module.numericValue(double.NaN)));`);
+  assert.equal(observed, "True:False:5\nTrue\nTrue");
+});
+
 test("the C# receiver uses eager scalar dependencies in the completed Host module order", async () => {
   const program = `
 import { read } from "./values.js";

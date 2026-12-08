@@ -1,11 +1,11 @@
 import type { HostProgram } from "@tsonic/host";
+import { instanceKey } from "@tsonic/host";
 import type { CsharpCompilationUnit, CsharpExpression, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
 import { planScalarBody, scalarType } from "./scalar-body.js";
 import type { ScalarBodyPlan } from "./scalar-body.js";
 
 type Body = Extract<HostProgram["modules"][number]["bodies"][number], { readonly kind: "selected" }>;
-type Instance = Body["instance"];
 type Origin = Body["mir"]["blocks"][number]["origin"];
 type Definition = Body["tir"]["owner"];
 type LocalPlan = Extract<ScalarBodyPlan, { readonly kind: "complete" }>;
@@ -19,12 +19,6 @@ export type ScalarProgramPlan =
 const identifier = (name: string): CsharpExpression => ({ kind: "IdentifierName", name });
 const declined = (operation: string, origin: Origin | null = null): ScalarProgramPlan => ({ kind: "unsupported", operation, origin });
 
-function closed(instance: Instance): boolean {
-  if (instance.bindings.kind !== "instantiated") return false;
-  const { classBindings, methodBindings, capturedBindings, selfBindings } = instance.bindings.bindings;
-  return classBindings.length === 0 && methodBindings.length === 0 && capturedBindings.length === 0 && selfBindings.length === 0;
-}
-
 function available(stem: string, used: Set<string>): string {
   let suffix = 0;
   let candidate = stem;
@@ -36,11 +30,12 @@ function available(stem: string, used: Set<string>): string {
 export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
   const { index } = program;
   const selectedModules = new Set<HostProgram["modules"][number]["module"]>();
-  const ready = new Map<Instance["body"], Body>();
+  const ready = new Map<string, Body>();
   for (const module of program.modules) for (const body of module.bodies) {
     if (body.kind !== "selected") continue;
-    if (!closed(body.instance) || ready.has(body.instance.body)) return declined("scalar selected instance", body.mir.blocks[0]?.origin);
-    ready.set(body.instance.body, body);
+    const identity = instanceKey(body.instance);
+    if (body.instance.bindings.kind !== "instantiated" || ready.has(identity)) return declined("scalar selected instance", body.mir.blocks[0]?.origin);
+    ready.set(identity, body);
     selectedModules.add(module.module);
   }
 
@@ -50,26 +45,33 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
     for (const item of module.items) ownedDefinitions.add(item.definition);
   }
   const used = new Set([moduleClass]);
-  const exposed = new Map<Instance["body"], string>();
+  const exposed = new Map<string, string>();
+  const byDefinition = new Map<Definition, { readonly identity: string; readonly provided: number } | null>();
+  for (const execution of index.initialization.entries) {
+    const identity = instanceKey(execution.instance);
+    const selected = ready.get(identity);
+    if (selected === undefined) continue;
+    const definition = selected.tir.owner;
+    byDefinition.set(definition, byDefinition.has(definition) ? null : { identity, provided: execution.provided });
+  }
   for (const entry of index.initialization.external) {
     if (!selectedModules.has(entry.module) || entry.definitions.length !== 1 || entry.storage.length !== 0)
       return declined("scalar external callable entry");
     const [definition] = entry.definitions;
-    const candidates = index.initialization.entries.filter(execution =>
-      closed(execution.instance) && ready.get(execution.instance.body)?.tir.owner === definition);
-    const [execution] = candidates;
+    if (definition === undefined) return declined("scalar external callable entry");
+    const execution = byDefinition.get(definition);
     const name = tryCsharpIdentifier(entry.name);
-    if (candidates.length !== 1 || execution === undefined || name === undefined || used.has(name) ||
-      ready.get(execution.instance.body)?.mir.entries[0]?.provided !== execution.provided ||
-      exposed.has(execution.instance.body)) return declined("unambiguous scalar entry");
+    if (execution == null || name === undefined || used.has(name) ||
+      ready.get(execution.identity)?.mir.entries[0]?.provided !== execution.provided ||
+      exposed.has(execution.identity)) return declined("unambiguous scalar entry");
     used.add(name);
-    exposed.set(execution.instance.body, name);
+    exposed.set(execution.identity, name);
   }
 
-  const candidates = new Map<Instance["body"], Candidate>();
-  for (const body of ready.values()) {
-    const exterior = exposed.get(body.instance.body);
-    candidates.set(body.instance.body, { name: exterior ?? available("body", used), body, exposed: exterior !== undefined });
+  const candidates = new Map<string, Candidate>();
+  for (const [identity, body] of ready) {
+    const exterior = exposed.get(identity);
+    candidates.set(identity, { name: exterior ?? available("body", used), body, exposed: exterior !== undefined });
   }
 
   const definitions = new Map<Definition, { readonly name: string; readonly storage: Body["mir"]["result"]; readonly type: CsharpTypeNode }>();
@@ -101,8 +103,8 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
         const actual = call.callee;
         const instance = actual.kind === "direct" ? actual.resolution.activation
           : actual.kind === "body" && actual.captures.length === 0 ? actual.instance : null;
-      if (instance === null || !closed(instance)) return null;
-        const target = candidates.get(instance.body);
+        if (instance === null) return null;
+        const target = candidates.get(instanceKey(instance));
         if (target === undefined || target.body.mir.entries.length !== 1 ||
           target.body.mir.entries[0]?.provided !== call.arguments.length) return null;
         return identifier(target.name);
@@ -110,12 +112,12 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
     });
   }
 
-  const initializers = new Set<Instance["body"]>();
+  const initializers = new Set<string>();
   const startup: CsharpStatement[] = [];
   for (const execution of index.initialization.modules) {
-    const identity = execution.instance.body;
+    const identity = instanceKey(execution.instance);
     const entry = candidates.get(identity);
-    if (entry === undefined || entry.exposed || !closed(execution.instance) || execution.provided !== 0 || initializers.has(identity))
+    if (entry === undefined || entry.exposed || execution.provided !== 0 || initializers.has(identity))
       return declined("selected scalar module initializer", entry?.body.mir.blocks[0]?.origin);
     initializers.add(identity);
     startup.push({ kind: "ExpressionStatement", expression: {
