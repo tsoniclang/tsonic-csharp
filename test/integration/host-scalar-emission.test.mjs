@@ -7,6 +7,7 @@ import test from "node:test";
 import { compilePreparedTarget, createCheckerExtensions, prepareImports } from "@tsonic/host";
 import { emitScalarTarget } from "../../dist/backend/compile.js";
 import { csharpSourceSemanticsModules } from "../../dist/source/profiles/source-modules.js";
+import { createCsharpSourceVirtualModulesProvider } from "../../dist/source/profiles/source-virtual-modules.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const hostRoot = resolve(repoRoot, process.env.TSONIC_ROOT ?? "../tsonic");
@@ -23,28 +24,29 @@ async function compileSource(text, entries, handoff, options = defaultOptions, {
   const source = `import type { int } from "${semantics.moduleSpecifier}";\n${text}`;
   const { limits } = analysisInput(fixture, "sdk-minimal", source, entries);
   const provider = "/project/node_modules/@tsonic/target-csharp";
-  const types = "/project/node_modules/@tsonic/csharp";
+  const declarations = createCsharpSourceVirtualModulesProvider();
   const reference = { package: fixture.packageOf(provider), version: "1.0.0", moduleSpecifier: "./plugin.js", exportId: "primitive-types" };
+  const declarationReference = { ...reference, exportId: "source-declarations" };
   const snapshot = fixture.projectSnapshot({
     sourceFiles: { "main.ts": source, ...sources },
     libraries: [{ name: "lib.es5.d.ts", text: fixture.sdk.barebonesLibContent }],
     externalEntries: entries.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })),
     providerPackages: [{ root: provider, name: "@tsonic/target-csharp" }],
     semanticModules: [reference],
-    otherPackages: [
-      { root: types, name: semantics.packageName, modules: { "types.d.ts": ["declaration", "export type int = number;", true] } },
-      ...Object.entries(packages).map(([name, text]) => ({
-        root: `/project/node_modules/${name}`, name, modules: { "index.ts": ["source", text, false] },
-      })),
-    ],
-    extraFiles: {
-      [`${types}/package.json`]: JSON.stringify({ name: semantics.packageName, version: "1.0.0", exports: { "./types.js": "./types.d.ts" } }),
-      ...Object.fromEntries(Object.keys(packages).map(name => [
-        `/project/node_modules/${name}/package.json`, JSON.stringify({ name, version: "1.0.0", types: "index.ts" }),
-      ])),
-    },
+    declarationProviders: [declarationReference],
+    requiredProviderModules: [{ specifierPrefix: semantics.moduleSpecifier, providerId: declarations.identity.id,
+      message: "C# primitive declarations require the selected C# source provider." }],
+    otherPackages: Object.entries(packages).map(([name, text]) => ({
+      root: `/project/node_modules/${name}`, name, modules: { "index.ts": ["source", text, false] },
+    })),
+    extraFiles: Object.fromEntries(Object.keys(packages).map(name => [
+      `/project/node_modules/${name}/package.json`, JSON.stringify({ name, version: "1.0.0", types: "index.ts" }),
+    ])),
   });
-  const extensions = createCheckerExtensions([{ reference, value: { kind: "semantics-module", value: semantics } }]);
+  const extensions = createCheckerExtensions([
+    { reference: declarationReference, value: { kind: "declaration-provider", value: declarations } },
+    { reference, value: { kind: "semantics-module", value: semantics } },
+  ]);
   const actual = prepareImports({ navigationCapture: limits.navigationCapture }, snapshot.source.input);
   assert.equal(actual.kind, "ok", actual.diagnostics[0]?.message);
   const previous = snapshot.nativeFacts;
@@ -52,12 +54,15 @@ async function compileSource(text, entries, handoff, options = defaultOptions, {
     .sort((left, right) => left.carrier < right.carrier ? -1 : 1);
   const selection = { ...snapshot.selection, target: { ...snapshot.selection.target, options } };
   return compilePreparedTarget({ extensions, limits, snapshot: { ...snapshot, selection, source: actual.value, nativeFacts: {
-    carrierHolding,
-    ...previous, integerOverflow: [
+    ...previous, carrierHolding, integerOverflow: [
       { carrier: "int32", operation: "add", result: "int32", law: "wrap" },
       ...previous.integerOverflow.filter(row => row.carrier !== "int32" || row.operation !== "add"),
     ],
-  } } }, handoff);
+  } } }, (program, targetOptions) => {
+    assert.equal(program.index.modules.some(module => module.package === declarationReference.package), true,
+      "the actual declaration provider's captured module reaches the Host handoff");
+    return handoff(program, targetOptions);
+  });
 }
 
 function runNative(artifact, driver, allowUnsafe = false) {
