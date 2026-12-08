@@ -196,11 +196,12 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       const expression = integer === null ? null : integerLiteral(scalarTypeSpelling(types, target), integer);
       return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
     }
-    const sameCarrier = embedding.conversion === "literal-fit" && source?.kind === "literal" && source.base === to &&
-      (source.value.kind === "boolean" && scalarTypeSpelling(types, to) === "bool"
-        || source.value.kind === "string" && types.terms[to]?.kind === "string")
+    const literalFitsCarrier = (carrier: Type): boolean => source?.kind === "literal" && source.base === carrier &&
+      (source.value.kind === "boolean" && scalarTypeSpelling(types, carrier) === "bool"
+        || source.value.kind === "string" && types.terms[carrier]?.kind === "string");
+    const sameCarrier = embedding.conversion === "literal-fit" && literalFitsCarrier(to)
       || target !== null && (embedding.conversion === "absence" && absenceType(types, from)
-        || embedding.conversion === "union-injection" && from === target);
+        || embedding.conversion === "union-injection" && (from === target || literalFitsCarrier(target)));
     const expression = sameCarrier ? operandOf(body, types, names, value.operand) : null;
     return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
   }

@@ -206,6 +206,45 @@ export function barrier(value: number): number { Thread.MemoryBarrier(); return 
   assert.equal(runNative(artifact, "System.Console.Write(Module.barrier(42.0));"), "42");
 });
 
+test("a native nullable string overload is selected before an unconstrained object fallback", async () => {
+  const source = `import { Console } from "@tsonic/dotnet/System.js";
+export function print(value: string): string {
+  Console.WriteLine(value);
+  Console.WriteLine(undefined);
+  Console.WriteLine("literal");
+  return value;
+}`;
+  const result = await compileReflectedSource(source, ["print"], (program, options, reflection) => {
+    const entry = program.index.initialization.external.find(row => row.name === "print");
+    const execution = program.modules.flatMap(module => module.bodies)
+      .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const calls = execution.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
+    assert.equal(calls.length, 3);
+    for (const call of calls) {
+      assert.equal(call.callee.kind, "direct");
+      assert.deepEqual(call.arguments.map(argument => argument.kind), ["value"]);
+      const { api } = call.callee.resolution.decision;
+      const { provider } = program.index.signatures.find(row => row.kind === "api-signature"
+        && row.definition === api.declaration && row.signature === api.signature);
+      const { module, exportId, memberId, signatureId } = provider;
+      const group = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
+      const representations = group.map(row => row.targetMember.parameters.map(({ type }) =>
+        type.kind === "target-named" ? type.id : type.kind === "source-primitive" ? type.name : type.kind));
+      assert.equal(representations.some(types => types[0] === "System.Object" || types[0] === "object"), false);
+      assert.equal(representations.filter(types => types.length === 1 && types[0] === "System.String").length, 1);
+      const signature = program.index.types.signatures[api.signature];
+      const formal = program.index.types.terms[signature.parameters[0].type];
+      assert.equal(formal.kind, "optional");
+      assert.equal(program.index.types.terms[formal.value].kind, "string");
+    }
+    return createSelectedCsharpReceiver(reflection)(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal((artifact.text.match(/global::System\.Console\.WriteLine\(local\d+\);/gu) ?? []).length, 3);
+  assert.equal(runNative(artifact, 'System.Console.Write(Module.print("native text"));', { nullable: true }), "native text\n\nliteral\nnative text");
+});
+
 test("the C# declaration provider preserves distinct primitive and language module identities", () => {
   const provider = createCsharpSourceVirtualModulesProvider();
   const context = { resolutionMode: "import" };
