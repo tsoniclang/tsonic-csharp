@@ -62,7 +62,7 @@ export function csharpNativeFacts(): HostAnalysisInputs["snapshot"]["nativeFacts
     derivedFieldInitialization: "before-base",
     constructionIdentity: "available",
     interfaceReferenceView: null,
-    captureFreeCallableCreation: null,
+    captureFreeCallableCreation: "allocated-reference",
     nonOptionalSumConstruction: null,
     nonOptionalSumProjection: null,
     geometry: { layouts: [] },

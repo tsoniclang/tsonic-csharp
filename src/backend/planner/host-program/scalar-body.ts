@@ -28,6 +28,7 @@ type Origin = MirBlock["origin"];
 export interface ScalarBodyNames {
   readonly staticField: (definition: Extract<MirPlace["base"], { readonly kind: "static" }>["definition"]) => CsharpExpression | null;
   readonly callee: (call: Call, provided: number) => CsharpExpression | null;
+  readonly entry: (instance: Extract<PublishedBody, { readonly kind: "selected" }>["instance"], provided: number) => CsharpExpression | null;
 }
 
 type Refused = { readonly kind: "unsupported"; readonly origin: Origin; readonly operation: string };
@@ -493,6 +494,17 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
     }
     case "invoke": {
       const { operation, execution, result } = end.operation.decision;
+      if (operation.kind === "closure-allocate") {
+        if (end.unwind.kind !== "escape" || execution.kind !== "invocation" || execution.failure !== "unwind" || execution.writesStorage
+          || end.destination === null || end.operands.length !== 0 || types.terms[result]?.kind !== "callable")
+          return refuse(end.origin, "managed delegate formation");
+        const destination = placeOf(body, types, names, end.destination, "location");
+        const entry = names.entry(operation.instance, operation.provided);
+        const type = scalarType(types, result);
+        if (destination === null || entry === null || type === null) return refuse(end.origin, "managed delegate entry or type");
+        return transfer(end.next, [assignment(destination, { kind: "ObjectCreationExpression", type,
+          arguments: [{ kind: "Argument", expression: entry }] })]);
+      }
       if (operation.kind === "native-operator" && operation.operator === "/" && signedInteger(operation.carrier)) {
         const resultType = types.terms[result];
         const [dividend, divisor] = end.operands;

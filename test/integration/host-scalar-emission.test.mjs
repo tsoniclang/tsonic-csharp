@@ -436,6 +436,58 @@ export function relay(code: Original, flag: boolean): boolean { return retain(co
   `), "True:False:1");
 });
 
+test("an authored managed delegate forms a fresh reference and does not execute its code", async () => {
+  const source = `
+let recorded: boolean = false;
+export function observe(): boolean { return recorded; }
+export function create(): (value: boolean) => boolean { return value => { recorded = value; return !value; }; }
+export function discard(): boolean { ((value: boolean): boolean => { recorded = value; return value; }); return recorded; }`;
+  const result = await compileReflectedSource(source, ["observe", "create", "discard"], (program, options, reflection) => {
+    const bodies = program.modules.flatMap(module => module.bodies).filter(row => row.kind === "selected");
+    for (const name of ["create", "discard"]) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const sourceBody = bodies.find(row => row.tir.owner === entry.definitions[0]);
+      const allocations = sourceBody.mir.blocks.map(block => block.terminator)
+        .filter(end => end.kind === "invoke" && end.operation.decision.operation.kind === "closure-allocate");
+      assert.equal(allocations.length, 1, name);
+      const [allocation] = allocations;
+      const { instance, provided } = allocation.operation.decision.operation;
+      const target = bodies.find(row => row.instance.body === instance.body);
+      assert.deepEqual(target.instance, instance);
+      assert.equal(target.mir.entries.some(entry => entry.provided === provided), true);
+      assert.equal(provided, 1);
+      assert.deepEqual(allocation.operands, []);
+      assert.equal(allocation.unwind.kind, "escape");
+      assert.equal(sourceBody.mir.blocks.some(block => block.terminator.kind === "call"), false);
+    }
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal([...artifact.text.matchAll(/new global::System\.Func<bool, bool>\(/gu)].length, 2);
+  assert.doesNotMatch(artifact.text, /\bunsafe\b|\.DynamicInvoke\b/u);
+  assert.equal(runNative(artifact, `using System;
+    var first = Module.create();
+    var second = Module.create();
+    Console.Write($"{ReferenceEquals(first, second)}:{Module.discard()}:{Module.observe()}:");
+    Console.Write($"{first(true)}:{Module.observe()}:{second(false)}:{Module.observe()}");
+  `), "False:False:False:False:True:True:False");
+});
+
+test("a managed closure passed as a native formal invokes its own entry", async () => {
+  const source = `
+function through(flag: boolean, callback: (value: boolean) => boolean): boolean { return callback(flag); }
+export function via(flag: boolean): boolean { return through(flag, value => !value); }`;
+  const result = await compileReflectedSource(source, ["via"], (program, options, reflection) =>
+    createSelectedCsharpReceiver(reflection, selectedPaths)(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal([...artifact.text.matchAll(/new global::System\.Func<bool, bool>\(/gu)].length, 1);
+  assert.equal(runNative(artifact, `using System;
+    Console.Write($"{Module.via(true)}:{Module.via(false)}");
+  `), "False:True");
+});
+
 test("the C# declaration provider preserves distinct primitive and language module identities", () => {
   const provider = createCsharpSourceVirtualModulesProvider();
   const context = { resolutionMode: "import" };

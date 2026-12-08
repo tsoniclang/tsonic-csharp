@@ -131,6 +131,10 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
   function bodyOf({ body, entry }: Candidate): ScalarBodyPlan {
     const signature = index.types.signatures[body.tir.signature];
     if (signature === undefined) throw new Error("A selected body must carry its signature.");
+    const entryOf = (instance: Body["instance"], provided: number): CsharpExpression | null => {
+      const target = candidates.get(instanceKey(instance))?.get(provided);
+      return target === undefined ? null : member(target.name);
+    };
     return planScalarBody(body.mir, entry, signature, index.types, {
       staticField(definition) {
         const field = definitions.get(definition);
@@ -143,9 +147,9 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
         if (instance === null) return actual.kind === "direct" && native !== null
           ? native.callee(body.mir, call, actual.resolution.decision)
           : null;
-        const target = candidates.get(instanceKey(instance))?.get(provided);
-        return target === undefined ? null : member(target.name);
+        return entryOf(instance, provided);
       },
+      entry: entryOf,
     });
   }
 
