@@ -194,14 +194,8 @@ function validateDotnetMemberList(
           if (!supportedReturnPassingModes.has(member.returnPassing)) {
             collector.add(`${memberPath}.returnPassing`, "Member returnPassing is not a supported .NET return ABI.", member.returnPassing);
           }
-          if (
-            member.kind !== "property" ||
-            member.sourceType?.kind !== "provider-ref" ||
-            member.sourceType.moduleSpecifier !== "@tsonic/core/types.js" ||
-            member.sourceType.exportName !== "Pointer" ||
-            member.sourceType.typeArguments?.length !== 1
-          ) {
-            collector.add(`${memberPath}.sourceType`, "A by-reference property must expose the exact shared Pointer<T> source location contract.", member.sourceType);
+          if (member.kind !== "property" || member.sourceType === undefined || member.sourceType.kind === "void") {
+            collector.add(`${memberPath}.sourceType`, "A managed reference property requires its projected source value type.", member.sourceType);
           }
         } else if (member.sourceType !== undefined) {
           collector.add(`${memberPath}.returnPassing`, "A distinct property source type requires an explicit return ABI.");

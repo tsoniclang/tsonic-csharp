@@ -53,26 +53,16 @@ export function validateDotnetSignatureList(
       if (signature.targetReturnType === undefined) {
         collector.add(
           `${signaturePath}.targetReturnType`,
-          "A by-reference source location requires an explicit target pointee return type.",
+          "A managed reference result requires the actual native value type.",
         );
       }
-      if (
-        signature.returnType?.kind !== "provider-ref" ||
-        signature.returnType.moduleSpecifier !== "@tsonic/core/types.js" ||
-        signature.returnType.exportName !== "Pointer" ||
-        signature.returnType.typeArguments?.length !== 1
-      ) {
+      if (signature.returnType === undefined || signature.returnType.kind === "void") {
         collector.add(
           `${signaturePath}.returnType`,
-          "A .NET by-reference return must expose the exact shared Pointer<T> source location contract.",
+          "A managed reference result requires its projected source value type.",
           signature.returnType,
         );
       }
-    } else if (signature.targetReturnType !== undefined && signature.returnType?.kind === "provider-ref" && signature.returnType.moduleSpecifier === "@tsonic/core/types.js" && signature.returnType.exportName === "Pointer") {
-      collector.add(
-        `${signaturePath}.returnPassing`,
-        "A shared Pointer<T> source result cannot target a CLR value return without an explicit by-reference return ABI.",
-      );
     }
     validateDotnetTargetInvocation(
       signature.targetInvocation,

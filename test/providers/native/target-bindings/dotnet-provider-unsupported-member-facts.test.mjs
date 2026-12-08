@@ -172,13 +172,13 @@ test(".NET reflection provider exposes every representable advanced native membe
     "ValueProperty",
   );
   assert.equal(valueProperty.returnPassing, "byref-readwrite");
-  assertPointerLocation(valueProperty.sourceType, "int32");
+  assertRefValueType(valueProperty.sourceType, "int32");
   const byRefIndexer = requireMember(byRefReturns, "indexer", "Item");
   assert.equal(
     byRefIndexer.signatures[0].returnPassing,
     "byref-readwrite",
   );
-  assertPointerLocation(
+  assertRefValueType(
     byRefIndexer.signatures[0].returnType,
     "int32",
   );
@@ -188,14 +188,14 @@ test(".NET reflection provider exposes every representable advanced native membe
     "ValueRef",
   ).signatures[0];
   assert.equal(mutableRef.returnPassing, "byref-readwrite");
-  assertPointerLocation(mutableRef.returnType, "int32");
+  assertRefValueType(mutableRef.returnType, "int32");
   const readonlyRef = requireMember(
     byRefReturns,
     "method",
     "ReadonlyValueRef",
   ).signatures[0];
   assert.equal(readonlyRef.returnPassing, "byref-readonly");
-  assertPointerLocation(readonlyRef.returnType, "int32");
+  assertRefValueType(readonlyRef.returnType, "int32");
 
   const addition = requireMember(
     genericNumber,
@@ -228,7 +228,7 @@ test(".NET reflection provider exposes every representable advanced native membe
     refReturnDelegate.sourceShape.returnPassing,
     "byref-readwrite",
   );
-  assertPointerLocation(
+  assertRefValueType(
     refReturnDelegate.sourceShape.returnType,
     "int32",
   );
@@ -452,13 +452,8 @@ function assertRankedArray(type, rank) {
   assert.equal(type.elementType.name, "int32");
 }
 
-function assertPointerLocation(type, pointeeName) {
-  assert.equal(type?.kind, "provider-ref");
-  assert.equal(type.moduleSpecifier, "@tsonic/core/types.js");
-  assert.equal(type.exportName, "Pointer");
-  assert.equal(type.typeArguments.length, 1);
-  assert.equal(type.typeArguments[0].kind, "source-primitive");
-  assert.equal(type.typeArguments[0].name, pointeeName);
+function assertRefValueType(type, name) {
+  assert.deepEqual(type, { kind: "source-primitive", name });
 }
 
 function assertFunctionPointer(type) {

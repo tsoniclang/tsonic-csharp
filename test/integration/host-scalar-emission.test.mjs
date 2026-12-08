@@ -26,16 +26,20 @@ async function compileReflectedSource(source, names, handoff, references = [], {
   const providerRoot = "/project/node_modules/@tsonic/target-csharp";
   const providerPackage = fixture.packageOf(providerRoot);
   const reference = { package: providerPackage, version: "1.0.0", moduleSpecifier: "./provider/dotnet", exportId: "reflection" };
+  const language = { ...reference, moduleSpecifier: "./provider", exportId: "language" };
   const reflection = createDotnetReflectionTypeDataProvider({ projectDirectory: repoRoot, targetFramework: "net10.0", references,
     storage: { toolBuildRoot: resolve(repoRoot, ".temp/host-reflected-tool"), cacheRoot: resolve(repoRoot, ".temp/host-reflected-cache") } });
   const binding = createDotnetSourceDeclarationProvider({ provider: reflection, targetFramework: "net10.0" });
-  const extensions = createCheckerExtensions([{ reference, value: { kind: "declaration-provider", value: binding }, nominalHoldingOf: reflection.nominalHoldingOf }]);
+  const extensions = createCheckerExtensions([
+    { reference, value: { kind: "declaration-provider", value: binding }, nominalHoldingOf: reflection.nominalHoldingOf },
+    { reference: language, value: { kind: "declaration-provider", value: createCsharpSourceVirtualModulesProvider() } },
+  ]);
   const { limits } = analysisInput(fixture, "sdk-minimal", source, names);
   const snapshot = fixture.projectSnapshot({
     sourceFiles: { "main.ts": source, ...sources },
     libraries: [{ name: "lib.es5.d.ts", text: fixture.sdk.barebonesLibContent }],
     providerPackages: [{ root: providerRoot, name: "@tsonic/target-csharp" }],
-    declarationProviders: [reference],
+    declarationProviders: [reference, language],
     externalEntries: names.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })),
   });
   const prepared = prepareImports({ navigationCapture: limits.navigationCapture }, snapshot.source.input);
@@ -726,6 +730,59 @@ export function beforeWrite(seed: Cell): Cell {
 }`, ["beforeWrite"], () => assert.fail("The unwind must not acquire the normal out initialization."), [assembly]);
   assert.equal(failing.kind, "refused");
   assert.equal(failing.diagnostics.some(row => row.code.rendered === "TSONIC_READ_BEFORE_INITIALIZATION"), true);
+});
+
+test("a value read of a native ref return precedes the later store without a pointer conversion", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-reference-result-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace ReferenceFixture;
+public static class Api {
+    private static bool value;
+    public static ref readonly bool Read() => ref value;
+    public static ref bool Mutable() => ref value;
+    public static void Update(bool flag) { value = flag; }
+}
+`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const source = `
+import { Api } from "@tsonic/dotnet/ReferenceFixture.js";
+export function read(flag: boolean): boolean {
+  Api.Update(!flag); const snapshot: boolean = Api.Read(); Api.Update(flag); return snapshot;
+}
+export function mutable(flag: boolean): boolean {
+  Api.Update(!flag); const snapshot: boolean = Api.Mutable(); Api.Update(flag); return snapshot;
+}
+`;
+  const result = await compileReflectedSource(source, ["read", "mutable"], (program, options, reflection) => {
+    const modes = [];
+    for (const row of program.index.signatures) {
+      const identity = row.kind === "api-signature" ? row.provider : null;
+      if (identity?.memberId == null || identity.signatureId == null) continue;
+      const [selected] = reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
+        identity.exportId, identity.memberId, identity.signatureId);
+      if (selected?.targetMember.csharpReturnPassing !== undefined) modes.push(selected.targetMember.csharpReturnPassing);
+    }
+    assert.deepEqual(modes.toSorted(), ["byref-readonly", "byref-readwrite"]);
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /local\d+ = global::ReferenceFixture\.Api\.Read\(\);/u);
+  assert.match(artifact.text, /local\d+ = global::ReferenceFixture\.Api\.Mutable\(\);/u);
+  assert.doesNotMatch(artifact.text, /\b(?:unsafe|ref)\b/u);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.read(true)}:{Module.mutable(false)}");', { reference: assembly }), "False:True");
+
+  const original = 'import { Console } from "@tsonic/dotnet/System.js"; export function fail(): void { Console.WriteLine(unresolved); }';
+  const refused = await compileReflectedSource(original, ["fail"], () => assert.fail("An unresolved source argument must not reach emission."));
+  assert.equal(refused.kind, "refused");
+  assert.equal(refused.diagnostics.some(row => row.code.kind === "checker" && row.code.number === 2304), true,
+    JSON.stringify(refused.diagnostics.map(row => [row.code.rendered, row.source, row.message])));
+  assert.equal(refused.diagnostics.some(row => row.code.rendered === "TSEXT9000018"), false);
 });
 
 test("native event add and remove consume the same delegate without wrapping or omission", async () => {

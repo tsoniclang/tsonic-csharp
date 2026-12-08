@@ -118,18 +118,13 @@ export function validateDotnetTypeRef(
         if (type.targetReturnType === undefined) {
           collector.add(
             `${path}.targetReturnType`,
-            "A by-reference delegate source location requires an explicit target pointee return type.",
+            "A managed reference result requires the actual native value type.",
           );
         }
-        if (
-          type.returnType.kind !== "provider-ref" ||
-          type.returnType.moduleSpecifier !== "@tsonic/core/types.js" ||
-          type.returnType.exportName !== "Pointer" ||
-          type.returnType.typeArguments?.length !== 1
-        ) {
+        if (type.returnType.kind === "void") {
           collector.add(
             `${path}.returnType`,
-            "A .NET by-reference delegate must expose the exact shared Pointer<T> source location contract.",
+            "A managed reference result requires its projected source value type.",
             type.returnType,
           );
         }

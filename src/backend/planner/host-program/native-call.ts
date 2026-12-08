@@ -167,7 +167,6 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
   const { targetMember } = match;
   if (match.sourceReceiverParameterIndex !== undefined || targetMember.kind !== "method"
     || targetMember.declaringType === undefined
-    || targetMember.csharpReturnPassing !== undefined
     || targetMember.receiverPassing !== undefined || (targetMember.csharpMethodTypeArgumentProjections?.length ?? 0) !== 0
     || (targetMember.csharpArtifactRequirements?.length ?? 0) !== 0
     || targetMember.csharpBinaryExecutionDriver !== undefined) return null;
