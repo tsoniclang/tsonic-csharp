@@ -249,6 +249,36 @@ public class Entry {
 }`, true), "True:False\nTrue:True");
 });
 
+test("optional native values preserve zero and false separately from absence", async () => {
+  const outcome = await compileSource(`
+    let called:boolean = false;
+    function missingInt():int { called=true; return 17; }
+    function missingBool():boolean { called=true; return true; }
+    export function pick(value:int|null):int { called=false; return value??missingInt(); }
+    export function pickFlag(value:boolean|undefined):boolean { called=false; return value??missingBool(); }
+    export function seen():boolean { return called; }
+    export function lift(value:int, present:boolean):int|undefined { if(present)return value; return undefined; }
+    export function isAbsent(value:int|undefined):boolean { return value===undefined; }
+    export function pickFloat(value:number|undefined, fallback:number):number { return value??fallback; }
+  `, ["pick", "pickFlag", "seen", "lift", "isAbsent", "pickFloat"], emitScalarTarget);
+  assert.equal(outcome.kind, "ok", outcome.diagnostics[0]?.message);
+  const [artifact] = outcome.value.artifacts;
+  assert.match(artifact.text, /public static int pick\(int\? local\d+\)/u);
+  assert.match(artifact.text, /public static bool pickFlag\(bool\? local\d+\)/u);
+  assert.match(artifact.text, /public static int\? lift\(int local\d+, bool local\d+\)/u);
+  assert.equal((artifact.text.match(/GetValueOrDefault\(\)/gu) ?? []).length, 3);
+  assert.doesNotMatch(artifact.text, /\.Value\b|System\.Object|new\s+Nullable/u);
+  assert.equal(runNative(artifact, `using System;
+    Console.WriteLine($"{Module.pick(0)}:{Module.seen()}");
+    Console.WriteLine($"{Module.pick(null)}:{Module.seen()}");
+    Console.WriteLine($"{Module.pickFlag(false)}:{Module.seen()}");
+    Console.WriteLine($"{Module.pickFlag(null)}:{Module.seen()}");
+    Console.WriteLine($"{Module.lift(int.MinValue,true)}:{Module.lift(0,false) is null}");
+    Console.WriteLine($"{Module.isAbsent(0)}:{Module.isAbsent(null)}");
+    Console.WriteLine($"{double.IsNaN(Module.pickFloat(double.NaN,1))}:{BitConverter.DoubleToInt64Bits(Module.pickFloat(-0.0,1))}:{Module.pickFloat(null,1)}");
+  `), "0:False\n17:True\nFalse:False\nTrue:True\n-2147483648:True\nFalse:True\nTrue:-9223372036854775808:1");
+});
+
 test("the C# receiver calls each selected scalar specialization of the same source body", async () => {
   const emit = (program, options) => {
     const chosen = program.modules.flatMap(module => module.bodies).filter(body => body.kind === "selected"
