@@ -1,5 +1,6 @@
 import type { HostProgram, MirOperand } from "@tsonic/host";
 import { optionalValueDomainOf } from "@tsonic/host";
+import { parseFiniteNumberLiteral } from "../../../target-model/syntax/literal-values.js";
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
 import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
@@ -48,6 +49,10 @@ function scalarTypeSpelling(types: Types, type: Type): string | null {
   if (term?.kind === "intrinsic" && term.intrinsic === "void") return "void";
   if (term?.kind === "string" || term?.kind === "literal" && term.value.kind === "string"
     && types.terms[term.base]?.kind === "string") return "string";
+  if (term?.kind === "literal" && term.value.kind === "number") {
+    const base = types.terms[term.base];
+    if (base?.kind === "primitive" && base.primitive === "float64") return "double";
+  }
   if (term?.kind !== "primitive") return null;
   const render = csharpSourcePrimitiveCsharpRender(term.primitive);
   return render.kind === "predefined" ? render.name : null;
@@ -113,6 +118,10 @@ function constant(types: Types, row: MirConstant): CsharpExpression | null {
   if (value.kind === "boolean" && (carrier === "bool" || term?.kind === "literal" && term.value.kind === "boolean"
     && scalarTypeSpelling(types, term.base) === "bool")) return { kind: "LiteralExpression", value: value.value };
   if (value.kind === "string" && carrier === "string") return { kind: "LiteralExpression", value: value.value };
+  if (value.kind === "number" && carrier === "double") {
+    const parsed = value.value.negativeZero ? -0 : parseFiniteNumberLiteral(value.token);
+    return parsed === undefined ? null : { kind: "NumericLiteralExpression", value: parsed, suffix: "D" };
+  }
   return value.kind === "number" && value.value.denominator === 1n
     ? integerLiteral(carrier, value.value.numerator) : null;
 }
@@ -153,7 +162,7 @@ function assignment(destination: CsharpExpression, value: CsharpExpression): Csh
   } };
 }
 
-function signedComparisonToken(operator: string): CsharpBinaryOperatorToken | null {
+function numericComparisonToken(operator: string): CsharpBinaryOperatorToken | null {
   switch (operator) {
     case "==": case "===": return { kind: "EqualsEqualsToken" };
     case "!=": case "!==": return { kind: "ExclamationEqualsToken" };
@@ -198,12 +207,22 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     }
     const literalFitsCarrier = (carrier: Type): boolean => source?.kind === "literal" && source.base === carrier &&
       (source.value.kind === "boolean" && scalarTypeSpelling(types, carrier) === "bool"
-        || source.value.kind === "string" && types.terms[carrier]?.kind === "string");
+        || source.value.kind === "string" && types.terms[carrier]?.kind === "string"
+        || source.value.kind === "number" && scalarTypeSpelling(types, carrier) === "double");
     const sameCarrier = embedding.conversion === "literal-fit" && literalFitsCarrier(to)
       || target !== null && (embedding.conversion === "absence" && absenceType(types, from)
         || embedding.conversion === "union-injection" && (from === target || literalFitsCarrier(target)));
     const expression = sameCarrier ? operandOf(body, types, names, value.operand) : null;
     return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
+  }
+  if (value.kind === "unary") {
+    const { operation, execution } = value.operation.decision;
+    if (execution.kind !== "pure" || operation.kind !== "native-operator" || operation.carrier !== "float64"
+      || operation.operator !== "+" && operation.operator !== "-") return refuse(statement.origin, value.kind);
+    const operand = operandOf(body, types, names, value.operand);
+    return operand === null ? refuse(statement.origin, value.kind) : assignment(destination, {
+      kind: "PrefixUnaryExpression", operatorToken: { kind: operation.operator === "+" ? "PlusToken" : "MinusToken" }, operand,
+    });
   }
   if (value.kind !== "binary") return refuse(statement.origin, value.kind);
   const decision = value.operation.decision;
@@ -211,9 +230,9 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   if (decision.execution.kind !== "pure") return refuse(statement.origin, "binary operation");
   const signedScalar = (carrier: string): boolean => carrier === "int32" || carrier === "int64";
   const wrappingAdd = operation.kind === "native-operator" && signedScalar(operation.carrier) && operation.operator === "+";
-  const comparison = operation.kind === "native-operator" && signedScalar(operation.carrier) ||
+  const comparison = operation.kind === "native-operator" && (signedScalar(operation.carrier) || operation.carrier === "float64") ||
     operation.kind === "mixed-integer-comparison" && signedScalar(operation.left) && signedScalar(operation.right)
-    ? signedComparisonToken(operation.operator) : null;
+    ? numericComparisonToken(operation.operator) : null;
   const [firstType, secondType] = decision.operands;
   const presence = operation.kind === "absence-test" && firstType !== undefined && secondType !== undefined &&
     (optionalScalar(types, firstType) !== null && absenceType(types, secondType) ||

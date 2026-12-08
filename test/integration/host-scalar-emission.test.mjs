@@ -624,6 +624,40 @@ test("native strings preserve code units, empty storage and the single null stat
   `, { nullable: true }), "4:937:55296:10:0:True:0:fallback:absent");
 });
 
+test("selected binary64 literals, signs and comparisons stay native in C#", async () => {
+  const source = `
+export function fraction(): number { return 1.25; }
+export function positive(value: number): number { return +value; }
+export function negative(value: number): number { return -value; }
+export function less(left: number, right: number): boolean { return left < right; }
+export function equal(left: number, right: number): boolean { return left === right; }
+export function different(left: number, right: number): boolean { return left !== right; }`;
+  const names = ["fraction", "positive", "negative", "less", "equal", "different"];
+  const result = await compileSource(source, names, emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /\b1\.25D\b/u);
+  assert.match(artifact.text, /local\d+ = -local\d+;/u);
+  assert.match(artifact.text, /local\d+ = local\d+ < local\d+;/u);
+  assert.equal(runNative(artifact, `
+static string Bits(double value) => System.BitConverter.DoubleToUInt64Bits(value).ToString("x16");
+double signal = System.BitConverter.UInt64BitsToDouble(0x7ff0000000000042UL);
+double minimum = System.BitConverter.UInt64BitsToDouble(1UL);
+System.Console.Write($"{Bits(Module.fraction())}:{Bits(Module.negative(0D))}:{Bits(Module.positive(signal))}:" +
+  $"{Module.less(0D, minimum)}:{Module.less(signal, 0D)}:{Module.equal(-0D, 0D)}:{Module.different(signal, signal)}");
+`), "3ff4000000000000:8000000000000000:7ff0000000000042:True:False:True:True");
+
+  for (const [written, inexact, diagnosis] of [
+    ["return 1.25;", "return 0.1;", "TSONIC_INCOMPATIBLE_NATIVE_FLOW"],
+    ["return left < right;", "return left < 0.1;", "TSONIC_NATIVE_STORAGE_LITERAL_INEXACT"],
+  ]) {
+    const invalid = await compileSource(source.replace(written, inexact), names,
+      () => assert.fail("An inexact source literal must not reach the native receiver."));
+    assert.equal(invalid.kind, "refused");
+    assert.deepEqual(invalid.diagnostics.map(row => row.code.rendered), [diagnosis]);
+  }
+});
+
 test("a selected scalar assertion preserves its carrier and takes the absence failure", async () => {
   const outcome = await compileSource(`
     export function required(value:int|undefined):int { return value!; }
