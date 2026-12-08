@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { compilePreparedTarget, createCheckerExtensions, prepareImports } from "@tsonic/host";
 import { emitScalarTarget } from "../../dist/backend/selected-program.js";
+import { csharpNativeFacts } from "../../dist/compilation/native-facts.js";
 import { csharpSourceSemanticsModules } from "../../dist/source/profiles/source-modules.js";
 import { createCsharpSourceVirtualModulesProvider } from "../../dist/source/profiles/source-virtual-modules.js";
 
@@ -49,16 +50,9 @@ async function compileSource(text, entries, handoff, options = defaultOptions, {
   ]);
   const actual = prepareImports({ navigationCapture: limits.navigationCapture }, snapshot.source.input);
   assert.equal(actual.kind, "ok", actual.diagnostics[0]?.message);
-  const previous = snapshot.nativeFacts;
-  const carrierHolding = [...previous.carrierHolding, { carrier: "int32", holding: "in-place" }]
-    .sort((left, right) => left.carrier < right.carrier ? -1 : 1);
   const selection = { ...snapshot.selection, target: { ...snapshot.selection.target, options } };
-  return compilePreparedTarget({ extensions, limits, snapshot: { ...snapshot, selection, source: actual.value, nativeFacts: {
-    ...previous, carrierHolding, integerOverflow: [
-      { carrier: "int32", operation: "add", result: "int32", law: "wrap" },
-      ...previous.integerOverflow.filter(row => row.carrier !== "int32" || row.operation !== "add"),
-    ],
-  } } }, (program, targetOptions) => {
+  return compilePreparedTarget({ extensions, limits, snapshot: { ...snapshot, selection, source: actual.value,
+    nativeFacts: csharpNativeFacts() } }, (program, targetOptions) => {
     assert.equal(program.index.modules.some(module => module.package === declarationReference.package), true,
       "the actual declaration provider's captured module reaches the Host handoff");
     return handoff(program, targetOptions);

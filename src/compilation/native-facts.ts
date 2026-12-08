@@ -1,0 +1,48 @@
+import type { HostAnalysisInputs } from "@tsonic/host";
+
+export function csharpNativeFacts(): HostAnalysisInputs["snapshot"]["nativeFacts"] {
+  return {
+    carrierHolding: [
+      { carrier: "array", holding: "by-reference" },
+      { carrier: "bool", holding: "in-place" },
+      { carrier: "float64", holding: "in-place" },
+      { carrier: "int32", holding: "in-place" },
+      { carrier: "int64", holding: "in-place" },
+    ],
+    arrayExtents: [{ carrier: "array", result: "int32" }],
+    arrayConstruction: null,
+    nativeIntegerWidths: [],
+    floatingFormats: [],
+    floatingArithmetic: [],
+    stringExtent: null,
+    integerOverflow: [
+      { carrier: "int32", operation: "add", result: "int32", law: "wrap" },
+      { carrier: "int64", operation: "add", result: "int64", law: "wrap" },
+    ],
+    divisionByZero: [],
+    remainderByZero: [],
+    signedQuotientOverflow: [],
+    divisionRounding: [],
+    remainderSign: [],
+    invalidShiftCount: [],
+    conversions: [],
+    arrayIndexFailure: "unwind",
+    tupleIndexFailure: "unwind",
+    fixedArrayIndexFailure: "unwind",
+    stringIndexFailure: "unwind",
+    absentAccessFailure: "unwind",
+    typeTestFailure: "unwind",
+    allocationFailure: "observable",
+    handleActivation: { async: "at-creation", generator: "when-first-driven", "async-generator": "when-first-driven" },
+    destinationCheck: "after-value",
+    byPlaceArgumentCheck: "before-later-arguments",
+    cleanupFailure: "replace-pending",
+    derivedFieldInitialization: "before-base",
+    constructionIdentity: "available",
+    interfaceReferenceView: null,
+    captureFreeCallableCreation: null,
+    nonOptionalSumConstruction: null,
+    nonOptionalSumProjection: null,
+    geometry: { layouts: [] },
+  };
+}
