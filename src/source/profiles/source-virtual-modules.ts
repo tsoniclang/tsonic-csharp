@@ -2,7 +2,6 @@ import { TstsSourceProviderContractVersion } from "@tsonic/tsts";
 import type {
   ExtensionDiagnostic,
   ProviderDeclarationModel,
-  ProviderImportDeclaration,
   SourceDeclarationProvider,
 } from "@tsonic/tsts";
 import {
@@ -12,8 +11,7 @@ import {
 } from "../../target-model/identities/source.js";
 import { csharpSourceSemanticsModules } from "./source-modules.js";
 import {
-  attributeBuilderModule, attributeBuilderName, attributeMemberBuilderName, csharpAliasDeclaration,
-  csharpPointerDeclaration, csharpSafetyDeclarations,
+  csharpAliasDeclaration, csharpAttributeDeclarations, csharpPointerDeclaration, csharpSafetyDeclarations,
 } from "./language-declarations.js";
 import { csharpRankedArrayDescriptors } from "./ranked-arrays.js";
 
@@ -47,7 +45,7 @@ export function createCsharpSourceVirtualModulesProvider(): SourceDeclarationPro
       if (module === undefined || providerModuleId !== moduleSpecifier || resolution.virtualFileName !== virtualFileName(moduleSpecifier))
         return declarationError("CSHARP_SOURCE_MODULE_DECLARATION_MISSING", 9100002,
           `Source-semantics provider '${csharpSourceVirtualModulesProviderId}' has no declaration model for '${moduleSpecifier}'.`);
-      return { moduleSpecifier, providerModuleId, ...(moduleSpecifier === csharpLangModule ? { imports: csharpLangProviderImports() } : {}),
+      return { moduleSpecifier, providerModuleId,
         exports: csharpProviderExportsForModule(module), evidence: [declarationEvidence] };
     },
   };
@@ -61,6 +59,7 @@ export function csharpProviderExportsForModule(
     ? semantics
     : [
         ...semantics,
+        ...csharpAttributeDeclarations(),
         csharpPointerDeclaration(),
         ...csharpRankedArrayProviderDeclarations(),
         ...csharpSafetyDeclarations(),
@@ -119,21 +118,4 @@ function csharpRankedArrayProviderDeclarations(): ProviderDeclarationModel["expo
       ],
     };
   });
-}
-
-function csharpLangProviderImports(): readonly ProviderImportDeclaration[] {
-  return [{
-    moduleSpecifier: attributeBuilderModule,
-    typeOnly: true,
-    namedImports: [
-      {
-        exportedName: attributeBuilderName,
-        kind: "type",
-      },
-      {
-        exportedName: attributeMemberBuilderName,
-        kind: "type",
-      },
-    ],
-  }];
 }

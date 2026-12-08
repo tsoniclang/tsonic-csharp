@@ -590,6 +590,54 @@ test("the C# declaration provider preserves distinct primitive and language modu
   assert.equal(provider.getDeclarationModel({ ...languageResolution, virtualFileName: typeResolution.virtualFileName }, request).numericCode, 9100002);
 });
 
+test("the C# language provider owns its actual attribute builder declarations without a shared-core dependency", async () => {
+  const { loadFrontFixture, navigationCapture } = await import(fixtureFiles("front/checked-module.mjs"));
+  const { openProgram } = await import(pathToFileURL(resolve(hostRoot, "packages/host/dist/front/checker.js")).href);
+  const { OpenedProgram } = await import(pathToFileURL(resolve(hostRoot, "packages/host/dist/front/handles.js")).href);
+  const fixture = await loadFrontFixture();
+  const providerRoot = "/project/node_modules/@tsonic/target-csharp";
+  const language = { package: fixture.packageOf(providerRoot), version: "1.0.0", moduleSpecifier: "./provider", exportId: "language" };
+  const reflected = { ...language, exportId: "reflection" };
+  const reflection = createDotnetReflectionTypeDataProvider({ projectDirectory: repoRoot, targetFramework: "net10.0", references: [],
+    storage: { toolBuildRoot: resolve(repoRoot, ".temp/host-reflected-tool"), cacheRoot: resolve(repoRoot, ".temp/host-reflected-cache") } });
+  const extensions = createCheckerExtensions([
+    { reference: language, value: { kind: "declaration-provider", value: createCsharpSourceVirtualModulesProvider() } },
+    { reference: reflected, value: { kind: "declaration-provider", value: createDotnetSourceDeclarationProvider({ provider: reflection, targetFramework: "net10.0" }) } },
+  ]);
+  const quote = `
+import { attribute } from "@tsonic/csharp/lang.js";
+import { ObsoleteAttribute } from "@tsonic/dotnet/System.js";
+interface Item { flag: boolean; }
+attribute<Item>().property(owner => owner.flag).target("return").add(() => new ObsoleteAttribute());`;
+  for (const [source, code] of [
+    ['import { ref } from "@tsonic/csharp/lang.js"; export function alias(flag:boolean):boolean { return ref(flag); }', null],
+    [quote, null], [quote.replace(".target(", ".unavailableTarget("), 2339],
+  ]) {
+    const captured = fixture.projectSnapshot({
+      sourceFiles: { "main.ts": source }, libraries: [{ name: "lib.es5.d.ts", text: fixture.sdk.barebonesLibContent }],
+      providerPackages: [{ root: providerRoot, name: "@tsonic/target-csharp" }], declarationProviders: [language, reflected],
+    });
+    const prepared = prepareImports({ navigationCapture }, captured.source.input);
+    assert.equal(prepared.kind, "ok", prepared.diagnostics[0]?.message);
+    const opened = openProgram({ extensions, navigationCapture, literalCapture: {
+      maximumIntermediateBits: 4096, maximumResultBits: 4096, maximumArithmeticWork: 100000,
+    } }, { ...captured, nativeFacts: csharpNativeFacts(), source: prepared.value });
+    assert.equal(opened.kind, "ok", opened.diagnostics[0]?.message);
+    const checked = OpenedProgram.checked(opened.value);
+    assert.deepEqual(checked.diagnostics.map(row => row.code), code === null ? [] : [code]);
+    const documents = checked.programSourceFiles.flatMap(node => {
+      const document = checked.sourceFacts.getVirtualDeclarationDocument(checked.ast.getFileName(node));
+      return document === undefined ? [] : [document];
+    });
+    assert.equal(documents.some(document => document.moduleSpecifier.startsWith("@tsonic/core/")), false);
+    for (const name of ["attribute", "__TsonicAttributeBuilder", "__TsonicAttributeMemberBuilder"]) {
+      const owners = documents.filter(document => document.artifactKind === "canonical-export-owner"
+        && document.declarationModel.exports.some(row => row.name === name));
+      assert.deepEqual(owners.map(owner => owner.moduleSpecifier), ["@tsonic/csharp/lang.js"]);
+    }
+  }
+});
+
 async function compileSource(text, entries, handoff, options = defaultOptions, { sources = {}, packages = {}, library = "minimal" } = {}) {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { analysisInput } = await import(fixtureFiles("front/analysis-input.mjs"));

@@ -5,9 +5,8 @@ import type {
 import { csharpLangModule, csharpNativePointerExport, csharpSafetyProviderNames } from "../../target-model/identities/source.js";
 import type { CsharpSourceAlias } from "./source-modules.js";
 
-export const attributeBuilderModule = "@tsonic/core/lang.js";
-export const attributeBuilderName = "__TsonicAttributeBuilder";
-export const attributeMemberBuilderName = "__TsonicAttributeMemberBuilder";
+const attributeBuilderName = "__TsonicAttributeBuilder";
+const attributeMemberBuilderName = "__TsonicAttributeMemberBuilder";
 export const csharpUnsafeSignatures = { block: "unsafecontext()", expression: "unsafecontext<T>(expression)" } as const;
 
 const typeParameter = (name: string): ProviderTypeExpression => Object.freeze({ kind: "type-parameter", name });
@@ -42,8 +41,7 @@ export function csharpAliasDeclaration(alias: CsharpSourceAlias): ProviderExport
     case "struct": return genericValue(name, `${name}(value)`, [{ name: "value", type: value }], value);
     case "field": return genericValue(name, "field<T>()", [], value);
     case "default-value": return genericValue(name, "defaultvalue<T>()", [], value);
-    case "attribute": return genericValue(name, "attribute<T>()", [], { kind: "provider-ref", moduleSpecifier: attributeBuilderModule,
-      exportName: attributeBuilderName, typeArguments: [value] });
+    case "attribute": return genericValue(name, "attribute<T>()", [], languageBuilderRef(attributeBuilderName, value));
   }
 }
 
@@ -53,8 +51,8 @@ export function csharpPointerDeclaration(): ProviderExportDeclaration {
     members: [callableProperty(name, "__tsonicNativePointer", value, value)] };
 }
 
-function safetyBuilderRef(exportName: string): ProviderTypeExpression {
-  return { kind: "provider-ref", moduleSpecifier: csharpLangModule, exportName, typeArguments: [owner] };
+function languageBuilderRef(exportName: string, selected: ProviderTypeExpression): ProviderTypeExpression {
+  return { kind: "provider-ref", moduleSpecifier: csharpLangModule, exportName, typeArguments: [selected] };
 }
 
 function method(ownerName: string, name: string, parameters: readonly ProviderParameterDeclaration[],
@@ -63,15 +61,38 @@ function method(ownerName: string, name: string, parameters: readonly ProviderPa
   return { id, name, kind: "method", signatures: [{ id, name, parameters, returnType }] };
 }
 
-function selector(name: string, result: ProviderTypeExpression): ProviderMemberDeclaration {
-  return method("__TsonicSafetyBuilder", name, [{ name: "selector", type: { kind: "function", id: `__TsonicSafetyBuilder.${name}.selector`,
+function selector(builder: string, name: string, result: ProviderTypeExpression): ProviderMemberDeclaration {
+  return method(builder, name, [{ name: "selector", type: { kind: "function", id: `${builder}.${name}.selector`,
     parameters: [{ name: "target", type: owner }], returnType: { kind: "unknown" } } }], result);
+}
+
+function attributeApplication(builder: string): ProviderMemberDeclaration {
+  return method(builder, "add", [{ name: "invocation", type: { kind: "function", id: `${builder}.add.invocation`,
+    parameters: [], returnType: { kind: "unknown" } } }], voidType);
+}
+
+export function csharpAttributeDeclarations(): readonly ProviderExportDeclaration[] {
+  const member = languageBuilderRef(attributeMemberBuilderName, owner);
+  const constructor = `${attributeBuilderName}.constructor`;
+  return [
+    { id: attributeBuilderName, name: attributeBuilderName, kind: "interface", typeParameters: [{ name: "TOwner" }], members: [
+      attributeApplication(attributeBuilderName), selector(attributeBuilderName, "property", member), selector(attributeBuilderName, "method", member),
+      { id: constructor, name: "constructor", kind: "property", readonly: true,
+        type: { kind: "function", id: `${constructor}()`, parameters: [], returnType: member } },
+    ] },
+    { id: attributeMemberBuilderName, name: attributeMemberBuilderName, kind: "interface", typeParameters: [{ name: "TOwner" }], members: [
+      attributeApplication(attributeMemberBuilderName),
+      method(attributeMemberBuilderName, "parameter", [{ name: "name", type: { kind: "string" } }], member),
+      method(attributeMemberBuilderName, "target", [{ name: "specifier", type: { kind: "string" } }], member),
+      { id: `${attributeMemberBuilderName}.constructor`, name: "constructor", kind: "property", readonly: true, type: { kind: "never" } },
+    ] },
+  ];
 }
 
 export function csharpSafetyDeclarations(): readonly ProviderExportDeclaration[] {
   const { unsafeContextExport, safetyExport, safetyBuilderExport, safetyMemberBuilderExport } = csharpSafetyProviderNames;
-  const builder = safetyBuilderRef(safetyBuilderExport);
-  const member = safetyBuilderRef(safetyMemberBuilderExport);
+  const builder = languageBuilderRef(safetyBuilderExport, owner);
+  const member = languageBuilderRef(safetyMemberBuilderExport, owner);
   const constructorId = "__TsonicSafetyBuilder.constructor";
   return [
     callable(unsafeContextExport, [
@@ -85,7 +106,7 @@ export function csharpSafetyDeclarations(): readonly ProviderExportDeclaration[]
     { id: safetyBuilderExport, name: safetyBuilderExport, kind: "interface", typeParameters: [{ name: "TOwner" }], members: [
       method("__TsonicSafetyBuilder", "requiresunsafe", [], voidType),
       method("__TsonicSafetyBuilder", "safe", [], voidType),
-      selector("method", member), selector("property", member), selector("indexer", member),
+      selector("__TsonicSafetyBuilder", "method", member), selector("__TsonicSafetyBuilder", "property", member), selector("__TsonicSafetyBuilder", "indexer", member),
       { id: constructorId, name: "constructor", kind: "property", readonly: true,
         type: { kind: "function", id: constructorId, parameters: [], returnType: member } },
     ] },
