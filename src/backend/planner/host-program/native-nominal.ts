@@ -24,14 +24,14 @@ export function selectedNativeNominals(index: Index, reflection: DotnetReflectio
   return term => {
     if (term.facet !== "instance" || term.extent !== null || term.arguments.length !== 0) return null;
     const row = declarations.get(term.definition);
-    if (row?.holding !== "by-reference" || row.provider.memberId !== null || row.provider.signatureId !== null) return null;
+    if (row == null || row.provider.memberId !== null || row.provider.signatureId !== null) return null;
     const binding = csharpTargetBindingFact(reflection.qualifiedNominalBinding({ ...row.provider.module, exportId: row.provider.exportId }));
-    if (binding?.kind !== "class" && binding?.kind !== "interface") return null;
+    if (binding === undefined || (row.holding === "in-place" ? binding.kind !== "struct" : binding.kind !== "class" && binding.kind !== "interface")) return null;
     const type = binding.csharpType === undefined ? undefined : csharpQualifiedStaticOwner(binding.csharpType);
     return type === undefined || !admitReferences() ? null : { identity: binding.id, type };
   };
 }
 
-export function matchesNominalReference(binding: SelectedNominal | null, native: TargetTypeRef): boolean {
+export function matchesNativeNominal(binding: SelectedNominal | null, native: TargetTypeRef): boolean {
   return binding !== null && native.kind === "target-named" && native.id === binding.identity && (native.typeArguments?.length ?? 0) === 0;
 }

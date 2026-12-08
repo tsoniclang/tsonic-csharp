@@ -606,6 +606,69 @@ export function change(value: Token, other: Token, flag: boolean): boolean {
   `, { reference: assembly }), "True:True:False:False:True:True:False");
 });
 
+test("native struct copies keep nested references and mutating calls use the selected place", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-struct-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace StructFixture;
+public sealed class Token { public bool Flag; }
+public struct Cell {
+    public int Count;
+    public Token Shared;
+    public void Act(bool flag) { Count++; Shared.Flag = flag; }
+}
+public static class Api {
+    public static Cell CopyIncrement(Cell cell) { cell.Count++; return cell; }
+}
+`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const source = `
+import { Api, type Cell } from "@tsonic/dotnet/StructFixture.js";
+export function update(value: Cell, flag: boolean): Cell {
+  let current: Cell = value;
+  current.Act(flag);
+  return current;
+}
+export function copy(value: Cell): Cell { return Api.CopyIncrement(value); }
+export function reorder(value: Cell, replacement: Cell, flag: boolean): Cell {
+  let current: Cell = value;
+  current.Act((current = replacement, flag));
+  return current;
+}
+`;
+  const result = await compileReflectedSource(source, ["update", "copy", "reorder"], (program, options, reflection) => {
+    const entry = program.index.initialization.external.find(row => row.name === "update");
+    const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const [method] = body.mir.blocks.map(block => block.terminator).filter(row => row.kind === "call" && row.receiver !== null);
+    assert.equal(method.receiver.kind, "place");
+    const place = body.mir.places[method.receiver.place];
+    const selected = body.tir.root.statements.nodes.find(row => row.kind === "ExpressionStatement" && row.expression.id === method.tir.node);
+    assert.equal(selected.expression.tsonic.application.decision.receiver.kind, "bound-place");
+    assert.equal(selected.expression.tsonic.application.decision.receiver.carrier, place.storage);
+    const local = place.base.local;
+    assert.equal(body.mir.locals[local].role.kind, "user");
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /global::StructFixture\.Api\.CopyIncrement\(local\d+\)/u);
+  assert.match(artifact.text, /local\d+\.Act\(/u);
+  assert.doesNotMatch(artifact.text, /\b(?:new|unsafe)\b/u);
+  assert.equal(runNative(artifact, `using System;
+    var initial = new StructFixture.Cell { Count = 7, Shared = new StructFixture.Token() };
+    var other = new StructFixture.Cell { Count = 2, Shared = new StructFixture.Token() };
+    var updated = Module.update(initial, true);
+    var copied = Module.copy(initial);
+    var reordered = Module.reorder(initial, other, true);
+    Console.Write($"{initial.Count}:{updated.Count}:{copied.Count}:{other.Count}:{reordered.Count}:");
+    Console.Write($"{initial.Shared.Flag}:{other.Shared.Flag}:{ReferenceEquals(initial.Shared, updated.Shared)}");
+  `, { reference: assembly }), "7:8:8:2:3:True:True:True");
+});
+
 test("native event add and remove consume the same delegate without wrapping or omission", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });

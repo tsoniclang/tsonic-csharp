@@ -11,7 +11,7 @@ import type { CsharpArgument, CsharpExpression, CsharpMethodDeclaration, CsharpP
 import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
 import { declaresNativeConstraints, nativeForwardingMethod, nativeForwardingParameters } from "../types/native-forwarding.js";
 import type { SelectedNominal, SelectedNominalOf } from "./native-nominal.js";
-import { matchesNominalReference } from "./native-nominal.js";
+import { matchesNativeNominal } from "./native-nominal.js";
 import { scalarType } from "./scalar-body.js";
 import type { ScalarCallTarget } from "./scalar-body.js";
 
@@ -59,7 +59,7 @@ function methodArguments(index: Index, decision: Decision, nominal: SelectedNomi
 
 function sameScalar(index: Index, source: Type, native: TargetTypeRef, nominal: SelectedNominalOf): boolean {
   const term = index.types.terms[source];
-  if (term?.kind === "declared") return matchesNominalReference(nominal(term), native);
+  if (term?.kind === "declared") return matchesNativeNominal(nominal(term), native);
   let emitted = scalarType(index.types, source, nominal);
   let required = csharpTypeFromTargetTypeRef(native, undefined);
   if (emitted?.kind === "NullableType" && required?.kind === "NullableType") {
@@ -158,7 +158,7 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
   for (const projection of projections) {
     const { targetMember } = projection;
     if ((targetMember.static === true) !== (instance === null)) continue;
-    if (instance !== null && (targetMember.declaringType === undefined || !matchesNominalReference(instance, targetMember.declaringType))) continue;
+    if (instance !== null && (targetMember.declaringType === undefined || !matchesNativeNominal(instance, targetMember.declaringType))) continue;
     if (!matchesScalarAbi(index, body, call, signature, projection, arguments_, reflection, nominal)) continue;
     if (match !== null) return null;
     match = projection;
