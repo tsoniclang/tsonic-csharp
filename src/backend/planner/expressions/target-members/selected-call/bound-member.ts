@@ -4,34 +4,18 @@ import { selectedMemberExpression } from "./helpers.js";
 import type { Node } from "@tsonic/tsts";
 import type { TargetDiagnostic } from "@tsonic/target-api/artifacts";
 import type { CsharpSelectedTargetCall } from "../../../../../analysis/operations/index.js";
-import type { CsharpTargetParameter, TargetConstraint, TargetTypeRef } from "../../../../../target-model/types/model.js";
-import { isCsharpVoidTargetType } from "../../../../../target-model/types/identity.js";
-import type { CsharpArgument, CsharpExpression, CsharpGenericConstraint, CsharpParameter, CsharpTypeNode, CsharpTypeParameter } from "../../../../target-ast/roslyn/index.js";
+import type { CsharpTargetParameter, TargetTypeRef } from "../../../../../target-model/types/model.js";
+import type { CsharpArgument, CsharpExpression, CsharpParameter, CsharpTypeNode } from "../../../../target-ast/roslyn/index.js";
 import type { CsharpPlanningContext } from "../../../context.js";
 import { unsupportedNodeDiagnostic } from "../../../diagnostics.js";
-import { csharpTypeFromTargetTypeRef, csharpTypeRequiresUnsafe } from "../../../types/target-types.js";
-
-function clause(constraint: TargetConstraint, names: ReadonlyMap<string, string>): CsharpGenericConstraint | undefined {
-  switch (constraint.kind) {
-    case "implements": {
-      const type = csharpTypeFromTargetTypeRef(constraint.contract, names);
-      return type === undefined ? undefined : { kind: "TypeConstraint", type };
-    }
-    case "value-type": return { kind: "KeywordConstraint", keyword: "struct" };
-    case "reference-type": return { kind: "KeywordConstraint", keyword: "class" };
-    case "unmanaged": return { kind: "KeywordConstraint", keyword: "unmanaged" };
-    case "constructible": return { kind: "ConstructorConstraint" };
-    case "target-specific": return constraint.target === "csharp" && constraint.name === "notnull"
-      ? { kind: "KeywordConstraint", keyword: "notnull" } : undefined;
-    case "default": return undefined;
-  }
-}
+import { csharpTypeFromTargetTypeRef } from "../../../types/target-types.js";
+import { declaresNativeConstraints, nativeForwardingMethod, nativeForwardingParameters } from "../../../types/native-forwarding.js";
 
 export function requiresBoundMember(call: CsharpSelectedTargetCall): boolean {
   const member = call.targetMember;
   const invocation = member.csharpInvocation;
   return call.origin === "provider" && (invocation === undefined || invocation.kind === "static-member") &&
-    (invocation?.receiver.kind === "invocation-type-argument" || member.typeParameters?.some(parameter => parameter.constraints?.length) === true);
+    (invocation?.receiver.kind === "invocation-type-argument" || declaresNativeConstraints(member.typeParameters ?? []));
 }
 
 function omittedValue(parameter: CsharpTargetParameter, type: CsharpTypeNode): CsharpExpression | undefined {
@@ -88,7 +72,6 @@ export function planBoundMemberCall(
   const declaring = render(member.declaringType);
   const returnType = render(member.returnType);
   if (declaring === undefined || returnType === undefined) return reject("the declaring or result type has no native spelling");
-  const typeParameters: CsharpTypeParameter[] = [];
   const typeArguments: CsharpTypeNode[] = [];
   for (const argument of selection.targetBindingArguments) {
     const type = csharpTypeFromTargetTypeRef(argument.targetType, input.scope.typeParameterNames);
@@ -96,22 +79,8 @@ export function planBoundMemberCall(
     typeArguments.push(type);
   }
   typeArguments.push(...methodArguments);
-  for (const parameter of declared) {
-    const constraints: CsharpGenericConstraint[] = [];
-    const selectedConstraints = parameter.constraints ?? [];
-    const valueType = selectedConstraints.some(selected => selected.kind === "value-type" || selected.kind === "unmanaged");
-    const unmanaged = selectedConstraints.some(selected => selected.kind === "unmanaged");
-    for (const selected of selectedConstraints) {
-      if (selected.kind === "constructible" && valueType || selected.kind === "value-type" && unmanaged) continue;
-      const result = clause(selected, names);
-      if (result === undefined) return reject("a selected constraint has no native spelling");
-      if (result.kind === "KeywordConstraint") constraints.unshift(result);
-      else if (result.kind === "ConstructorConstraint") continue;
-      else constraints.push(result);
-    }
-    if (!valueType && selectedConstraints.some(selected => selected.kind === "constructible")) constraints.push({ kind: "ConstructorConstraint" });
-    typeParameters.push({ name: names.get(parameter.identity)!, constraints });
-  }
+  const typeParameters = nativeForwardingParameters(declared, names);
+  if (typeParameters === undefined) return reject("a selected constraint has no native spelling");
   let target: CsharpExpression = declaring;
   if (dispatch) {
     const argument = selection.targetInvocationTypeArguments[0];
@@ -168,12 +137,9 @@ export function planBoundMemberCall(
   if (expression === undefined) return reject("the actual accessor arguments do not name its native operation");
   const { ast } = input.program.source;
   const name = input.names.temporaryName(`__tsonic_bound_${ast.pos(node)}_${ast.end(node)}`);
-  methods.set(node, { kind: "MethodDeclaration", name, modifiers: ["private", "static",
-    ...parameters.some(parameter => csharpTypeRequiresUnsafe(parameter.type)) || csharpTypeRequiresUnsafe(returnType) ? ["unsafe" as const] : []],
-    typeParameters, parameters, returnType,
-    ...(member.csharpReturnPassing === undefined ? {} : { returnRef: member.csharpReturnPassing === "byref-readonly" ? "ref readonly" : "ref" }),
-    body: { kind: "Block", statements: [isCsharpVoidTargetType(member.returnType)
-      ? { kind: "ExpressionStatement", expression } : { kind: "ReturnStatement", expression, ...(member.csharpReturnPassing === undefined ? {} : { byRef: true }) }] } });
+  const returnRef = member.csharpReturnPassing === undefined ? undefined
+    : member.csharpReturnPassing === "byref-readonly" ? "ref readonly" : "ref";
+  methods.set(node, nativeForwardingMethod(name, typeParameters, parameters, returnType, returnRef, expression));
   args.push(...actualArguments);
   return { kind: "InvocationExpression", callee: { kind: "IdentifierName", name, typeArguments }, arguments: args };
 }

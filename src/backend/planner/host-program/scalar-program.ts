@@ -36,7 +36,6 @@ function available(stem: string, used: Set<string>): string {
 export function planScalarProgram(program: HostProgram, reflection: DotnetReflectionTypeDataProvider | null,
   namespace: string | null): ScalarProgramPlan {
   const { index } = program;
-  const native = reflection === null ? null : selectedNativeStaticCalls(index, reflection);
   const selectedModules = new Set<HostProgram["modules"][number]["module"]>();
   const ready = new Map<string, Body>();
   for (const module of program.modules) for (const body of module.bodies) {
@@ -82,10 +81,13 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
   const moduleClass = available("Module", used);
   const moduleOwner: CsharpTypeNode = { kind: "AliasQualifiedName", alias: "global",
     name: namespace === null ? identifier(moduleClass) : qualifiedCsharpType(namespace, moduleClass) };
-  const member = (name: string): CsharpExpression => ({
+  const member = (name: string): Extract<CsharpExpression, { readonly kind: "SimpleMemberAccessExpression" }> => ({
     kind: "SimpleMemberAccessExpression",
     receiver: moduleOwner,
     name,
+  });
+  const native = reflection === null ? null : selectedNativeStaticCalls(index, reflection, {
+    newName: () => available("native", used), qualify: member,
   });
   const candidates = new Map<string, ReadonlyMap<number, Candidate>>();
   for (const [identity, body] of ready) {
@@ -169,6 +171,7 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
       return declined("scalar module completion", row.body.mir.blocks[0]?.origin);
     members.push(method(row, plan));
   }
+  if (native !== null) for (const forwarder of native.forwarders()) members.push(forwarder);
   const holder: CsharpClassDeclaration = {
     kind: "ClassDeclaration", name: moduleClass, modifiers: ["public", "static"], members,
   };

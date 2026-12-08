@@ -18,14 +18,14 @@ const fixtureFiles = name => pathToFileURL(resolve(hostRoot, "test/host-units/fi
 const defaultOptions = { kind: "record", fields: [] };
 const emitScalarTarget = createSelectedCsharpReceiver(null);
 
-async function compileReflectedSource(source, names, handoff) {
+async function compileReflectedSource(source, names, handoff, references = []) {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { analysisInput } = await import(fixtureFiles("front/analysis-input.mjs"));
   const fixture = await loadFrontFixture();
   const providerRoot = "/project/node_modules/@tsonic/target-csharp";
   const providerPackage = fixture.packageOf(providerRoot);
   const reference = { package: providerPackage, version: "1.0.0", moduleSpecifier: "./provider/dotnet", exportId: "reflection" };
-  const reflection = createDotnetReflectionTypeDataProvider({ projectDirectory: repoRoot, targetFramework: "net10.0",
+  const reflection = createDotnetReflectionTypeDataProvider({ projectDirectory: repoRoot, targetFramework: "net10.0", references,
     storage: { toolBuildRoot: resolve(repoRoot, ".temp/host-reflected-tool"), cacheRoot: resolve(repoRoot, ".temp/host-reflected-cache") } });
   const binding = createDotnetSourceDeclarationProvider({ provider: reflection, targetFramework: "net10.0" });
   const extensions = createCheckerExtensions([{ reference, value: { kind: "declaration-provider", value: binding } }]);
@@ -321,6 +321,60 @@ export function createValue(): number { return Activator.CreateInstance<number>(
   assert.equal(runNative(artifact, 'System.Console.Write($"{Module.references()}:{Module.values()}:{Module.createValue()}");'), "True:False:0");
 });
 
+test("a reflected constrained generic call cannot bind the native decoy overload", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-constrained-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace ScopedProvider;
+public static class Api {
+    public static double Choose<T>(string value) where T : struct => 7;
+    public static double Choose<T>(object value) => 91;
+}`);
+  const output = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+
+  const authored = type => `import { Api } from "@tsonic/dotnet/ScopedProvider.js";
+export function chosen(value: string): number { return Api.Choose<${type}>(value); }`;
+  let selected = 0;
+  const handoff = (program, options, reflection) => {
+    const entry = program.index.initialization.external.find(row => row.name === "chosen");
+    const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const [call] = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
+    const { api, completion } = call.callee.resolution.decision;
+    const { provider } = program.index.signatures.find(row => row.kind === "api-signature" &&
+      row.definition === api.declaration && row.signature === completion.signature);
+    const targets = reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
+      provider.exportId, provider.memberId, provider.signatureId);
+    assert.equal(targets.length, 1);
+    assert.equal(targets[0].targetMember.typeParameters[0].constraints.some(constraint => constraint.kind === "value-type"), true);
+    selected += 1;
+    return createSelectedCsharpReceiver(reflection)(program, options);
+  };
+  const repeated = authored("number") + "\nexport function native(value: string): number { return Api.Choose<number>(value); }";
+  const valid = await compileReflectedSource(repeated, ["chosen", "native"], handoff, [output]);
+  assert.equal(valid.kind, "ok", valid.diagnostics[0]?.message);
+  const invocation = 'System.Console.Write(Module.chosen("value"));';
+  const [validArtifact] = valid.value.artifacts;
+  assert.equal((validArtifact.text.match(/where TNative0 : struct/gu) ?? []).length, 1);
+  assert.equal((validArtifact.text.match(/global::Module\.native_1<double>\(local\d+\)/gu) ?? []).length, 2);
+  assert.match(validArtifact.text, /global::ScopedProvider\.Api\.Choose<TNative0>\(argument0\)/u);
+  assert.equal(runNative(validArtifact, invocation + 'System.Console.Write(":" + Module.native("other"));',
+    { reference: output, nullable: true }), "7:7");
+
+  const invalid = await compileReflectedSource(authored("string"), ["chosen"], handoff, [output]);
+  assert.equal(invalid.kind, "ok", invalid.diagnostics[0]?.message);
+  assert.match(invalid.value.artifacts[0].text, /global::Module\.native<string>\(local\d+\)/u);
+  assert.throws(() => runNative(invalid.value.artifacts[0], invocation, { reference: output, nullable: true }),
+    error => error.status !== 0 && /\bCS0453\b/u.test(error.stdout));
+  assert.equal(selected, 2);
+  const missing = await compileReflectedSource(authored("number").replace("(value);", "(missing);"), ["chosen"],
+    () => assert.fail("A refused source call cannot reach C# native emission."), [output]);
+  assert.deepEqual(missing.diagnostics.map(row => row.code.rendered), ["TS2304"]);
+});
+
 test("the C# declaration provider preserves distinct primitive and language module identities", () => {
   const provider = createCsharpSourceVirtualModulesProvider();
   const context = { resolutionMode: "import" };
@@ -382,7 +436,7 @@ async function compileSource(text, entries, handoff, options = defaultOptions, {
   });
 }
 
-function runNative(artifact, driver, { allowUnsafe = false, nullable = false } = {}) {
+function runNative(artifact, driver, { allowUnsafe = false, nullable = false, reference = null } = {}) {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-scalar-emission-"));
@@ -391,7 +445,9 @@ function runNative(artifact, driver, { allowUnsafe = false, nullable = false } =
 <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
 <AllowUnsafeBlocks>${allowUnsafe}</AllowUnsafeBlocks>
 ${nullable ? "<Nullable>enable</Nullable>" : ""}
-<TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup></Project>`);
+<TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
+${reference === null ? "" : `<ItemGroup><Reference Include="ScopedProvider"><HintPath>${reference}</HintPath></Reference></ItemGroup>`}
+</Project>`);
   writeFileSync(resolve(project, "Program.cs"), driver);
   return execFileSync("dotnet", ["run", "--configuration", "Release", "--nologo", "--disable-build-servers"], {
     cwd: project, encoding: "utf8", env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" },

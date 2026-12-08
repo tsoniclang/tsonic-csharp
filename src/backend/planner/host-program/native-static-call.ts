@@ -4,9 +4,11 @@ import type { ExtensionDiagnostic } from "@tsonic/tsts";
 import type { DotnetReflectionTypeDataProvider } from "../../../providers/native/reflection/provider.js";
 import type { DotnetTargetMemberProjection } from "../../../providers/native/relations/target-relations.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
+import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
 import type { TargetTypeRef } from "../../../target-model/types/model.js";
-import type { CsharpExpression, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import type { CsharpArgument, CsharpExpression, CsharpMethodDeclaration, CsharpParameter, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
+import { declaresNativeConstraints, nativeForwardingMethod, nativeForwardingParameters } from "../types/native-forwarding.js";
 import { scalarType } from "./scalar-body.js";
 
 type Index = HostProgram["index"];
@@ -16,9 +18,15 @@ type Decision = Extract<Call["callee"], { readonly kind: "direct" }>["resolution
 type Candidate = Extract<Index["signatures"][number], { readonly kind: "api-signature" }>;
 type Type = Body["result"];
 type Signature = Index["types"]["signatures"][number];
+type StaticNativeMember = DotnetTargetMemberProjection["targetMember"];
 type NativeCallees = {
   readonly callee: (body: Body, call: Call, decision: Decision) => CsharpExpression | null;
   readonly referenceFailure: () => ExtensionDiagnostic | undefined;
+  readonly forwarders: () => Iterable<CsharpMethodDeclaration>;
+};
+type ForwardingScope = {
+  readonly newName: () => string;
+  readonly qualify: (name: string) => Extract<CsharpExpression, { readonly kind: "SimpleMemberAccessExpression" }>;
 };
 
 function staticBindings(bindings: Decision["bindings"]): boolean {
@@ -53,7 +61,7 @@ function sameScalar(index: Index, source: Type, native: TargetTypeRef): boolean 
   return emitted?.kind === "PredefinedType" && required?.kind === "PredefinedType" && emitted.name === required.name;
 }
 
-export function selectedNativeStaticCalls(index: Index, reflection: DotnetReflectionTypeDataProvider): NativeCallees {
+export function selectedNativeStaticCalls(index: Index, reflection: DotnetReflectionTypeDataProvider, scope: ForwardingScope): NativeCallees {
   const byDeclaration = new Map<Candidate["definition"], Map<string, Candidate | null>>();
   for (const record of index.signatures) {
     if (record.kind !== "api-signature" || record.provider === null || record.bindings.kind !== "instantiated"
@@ -65,7 +73,9 @@ export function selectedNativeStaticCalls(index: Index, reflection: DotnetReflec
   }
   let checked = false;
   let failure: ExtensionDiagnostic | undefined;
+  const methods = new Map<string, CsharpMethodDeclaration>();
   return {
+    forwarders: () => methods.values(),
     referenceFailure: () => failure,
     callee(body, call, decision) {
       const signatures = byDeclaration.get(decision.api.declaration);
@@ -74,7 +84,17 @@ export function selectedNativeStaticCalls(index: Index, reflection: DotnetReflec
       if (binding !== bindingVectorKey(decision.bindings)) return null;
       const record = signatures.get(`${decision.completion.signature}:${binding}`);
       if (record?.provider == null) return null;
-      const selected = selectedNativeStaticCallee(index, body, call, decision, record.provider, reflection);
+      const selected = selectedNativeStaticCallee(index, body, call, decision, record.provider, reflection,
+        (identity, member, receiver, name, argumentTypes) => {
+          const key = JSON.stringify([identity.module.providerModuleId, identity.module.moduleSpecifier, identity.exportId, member.id]);
+          let method = methods.get(key);
+          if (method === undefined) {
+            method = forwardStaticMember(member, receiver, name, scope.newName);
+            if (method === undefined) return null;
+            methods.set(key, method);
+          }
+          return { ...scope.qualify(method.name), typeArguments: argumentTypes };
+        });
       if (selected !== null && !checked) {
         failure = reflection.validateReferences();
         checked = true;
@@ -85,7 +105,9 @@ export function selectedNativeStaticCalls(index: Index, reflection: DotnetReflec
 }
 
 function selectedNativeStaticCallee(index: Index, body: Body, call: Call, decision: Decision,
-  identity: NonNullable<Candidate["provider"]>, reflection: DotnetReflectionTypeDataProvider): CsharpExpression | null {
+  identity: NonNullable<Candidate["provider"]>, reflection: DotnetReflectionTypeDataProvider,
+  forward: (identity: NonNullable<Candidate["provider"]>, member: StaticNativeMember, receiver: CsharpTypeNode, name: string,
+    argumentTypes: readonly CsharpTypeNode[]) => CsharpExpression | null): CsharpExpression | null {
   const { api } = decision;
   if (api.role !== "api-signature" || api.body !== null) return null;
   const { module, exportId, memberId, signatureId } = identity;
@@ -112,8 +134,35 @@ function selectedNativeStaticCallee(index: Index, body: Body, call: Call, decisi
     || targetMember.csharpBinaryExecutionDriver !== undefined) return null;
   const receiver = csharpQualifiedStaticOwner(targetMember.declaringType);
   const name = tryCsharpIdentifier(targetMember.targetName);
-  return receiver === undefined || name === undefined ? null : { kind: "SimpleMemberAccessExpression", receiver, name,
-    ...(arguments_.length === 0 ? {} : { typeArguments: arguments_.map(argument => argument.syntax) }) };
+  if (receiver === undefined || name === undefined) return null;
+  const typeArguments = arguments_.map(argument => argument.syntax);
+  if (declaresNativeConstraints(targetMember.typeParameters ?? [])) return forward(identity, targetMember, receiver, name, typeArguments);
+  return { kind: "SimpleMemberAccessExpression", receiver, name,
+    ...(typeArguments.length === 0 ? {} : { typeArguments }) };
+}
+
+function forwardStaticMember(member: StaticNativeMember, receiver: CsharpTypeNode, nativeName: string,
+  newName: () => string): CsharpMethodDeclaration | undefined {
+  const binders = member.typeParameters ?? [];
+  const names = new Map(binders.map((binder, position) => [binder.identity, `TNative${position}`]));
+  const typeParameters = nativeForwardingParameters(binders, names);
+  const returnType = member.returnType === undefined ? undefined : csharpTypeFromTargetTypeRef(member.returnType, names);
+  if (typeParameters === undefined || returnType === undefined) return undefined;
+  const parameters: CsharpParameter[] = [];
+  const arguments_: CsharpArgument[] = [];
+  for (const [position, parameter] of member.parameters.entries()) {
+    const name = `argument${position}`;
+    const type = csharpTypeFromTargetTypeRef(parameter.type, names);
+    const passing = csharpArgumentPassing(parameter.passingMode);
+    if (type === undefined || passing === null) return undefined;
+    const mode = passing === undefined ? {} : { passing };
+    parameters.push({ name, type, ...mode });
+    arguments_.push({ kind: "Argument", expression: { kind: "IdentifierName", name }, ...mode });
+  }
+  return nativeForwardingMethod(newName(), typeParameters, parameters, returnType, undefined, {
+    kind: "InvocationExpression", callee: { kind: "SimpleMemberAccessExpression", receiver, name: nativeName,
+      typeArguments: typeParameters.map(({ name }) => ({ kind: "IdentifierName", name })) }, arguments: arguments_,
+  });
 }
 
 function matchesScalarAbi(index: Index, body: Body, call: Call, signature: Signature,
