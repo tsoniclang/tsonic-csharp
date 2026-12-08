@@ -22,6 +22,10 @@ import {
 } from "./factories.js";
 import { csharpNullableTargetType, getCsharpNullableElementTargetType } from "./nullable.js";
 
+export function csharpManagedDelegateName(kind: "System.Action" | "System.Func"): "Action" | "Func" {
+  return kind === "System.Action" ? "Action" : "Func";
+}
+
 export function csharpDelegateTargetType(
   kind: "System.Action" | "System.Func",
   parameters: readonly TargetTypeRef[],
@@ -39,7 +43,7 @@ export function csharpDelegateTargetType(
     : `System.Func\`${parameters.length + 1}`;
   const targetType = csharpTargetNamedType(id, typeArguments, {
     kind: "named",
-    name: kind === "System.Action" ? "Action" : "Func",
+    name: csharpManagedDelegateName(kind),
     usingNamespace: ["System"],
   });
   return {

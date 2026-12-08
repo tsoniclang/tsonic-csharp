@@ -3,6 +3,7 @@ import { fixedFormalCount, optionalValueDomainOf } from "@tsonic/host";
 import { parseFiniteNumberLiteral } from "../../../target-model/syntax/literal-values.js";
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
 import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
+import { csharpManagedDelegateName } from "../../../target-model/types/delegates.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import type {
@@ -87,6 +88,10 @@ function absenceType(types: Types, type: Type): boolean {
 }
 
 export function scalarType(types: Types, type: Type): CsharpTypeNode | null {
+  return storageType(types, type, true);
+}
+
+function storageType(types: Types, type: Type, delegate: boolean): CsharpTypeNode | null {
   let current = type;
   let levels: ("pointer" | "array")[] | null = null;
   let nullable = false;
@@ -105,13 +110,38 @@ export function scalarType(types: Types, type: Type): CsharpTypeNode | null {
     current = term.kind === "pointer" ? term.pointee : term.element;
   }
   const spelling = scalarTypeSpelling(types, current);
-  if (spelling === null || spelling === "void" && levels?.[levels.length - 1] === "array") return null;
-  let syntax: CsharpTypeNode = { kind: "PredefinedType", name: spelling };
+  if (spelling === "void" && levels?.[levels.length - 1] === "array") return null;
+  let syntax: CsharpTypeNode | null = spelling === null
+    ? delegate && !levels?.includes("pointer") ? managedDelegateType(types, current) : null
+    : { kind: "PredefinedType", name: spelling };
+  if (syntax === null) return null;
   if (nullable) syntax = { kind: "NullableType", inner: syntax };
   for (let level = levels?.pop(); level !== undefined; level = levels?.pop()) {
     syntax = level === "pointer" ? { kind: "PointerType", pointee: syntax } : { kind: "ArrayType", elementType: syntax };
   }
   return syntax;
+}
+
+function managedDelegateType(types: Types, type: Type): CsharpTypeNode | null {
+  const callable = types.terms[type];
+  if (callable?.kind !== "callable" || callable.calls.length !== 1 || callable.constructs.length !== 0) return null;
+  const [endpoint] = callable.calls;
+  const signature = endpoint === undefined ? undefined : types.signatures[endpoint];
+  if (signature?.kind !== "call" || signature.receiver !== null || signature.typeParameters.length !== 0
+    || signature.composition !== null || signature.parameters.length > 16) return null;
+  const arguments_: CsharpTypeNode[] = [];
+  for (const formal of signature.parameters) {
+    if (formal.kind !== "required" || formal.passing !== "by-value" || formal.acceptsOmission || formal.initializer !== null) return null;
+    const type = storageType(types, formal.type, false);
+    if (type === null || type.kind === "PredefinedType" && type.name === "void" || csharpTypeRequiresUnsafe(type)) return null;
+    arguments_.push(type);
+  }
+  const result = storageType(types, signature.result, false);
+  if (result === null || csharpTypeRequiresUnsafe(result)) return null;
+  const returnsVoid = result.kind === "PredefinedType" && result.name === "void";
+  if (!returnsVoid) arguments_.push(result);
+  const syntax = qualifiedCsharpType("System", csharpManagedDelegateName(returnsVoid ? "System.Action" : "System.Func"), arguments_);
+  return { kind: "AliasQualifiedName", alias: "global", name: syntax };
 }
 
 function integerLiteral(carrier: string | null, integer: bigint): CsharpExpression | null {
@@ -451,8 +481,10 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
         arguments_.push(passing === undefined ? { kind: "Argument", expression } : { kind: "Argument", expression, passing });
         if (!rest) provided += 1;
       }
-      const callee = names.callee(end, provided);
-      if (callee === null) return refuse(end.origin, "scalar direct callee");
+      const indirect = end.callee.kind === "indirect";
+      if (indirect && omitted) return refuse(end.origin, "scalar indirect argument omission");
+      const callee = end.callee.kind === "indirect" ? operandOf(body, types, names, end.callee.operand) : names.callee(end, provided);
+      if (callee === null) return refuse(end.origin, indirect ? "scalar indirect callee" : "scalar direct callee");
       const expression: CsharpExpression = { kind: "InvocationExpression", callee, arguments: arguments_ };
       const destination = end.destination === null ? null : placeOf(body, types, names, end.destination, "location");
       if (end.destination !== null && destination === null) return refuse(end.origin, "scalar result location");

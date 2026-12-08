@@ -376,6 +376,41 @@ export function chosen(value: string): number { return Api.Choose<${type}>(value
   assert.deepEqual(missing.diagnostics.map(row => row.code.rendered), ["TS2304"]);
 });
 
+test("a supplied native delegate keeps its identity and actual indirect invocation", async () => {
+  const source = `
+export function apply(flag: boolean, code: (value: boolean) => boolean): boolean { return code(flag); }
+export function notify(flag: boolean, action: (value: boolean) => void): void { action(flag); }`;
+  const names = ["apply", "notify"];
+  const result = await compileReflectedSource(source, names, (program, options, reflection) => {
+    for (const name of names) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const [call] = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
+      assert.equal(call.callee.kind, "indirect");
+      assert.equal(call.unwind.kind, "escape");
+      assert.equal(call.arguments.length, 1);
+      assert.equal(call.callee.operand.kind, "place");
+      assert.equal(program.index.types.terms[body.mir.places[call.callee.operand.place].storage].kind, "callable");
+    }
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /global::System\.Func<bool, bool>/u);
+  assert.match(artifact.text, /global::System\.Action<bool>/u);
+  assert.doesNotMatch(artifact.text, /\b(?:new|unsafe)\b|\.DynamicInvoke\b/u);
+  assert.equal(runNative(artifact, `using System;
+    int calls = 0;
+    Func<bool, bool> invert = value => { ++calls; return !value; };
+    Action<bool> observe = value => { if (value) ++calls; };
+    Console.Write($"{Module.apply(true, invert)}:{Module.apply(false, invert)}:");
+    Module.notify(true, observe);
+    var original = new InvalidOperationException();
+    try { Module.apply(true, _ => throw original); }
+    catch (InvalidOperationException error) { Console.Write($"{ReferenceEquals(error, original)}:{calls}"); }
+  `), "False:True:True:3");
+});
+
 test("the C# declaration provider preserves distinct primitive and language module identities", () => {
   const provider = createCsharpSourceVirtualModulesProvider();
   const context = { resolutionMode: "import" };
