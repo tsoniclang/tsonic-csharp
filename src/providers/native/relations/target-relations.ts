@@ -53,6 +53,7 @@ export interface DotnetTargetRelationLookup {
     signatureId: string,
   ): readonly DotnetTargetMemberProjection[];
   getTargetFunctionsForProviderSignature(
+    providerModuleId: string,
     exportId: string,
     signatureId: string,
   ): readonly DotnetTargetFunctionProjection[];
@@ -103,7 +104,7 @@ export function dotnetProviderTargetRelationTemplates(
   lookup: DotnetTargetRelationLookup,
 ): readonly DotnetProviderTargetRelationTemplate[] {
   return Object.freeze(model.exports.flatMap((declaration) =>
-    dotnetProviderExportTargetRelationTemplates(declaration, lookup)));
+    dotnetProviderExportTargetRelationTemplates(model.providerModuleId, declaration, lookup)));
 }
 
 export function dotnetTypeTargetMemberProjections(
@@ -212,12 +213,14 @@ export function dotnetTypeTargetMemberProjections(
 }
 
 function dotnetProviderExportTargetRelationTemplates(
+  providerModuleId: string,
   declaration: ProviderExportDeclaration,
   lookup: DotnetTargetRelationLookup,
 ): readonly DotnetProviderTargetRelationTemplate[] {
   if (declaration.kind === "function") {
     return (declaration.signatures ?? []).flatMap((signature) =>
       lookup.getTargetFunctionsForProviderSignature(
+        providerModuleId,
         declaration.id,
         signature.id,
       ).map((projection) => ({

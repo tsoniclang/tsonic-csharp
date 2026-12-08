@@ -92,6 +92,7 @@ import {
 } from "../relations/target-relations.js";
 import type {
   DotnetTargetMemberProjection,
+  DotnetTargetFunctionProjection,
   DotnetProviderTargetRelationTemplate,
 } from "../relations/target-relations.js";
 import {
@@ -135,6 +136,8 @@ export interface DotnetReflectionTypeDataProvider extends DotnetTypeDataProvider
   qualifiedNominalBinding(declaration: Parameters<NativeNominalHoldingOf>[0]): TargetBindingFact | undefined;
   qualifiedMemberSignatures(moduleSpecifier: string, providerModuleId: string, exportId: string, memberId: string,
     signatureId: string): readonly DotnetTargetMemberProjection[];
+  qualifiedFunctionSignatures(moduleSpecifier: string, providerModuleId: string, exportId: string,
+    signatureId: string): readonly DotnetTargetFunctionProjection[];
   validateReferences(): ExtensionDiagnostic | undefined;
   findTargetBindingByTargetId(targetId: string): TargetBindingFact | undefined;
   findTargetBindingByMetadataName(metadataName: string): TargetBindingFact | undefined;
@@ -427,6 +430,10 @@ export function createDotnetReflectionTypeDataProvider(
     qualifiedMemberSignatures(moduleSpecifier, providerModuleId, exportId, memberId, signatureId) {
       if (dotnetProviderModuleRequest(moduleSpecifier, moduleSpecifierPolicy)?.moduleSpecifier !== providerModuleId) return [];
       return targetBindingIndex.getQualifiedMemberSignatures(moduleSpecifier, exportId, memberId, signatureId);
+    },
+    qualifiedFunctionSignatures(moduleSpecifier, providerModuleId, exportId, signatureId) {
+      if (dotnetProviderModuleRequest(moduleSpecifier, moduleSpecifierPolicy)?.moduleSpecifier !== providerModuleId) return [];
+      return targetBindingIndex.getTargetFunctionsForProviderSignature(providerModuleId, exportId, signatureId);
     },
     validateReferences(): ExtensionDiagnostic | undefined {
       const result = validateReferenceSnapshot();

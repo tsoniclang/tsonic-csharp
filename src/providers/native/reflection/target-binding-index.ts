@@ -48,7 +48,7 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
     string,
     DotnetTargetMemberProjection[]
   >();
-  const functionProjectionsByProviderId = new Map<string, DotnetTargetFunctionProjection[]>();
+  const functionProjectionsBySource = new Map<string, DotnetTargetFunctionProjection[]>();
 
   function rememberModule(module: DotnetModuleModel, request: DotnetProviderCacheRequest): void {
     const targetOnlyDeclarations = new Set(module.targetOnlyTypes ?? []);
@@ -132,11 +132,8 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
           continue;
         }
         rememberProjection(
-          functionProjectionsByProviderId,
-          providerSignatureProjectionKey(
-            declaration.targetId,
-            signature.sourceId,
-          ),
+          functionProjectionsBySource,
+          functionSignatureKey(request.moduleSpecifier, declaration.targetId, signature.sourceId),
           {
             targetBinding,
             targetMember: record.targetMember,
@@ -194,14 +191,17 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
         : canonicalSignatureProjectionsByProviderId.get(signatureId) ?? [];
     },
     getTargetFunctionsForProviderSignature(
+      providerModuleId: string,
       exportId: string,
       signatureId: string,
     ): readonly DotnetTargetFunctionProjection[] {
-      return functionProjectionsByProviderId.get(
-        providerSignatureProjectionKey(exportId, signatureId),
-      ) ?? [];
+      return functionProjectionsBySource.get(functionSignatureKey(providerModuleId, exportId, signatureId)) ?? [];
     },
   };
+}
+
+function functionSignatureKey(providerModuleId: string, exportId: string, signatureId: string): string {
+  return JSON.stringify([providerModuleId, exportId, signatureId]);
 }
 
 function typeParameterRelations(

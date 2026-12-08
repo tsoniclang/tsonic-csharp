@@ -381,6 +381,99 @@ export function chosen(value: string): number { return Api.Choose<${type}>(value
   assert.deepEqual(missing.diagnostics.map(row => row.code.rendered), ["TS2304"]);
 });
 
+test("a reflected static interface slot uses its constrained implementation rather than a public decoy", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-static-slot-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace SlotFixture {
+public interface ISlot {
+    static abstract bool Selected();
+    static abstract Value Echo<Value>(Value value);
+    static abstract bool Present { get; }
+}
+public sealed class Good : ISlot {
+    static bool ISlot.Selected() => true;
+    static Value ISlot.Echo<Value>(Value value) => value;
+    static bool ISlot.Present => true;
+    public static bool Selected() => false;
+    public static Value Echo<Value>(Value value) => default!;
+    public static bool Present => false;
+}
+public sealed class Decoy { public static bool Selected() => false; }
+}
+namespace SlotPeer {
+public interface ISlot { static abstract bool Selected(); }
+public sealed class Good : ISlot { public static bool Selected() => false; }
+}
+`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const { getCompleteDotnetModule } = await import("../fixtures/dotnet-provider/dotnet-provider.helpers.mjs");
+  const { createDotnetReflectionTypeDataProvider } = await import("../helpers/dotnet-reflection-provider.mjs");
+  const moduleSpecifier = "@tsonic/dotnet/SlotFixture.js";
+  const peerModule = "@tsonic/dotnet/SlotPeer.js";
+  const provider = createDotnetReflectionTypeDataProvider({ references: [assembly] });
+  function discover(specifier, owner, targetName) {
+    const module = getCompleteDotnetModule(provider, specifier);
+    assert.ok("exports" in module);
+    const slot = module.exports.find(row => row.kind === "type" && row.metadataName === owner);
+    assert.ok(slot);
+    const adapter = module.exports.find(row => row.kind === "function" && row.targetBindingId === slot.targetId && row.targetName === targetName);
+    assert.ok(adapter);
+    return adapter;
+  }
+  const selected = discover(moduleSpecifier, "SlotFixture.ISlot", "Selected");
+  const echo = discover(moduleSpecifier, "SlotFixture.ISlot", "Echo");
+  const present = discover(moduleSpecifier, "SlotFixture.ISlot", "Present");
+  const peer = discover(peerModule, "SlotPeer.ISlot", "Selected");
+  assert.notEqual(peer.targetId, selected.targetId);
+  assert.equal(provider.qualifiedFunctionSignatures(peerModule, peerModule, peer.targetId, peer.signatures[0].sourceId).length, 1);
+  assert.deepEqual(provider.qualifiedFunctionSignatures(peerModule, peerModule, selected.targetId, selected.signatures[0].sourceId), []);
+  const compile = (adapter, implementation, formal, argument, typeArgument) => compileReflectedSource(`
+import { ${adapter.sourceName}, type ${implementation} } from "${moduleSpecifier}";
+export function read(${formal}): boolean { return ${adapter.sourceName}<${implementation}${typeArgument}>(${argument}); }
+`, ["read"], (program, options, reflection) => {
+    const entry = program.index.initialization.external.find(row => row.name === "read");
+    const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const [call] = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
+    const { api, completion } = call.callee.resolution.decision;
+    const { provider: identity } = program.index.signatures.find(row => row.kind === "api-signature" && row.definition === api.declaration
+      && row.signature === completion.signature);
+    assert.equal(identity.exportId, adapter.targetId);
+    assert.equal(identity.memberId, null);
+    const projections = reflection.qualifiedFunctionSignatures(moduleSpecifier, identity.module.providerModuleId, identity.exportId, identity.signatureId);
+    assert.equal(projections.length, 1);
+    const [projection] = projections;
+    assert.equal(projection.targetMember.targetName, adapter.targetName);
+    assert.deepEqual(projection.invocationTypeParameters, [{ sourceTypeParameterIndex: 0, targetTypeParameterIndex: 0 }]);
+    assert.equal(projection.methodTypeParameters.length, typeArgument === "" ? 0 : 1);
+    assert.deepEqual(reflection.qualifiedFunctionSignatures(moduleSpecifier, peerModule, identity.exportId, identity.signatureId), []);
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  }, [assembly]);
+
+  const invoke = 'System.Console.Write(Module.read());';
+  const good = await compile(selected, "Good", "", "", "");
+  assert.equal(good.kind, "ok", good.diagnostics[0]?.message);
+  assert.match(good.value.artifacts[0].text, /where TDispatch : (?:global::)?SlotFixture\.ISlot/u);
+  assert.match(good.value.artifacts[0].text, /return TDispatch\.Selected\(\);/u);
+  assert.equal(runNative(good.value.artifacts[0], invoke, { reference: assembly }), "True");
+  const generic = await compile(echo, "Good", "value: boolean", "value", ", boolean");
+  assert.equal(generic.kind, "ok", generic.diagnostics[0]?.message);
+  assert.match(generic.value.artifacts[0].text, /return TDispatch\.Echo<TNative0>\(argument0\);/u);
+  assert.equal(runNative(generic.value.artifacts[0], 'System.Console.Write(Module.read(true));', { reference: assembly }), "True");
+  const property = await compile(present, "Good", "", "", "");
+  assert.equal(property.kind, "ok", property.diagnostics[0]?.message);
+  assert.match(property.value.artifacts[0].text, /return TDispatch\.Present;/u);
+  assert.equal(runNative(property.value.artifacts[0], invoke, { reference: assembly }), "True");
+  const decoy = await compile(selected, "Decoy", "", "", "");
+  assert.equal(decoy.kind, "ok", decoy.diagnostics[0]?.message);
+  assert.throws(() => runNative(decoy.value.artifacts[0], invoke, { reference: assembly }),
+    error => error.status !== 0 && /\bCS0311\b/u.test(error.stdout));
+});
+
 test("a supplied native delegate keeps its identity and actual indirect invocation", async () => {
   const source = `
 export function apply(flag: boolean, code: (value: boolean) => boolean): boolean { return code(flag); }

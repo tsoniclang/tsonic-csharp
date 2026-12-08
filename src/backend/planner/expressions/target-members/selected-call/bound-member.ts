@@ -1,6 +1,5 @@
 import { csharpRenderShapeForTargetNamedType } from "../../../../../target-model/types/render-shapes.js";
 import { csharpArgumentPassing } from "../../../../../target-model/types/argument-passing.js";
-import { selectedMemberExpression } from "./helpers.js";
 import type { Node } from "@tsonic/tsts";
 import type { TargetDiagnostic } from "@tsonic/target-api/artifacts";
 import type { CsharpSelectedTargetCall } from "../../../../../analysis/operations/index.js";
@@ -9,7 +8,7 @@ import type { CsharpArgument, CsharpExpression, CsharpParameter, CsharpTypeNode 
 import type { CsharpPlanningContext } from "../../../context.js";
 import { unsupportedNodeDiagnostic } from "../../../diagnostics.js";
 import { csharpTypeFromTargetTypeRef } from "../../../types/target-types.js";
-import { declaresNativeConstraints, nativeForwardingMethod, nativeForwardingParameters } from "../../../types/native-forwarding.js";
+import { declaresNativeConstraints, nativeForwardingMethod, nativeForwardingParameters, selectedMemberExpression } from "../../../types/native-forwarding.js";
 
 export function requiresBoundMember(call: CsharpSelectedTargetCall): boolean {
   const member = call.targetMember;

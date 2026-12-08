@@ -1,15 +1,15 @@
 import { bindingVectorKey } from "@tsonic/host";
 import type { HostProgram } from "@tsonic/host";
 import type { DotnetReflectionTypeDataProvider } from "../../../providers/native/reflection/provider.js";
-import type { DotnetTargetMemberProjection } from "../../../providers/native/relations/target-relations.js";
+import type { DotnetTargetFunctionProjection, DotnetTargetMemberProjection } from "../../../providers/native/relations/target-relations.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
 import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
 import { csharpManagedDelegateName } from "../../../target-model/types/delegates.js";
-import type { TargetTypeRef } from "../../../target-model/types/model.js";
+import type { TargetTypeParameter, TargetTypeRef } from "../../../target-model/types/model.js";
 import { getCsharpNullableElementTargetType } from "../../../target-model/types/nullable.js";
 import type { CsharpArgument, CsharpExpression, CsharpMethodDeclaration, CsharpParameter, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
-import { declaresNativeConstraints, nativeForwardingMethod, nativeForwardingParameters } from "../types/native-forwarding.js";
+import { declaresNativeConstraints, nativeForwardingMethod, nativeForwardingParameters, selectedMemberExpression } from "../types/native-forwarding.js";
 import type { SelectedNominal, SelectedNominalOf } from "./native-nominal.js";
 import { matchesNativeNominal } from "./native-nominal.js";
 import { scalarType } from "./scalar-body.js";
@@ -23,6 +23,10 @@ type Candidate = Extract<Index["signatures"][number], { readonly kind: "api-sign
 type Type = Body["result"];
 type Signature = Index["types"]["signatures"][number];
 type NativeMember = DotnetTargetMemberProjection["targetMember"];
+type NativeCallForwarder = (member: NativeMember, arguments_: readonly CsharpTypeNode[],
+  create: (name: string) => CsharpMethodDeclaration | undefined) => CsharpExpression | null;
+type NativeForwardingTarget = { readonly kind: "declaring-type"; readonly receiver: CsharpTypeNode; readonly name: string }
+  | { readonly kind: "constrained-slot"; readonly contract: TargetTypeRef; readonly methodStart: number; readonly name: string };
 type NativeCallees = {
   readonly callee: (body: Body, call: Call, decision: Decision) => ScalarCallTarget | null;
   readonly forwarders: () => Iterable<CsharpMethodDeclaration>;
@@ -123,12 +127,13 @@ export function selectedNativeCalls(index: Index, reflection: DotnetReflectionTy
       if (binding !== bindingVectorKey(decision.bindings)) return null;
       const record = signatures.get(`${decision.completion.signature}:${binding}`);
       if (record?.provider == null) return null;
-      const selected = selectedNativeCallee(index, body, call, decision, record.provider, reflection, nominal, receiver,
-        (identity, member, receiver, name, argumentTypes) => {
-          const key = JSON.stringify([identity.module.providerModuleId, identity.module.moduleSpecifier, identity.exportId, member.id]);
+      const identity = record.provider;
+      const selected = selectedNativeCallee(index, body, call, decision, identity, reflection, nominal, receiver,
+        (member, argumentTypes, create) => {
+          const key = JSON.stringify([identity.module.providerModuleId, identity.module.moduleSpecifier, identity.exportId, identity.memberId, member.id]);
           let method = methods.get(key);
           if (method === undefined) {
-            method = forwardStaticMember(member, receiver, name, scope.newName);
+            method = create(scope.newName());
             if (method === undefined) return null;
             methods.set(key, method);
           }
@@ -141,35 +146,37 @@ export function selectedNativeCalls(index: Index, reflection: DotnetReflectionTy
 
 function selectedNativeCallee(index: Index, body: Body, call: Call, decision: Decision,
   identity: NonNullable<Candidate["provider"]>, reflection: DotnetReflectionTypeDataProvider, nominal: SelectedNominalOf,
-  instance: SelectedNominal | null,
-  forward: (identity: NonNullable<Candidate["provider"]>, member: NativeMember, receiver: CsharpTypeNode, name: string,
-    argumentTypes: readonly CsharpTypeNode[]) => CsharpExpression | null): ScalarCallTarget | null {
+  instance: SelectedNominal | null, forward: NativeCallForwarder): ScalarCallTarget | null {
   const { api } = decision;
   if (api.role !== "api-signature" || api.body !== null) return null;
   const { module, exportId, memberId, signatureId } = identity;
   if (module.providerId !== reflection.identity.id || module.providerVersion !== reflection.identity.version
-    || memberId === null || signatureId === null) return null;
+    || signatureId === null) return null;
   const signature = index.types.signatures[decision.completion.signature];
   if (signature === undefined || call.arguments.length !== signature.parameters.length) return null;
   const arguments_ = methodArguments(index, decision, nominal);
   if (arguments_ === null) return null;
+  if (memberId === null) {
+    if (instance !== null) return null;
+    const projections = reflection.qualifiedFunctionSignatures(module.moduleSpecifier, module.providerModuleId, exportId, signatureId);
+    const [projection] = projections;
+    return projections.length !== 1 || projection === undefined ? null
+      : selectedConstrainedSlot(index, body, call, signature, projection, arguments_, reflection, nominal, forward);
+  }
   const projections = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
   let match: DotnetTargetMemberProjection | null = null;
   for (const projection of projections) {
     const { targetMember } = projection;
     if ((targetMember.static === true) !== (instance === null)) continue;
     if (instance !== null && (targetMember.declaringType === undefined || !matchesNativeNominal(instance, targetMember.declaringType))) continue;
-    if (!matchesScalarAbi(index, body, call, signature, projection, arguments_, reflection, nominal)) continue;
+    if (!matchesScalarAbi(index, body, call, signature, targetMember, targetMember.typeParameters ?? [], arguments_, reflection, nominal)) continue;
     if (match !== null) return null;
     match = projection;
   }
   if (match === null) return null;
   const { targetMember } = match;
-  if (match.sourceReceiverParameterIndex !== undefined || targetMember.kind !== "method"
-    || targetMember.declaringType === undefined
-    || targetMember.receiverPassing !== undefined || (targetMember.csharpMethodTypeArgumentProjections?.length ?? 0) !== 0
-    || (targetMember.csharpArtifactRequirements?.length ?? 0) !== 0
-    || targetMember.csharpBinaryExecutionDriver !== undefined) return null;
+  if (match.sourceReceiverParameterIndex !== undefined || !directMethod(targetMember)
+    || targetMember.declaringType === undefined) return null;
   const name = tryCsharpIdentifier(targetMember.targetName);
   if (name === undefined) return null;
   const invocation = targetMember.csharpInvocation;
@@ -185,15 +192,57 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
   }
   const typeArguments = arguments_.map(argument => argument.syntax);
   const member = declaresNativeConstraints(targetMember.typeParameters ?? [])
-    ? forward(identity, targetMember, receiver, name, typeArguments)
+    ? forward(targetMember, typeArguments, generated => forwardStaticMember(generated, targetMember, targetMember.typeParameters ?? [],
+      { kind: "declaring-type", receiver, name }))
     : { kind: "SimpleMemberAccessExpression", receiver, name, ...(typeArguments.length === 0 ? {} : { typeArguments }) } satisfies CsharpExpression;
   return member === null ? null : { kind: "invoke", member };
 }
 
-function forwardStaticMember(member: NativeMember, receiver: CsharpTypeNode, nativeName: string,
-  newName: () => string): CsharpMethodDeclaration | undefined {
-  const binders = member.typeParameters ?? [];
+function directMethod(member: NativeMember): boolean {
+  return member.kind === "method" && member.receiverPassing === undefined
+    && (member.csharpMethodTypeArgumentProjections?.length ?? 0) === 0
+    && (member.csharpArtifactRequirements?.length ?? 0) === 0 && member.csharpBinaryExecutionDriver === undefined;
+}
+
+function selectedConstrainedSlot(index: Index, body: Body, call: Call, signature: Signature,
+  projection: DotnetTargetFunctionProjection, arguments_: readonly MethodArgument[], reflection: DotnetReflectionTypeDataProvider,
+  nominal: SelectedNominalOf, forward: NativeCallForwarder): ScalarCallTarget | null {
+  const { targetMember, targetBinding, bindingTypeParameters, methodTypeParameters, invocationTypeParameters } = projection;
+  const invocation = targetMember.csharpInvocation;
+  const declaring = targetMember.declaringType;
+  const method = tryCsharpIdentifier(targetMember.targetName);
+  if (!directMethod(targetMember) || targetMember.static !== true || targetBinding.kind !== "interface"
+    || declaring?.kind !== "target-named" || declaring.id !== targetBinding.id || method === undefined
+    || invocation?.kind !== "static-member" || invocation.operation !== "call" && invocation.operation !== "property-get"
+    || invocation.receiver.kind !== "invocation-type-argument" || invocation.receiver.index !== 0
+    || invocationTypeParameters.length !== 1 || projection.selectedTypeParameterCount !== arguments_.length
+    || projection.sourceReceiverParameterIndex !== undefined) return null;
+  const declaringBinders = targetBinding.typeParameters ?? [];
+  const methodBinders = targetMember.typeParameters ?? [];
+  if (declaringBinders.length !== bindingTypeParameters.length || methodBinders.length !== methodTypeParameters.length) return null;
+  const actual: MethodArgument[] = [];
+  const used = new Set<number>();
+  for (const roles of [bindingTypeParameters, methodTypeParameters, invocationTypeParameters]) {
+    for (const [position, role] of roles.entries()) {
+      const argument = arguments_[role.sourceTypeParameterIndex];
+      if (role.targetTypeParameterIndex !== position || argument === undefined || used.has(role.sourceTypeParameterIndex)) return null;
+      used.add(role.sourceTypeParameterIndex);
+      actual.push(argument);
+    }
+  }
+  if (actual.length !== arguments_.length) return null;
+  const binders = [...declaringBinders, ...methodBinders];
+  if (!matchesScalarAbi(index, body, call, signature, targetMember, binders, actual.slice(0, -1), reflection, nominal)) return null;
+  const member = forward(targetMember, actual.map(argument => argument.syntax), generated =>
+    forwardStaticMember(generated, targetMember, binders,
+      { kind: "constrained-slot", contract: declaring, methodStart: declaringBinders.length, name: method }));
+  return member === null ? null : { kind: "invoke", member };
+}
+
+function forwardStaticMember(name: string, member: NativeMember, binders: readonly TargetTypeParameter[],
+  target: NativeForwardingTarget): CsharpMethodDeclaration | undefined {
   const names = new Map(binders.map((binder, position) => [binder.identity, `TNative${position}`]));
+  if (names.size !== binders.length) return undefined;
   const typeParameters = nativeForwardingParameters(binders, names);
   const returnType = member.returnType === undefined ? undefined : csharpTypeFromTargetTypeRef(member.returnType, names);
   if (typeParameters === undefined || returnType === undefined) return undefined;
@@ -208,17 +257,28 @@ function forwardStaticMember(member: NativeMember, receiver: CsharpTypeNode, nat
     parameters.push({ name, type, ...mode });
     arguments_.push({ kind: "Argument", expression: { kind: "IdentifierName", name }, ...mode });
   }
-  return nativeForwardingMethod(newName(), typeParameters, parameters, returnType, undefined, {
-    kind: "InvocationExpression", callee: { kind: "SimpleMemberAccessExpression", receiver, name: nativeName,
-      typeArguments: typeParameters.map(({ name }) => ({ kind: "IdentifierName", name })) }, arguments: arguments_,
-  });
+  const typeArguments: CsharpTypeNode[] = typeParameters.map(({ name }) => ({ kind: "IdentifierName", name }));
+  let receiver: CsharpTypeNode;
+  if (target.kind === "declaring-type") receiver = target.receiver;
+  else {
+    const contract = csharpTypeFromTargetTypeRef(target.contract, names);
+    if (contract === undefined) return undefined;
+    const dispatch = "TDispatch";
+    typeParameters.push({ name: dispatch, constraints: [{ kind: "TypeConstraint", type: contract }] });
+    receiver = { kind: "IdentifierName", name: dispatch };
+  }
+  const suppliedTypes = target.kind === "declaring-type" ? typeArguments : typeArguments.slice(target.methodStart);
+  const invocation = member.csharpInvocation;
+  const expression = selectedMemberExpression(receiver, target.name, suppliedTypes, arguments_,
+    invocation?.kind === "static-member" ? invocation : undefined);
+  if (expression === undefined) return undefined;
+  const returnRef = member.csharpReturnPassing === "byref-readonly" ? "ref readonly" : member.csharpReturnPassing === "byref-readwrite" ? "ref" : undefined;
+  return nativeForwardingMethod(name, typeParameters, parameters, returnType, returnRef, expression);
 }
 
 function matchesScalarAbi(index: Index, body: Body, call: Call, signature: Signature,
-  projection: DotnetTargetMemberProjection, arguments_: readonly MethodArgument[], reflection: DotnetReflectionTypeDataProvider,
+  targetMember: NativeMember, binders: readonly TargetTypeParameter[], arguments_: readonly MethodArgument[], reflection: DotnetReflectionTypeDataProvider,
   nominal: SelectedNominalOf): boolean {
-  const { targetMember } = projection;
-  const binders = targetMember.typeParameters ?? [];
   if (binders.length !== arguments_.length) return false;
   const matches = (source: Type, native: TargetTypeRef): boolean => native.kind === "type-parameter"
     ? native.csharpProjection === undefined && arguments_[binders.findIndex(binder => binder.identity === native.identity)]?.type === source

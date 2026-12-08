@@ -2,7 +2,8 @@ import { csharpObjectShapeProjectionMethodName } from "../../../../../target-mod
 import { targetTypeRefEquals } from "../../../../../target-model/types/equality.js";
 import { csharpTypeFromTargetTypeRef } from "../../../types/target-types.js";
 import { renderSelectedCsharpTargetMethodTypeArguments } from "../../selected-method-type-arguments.js";
-import { selectedMemberExpression, sourceCallIsOptional, translateArrayCreationCall } from "./helpers.js";
+import { sourceCallIsOptional, translateArrayCreationCall } from "./helpers.js";
+import { selectedMemberExpression } from "../../../types/native-forwarding.js";
 import { translateCsharpSelectedReceiver } from "../../receivers.js";
 import { translateSelectedTargetArguments } from "./arguments.js";
 import { planBoundMemberCall, requiresBoundMember } from "./bound-member.js";
