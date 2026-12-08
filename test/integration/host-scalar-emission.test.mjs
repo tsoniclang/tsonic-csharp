@@ -338,7 +338,7 @@ test("the C# declaration provider preserves distinct primitive and language modu
   assert.equal(provider.getDeclarationModel({ ...languageResolution, virtualFileName: typeResolution.virtualFileName }, request).numericCode, 9100002);
 });
 
-async function compileSource(text, entries, handoff, options = defaultOptions, { sources = {}, packages = {} } = {}) {
+async function compileSource(text, entries, handoff, options = defaultOptions, { sources = {}, packages = {}, library = "minimal" } = {}) {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { analysisInput } = await import(fixtureFiles("front/analysis-input.mjs"));
   const fixture = await loadFrontFixture();
@@ -352,7 +352,8 @@ async function compileSource(text, entries, handoff, options = defaultOptions, {
   const declarationReference = { ...reference, exportId: "source-declarations" };
   const snapshot = fixture.projectSnapshot({
     sourceFiles: { "main.ts": source, ...sources },
-    libraries: [{ name: "lib.es5.d.ts", text: fixture.sdk.barebonesLibContent }],
+    libraries: library === "es5" ? fixture.sdk.getBundledLibraryClosure(["lib.es5.d.ts"])
+      : [{ name: "lib.es5.d.ts", text: fixture.sdk.barebonesLibContent }],
     externalEntries: entries.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })),
     providerPackages: [{ root: provider, name: "@tsonic/target-csharp" }],
     semanticModules: [reference],
@@ -656,6 +657,31 @@ System.Console.Write($"{Bits(Module.fraction())}:{Bits(Module.negative(0D))}:{Bi
     assert.equal(invalid.kind, "refused");
     assert.deepEqual(invalid.diagnostics.map(row => row.code.rendered), [diagnosis]);
   }
+});
+
+test("the selected native string extent counts UTF-16 code units without allocating", async () => {
+  const source = String.raw`
+export function count(text: string): number { return text.length; }
+export function literalLength(): number { return ("🌱\uD800x").length; }`;
+  const result = await compileSource(source, ["count", "literalLength"], (program, options) => {
+    for (const name of ["count", "literalLength"]) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
+        && row.tir.owner === entry.definitions[0]);
+      const extents = body.mir.blocks.flatMap(block => block.statements).filter(statement => statement.kind === "assign"
+        && statement.value.kind === "unary" && statement.value.operation.decision.operation.kind === "string-extent");
+      assert.equal(extents.length, 1);
+      assert.equal(program.index.types.terms[extents[0].value.operation.decision.result].primitive, "float64");
+    }
+    return emitScalarTarget(program, options);
+  }, defaultOptions, { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal((artifact.text.match(/\.Length\b/gu) ?? []).length, 2);
+  assert.doesNotMatch(artifact.text, /ToCharArray|Substring|EnumerateRunes/u);
+  assert.equal(runNative(artifact, String.raw`
+System.Console.Write($"{Module.count("")}:{Module.count("🌱\uD800x")}:{Module.literalLength()}");
+`), "0:4:4");
 });
 
 test("a selected scalar assertion preserves its carrier and takes the absence failure", async () => {

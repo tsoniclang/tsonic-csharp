@@ -217,10 +217,14 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   }
   if (value.kind === "unary") {
     const { operation, execution } = value.operation.decision;
-    if (execution.kind !== "pure" || operation.kind !== "native-operator" || operation.carrier !== "float64"
-      || operation.operator !== "+" && operation.operator !== "-") return refuse(statement.origin, value.kind);
+    if (execution.kind !== "pure") return refuse(statement.origin, value.kind);
     const operand = operandOf(body, types, names, value.operand);
-    return operand === null ? refuse(statement.origin, value.kind) : assignment(destination, {
+    if (operand === null) return refuse(statement.origin, value.kind);
+    if (operation.kind === "string-extent")
+      return assignment(destination, { kind: "SimpleMemberAccessExpression", receiver: operand, name: "Length" });
+    if (operation.kind !== "native-operator" || operation.carrier !== "float64"
+      || operation.operator !== "+" && operation.operator !== "-") return refuse(statement.origin, value.kind);
+    return assignment(destination, {
       kind: "PrefixUnaryExpression", operatorToken: { kind: operation.operator === "+" ? "PlusToken" : "MinusToken" }, operand,
     });
   }
