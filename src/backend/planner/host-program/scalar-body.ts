@@ -27,9 +27,13 @@ type Origin = MirBlock["origin"];
 
 export interface ScalarBodyNames {
   readonly staticField: (definition: Extract<MirPlace["base"], { readonly kind: "static" }>["definition"]) => CsharpExpression | null;
-  readonly callee: (call: Call, provided: number) => CsharpExpression | null;
+  readonly callee: (call: Call, provided: number) => ScalarCallTarget | null;
   readonly entry: (instance: Extract<PublishedBody, { readonly kind: "selected" }>["instance"], provided: number) => CsharpExpression | null;
 }
+
+export type ScalarCallTarget =
+  | { readonly kind: "invoke"; readonly member: CsharpExpression }
+  | { readonly kind: "event"; readonly member: CsharpExpression; readonly action: "add" | "remove" };
 
 type Refused = { readonly kind: "unsupported"; readonly origin: Origin; readonly operation: string };
 
@@ -80,7 +84,7 @@ function optionalScalar(types: Types, type: Type): Type | null {
   if (value?.kind === "primitive") return scalarTypeSpelling(types, term.value) === null ? null : term.value;
   const selected = optionalValueDomainOf(term, id => types.terms[id] ?? null);
   return selected.kind === "optional-value" && (selected.payload === "boolean" || selected.payload === "pointer"
-    || selected.payload === "string") ? selected.present : null;
+    || selected.payload === "string" || selected.payload === "callable") ? selected.present : null;
 }
 
 function absenceType(types: Types, type: Type): boolean {
@@ -324,7 +328,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
         || source.value.kind === "string" && types.terms[carrier]?.kind === "string"
         || source.value.kind === "number" && scalarTypeSpelling(types, carrier) === "double");
     const sameCarrier = embedding.conversion === "literal-fit" && literalFitsCarrier(to)
-      || embedding.conversion === "callable" && source?.kind === "callable" && types.terms[to]?.kind === "callable"
+      || embedding.conversion === "callable" && source?.kind === "callable" && types.terms[target ?? to]?.kind === "callable"
       || target !== null && (embedding.conversion === "absence" && absenceType(types, from)
         || embedding.conversion === "union-injection" && (from === target || literalFitsCarrier(target)));
     const expression = sameCarrier ? operandOf(body, types, names, value.operand) : null;
@@ -485,9 +489,22 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
       }
       const indirect = end.callee.kind === "indirect";
       if (indirect && omitted) return refuse(end.origin, "scalar indirect argument omission");
-      const callee = end.callee.kind === "indirect" ? operandOf(body, types, names, end.callee.operand) : names.callee(end, provided);
-      if (callee === null) return refuse(end.origin, indirect ? "scalar indirect callee" : "scalar direct callee");
-      const expression: CsharpExpression = { kind: "InvocationExpression", callee, arguments: arguments_ };
+      let expression: CsharpExpression;
+      if (end.callee.kind === "indirect") {
+        const callee = operandOf(body, types, names, end.callee.operand);
+        if (callee === null) return refuse(end.origin, "scalar indirect callee");
+        expression = { kind: "InvocationExpression", callee, arguments: arguments_ };
+      } else {
+        const target = names.callee(end, provided);
+        if (target === null) return refuse(end.origin, "scalar direct callee");
+        if (target.kind === "event") {
+          const [handler] = arguments_;
+          if (handler === undefined || arguments_.length !== 1 || handler.passing !== undefined || end.destination !== null)
+            return refuse(end.origin, "native event handler transport");
+          expression = { kind: "AssignmentExpression", left: target.member, right: handler.expression,
+            operatorToken: { kind: target.action === "add" ? "PlusEqualsToken" : "MinusEqualsToken" } };
+        } else expression = { kind: "InvocationExpression", callee: target.member, arguments: arguments_ };
+      }
       const destination = end.destination === null ? null : placeOf(body, types, names, end.destination, "location");
       if (end.destination !== null && destination === null) return refuse(end.origin, "scalar result location");
       return transfer(end.next, [destination === null ? { kind: "ExpressionStatement", expression } : assignment(destination, expression)]);

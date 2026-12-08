@@ -147,7 +147,8 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
         if (instance === null) return actual.kind === "direct" && native !== null
           ? native.callee(body.mir, call, actual.resolution.decision)
           : null;
-        return entryOf(instance, provided);
+        const selected = entryOf(instance, provided);
+        return selected === null ? null : { kind: "invoke", member: selected };
       },
       entry: entryOf,
     });

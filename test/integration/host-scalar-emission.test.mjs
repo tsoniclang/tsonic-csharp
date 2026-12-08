@@ -489,6 +489,90 @@ export function via(flag: boolean): boolean { return through(flag, value => !val
   `), "False:True");
 });
 
+test("native event add and remove consume the same delegate without wrapping or omission", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-event-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace NativeEventFixture;
+public delegate void NominalHandler(bool signal);
+public static class Api {
+    public static event System.Action<bool>? Notice;
+    public static event NominalHandler? NominalNotice;
+    public static void Raise(bool flag) { Notice?.Invoke(flag); NominalNotice?.Invoke(flag); }
+}`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const source = `
+import { Api } from "@tsonic/dotnet/NativeEventFixture.js";
+export function run(flag: boolean, handler: (signal: boolean) => void): void {
+  Api.addNotice(handler); Api.Raise(flag); Api.removeNotice(handler); Api.Raise(flag);
+  Api.addNotice(undefined); Api.Raise(flag);
+}`;
+  const result = await compileReflectedSource(source, ["run"], (program, options, reflection) => {
+    const entry = program.index.initialization.external.find(row => row.name === "run");
+    const bodies = program.modules.flatMap(module => module.bodies);
+    const body = bodies.find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const roles = [];
+    for (const block of body.mir.blocks) {
+      const call = block.terminator;
+      if (call.kind !== "call") continue;
+      const { api, completion } = call.callee.resolution.decision;
+      const { provider } = program.index.signatures.find(row => row.kind === "api-signature" && row.definition === api.declaration
+        && row.signature === completion.signature);
+      const [native] = reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
+        provider.exportId, provider.memberId, provider.signatureId);
+      const operation = native.targetMember.csharpInvocation;
+      if (operation === undefined) continue;
+      assert.equal(call.destination, null);
+      assert.equal(call.arguments.length, 1);
+      assert.equal(call.arguments[0].kind, "value");
+      roles.push(operation.kind);
+    }
+    assert.deepEqual(roles, ["native-event-add", "native-event-remove", "native-event-add"]);
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /global::NativeEventFixture\.Api\.Notice \+=/u);
+  assert.match(artifact.text, /global::NativeEventFixture\.Api\.Notice -=/u);
+  assert.doesNotMatch(artifact.text, /\b(?:new|unsafe)\b|Api\.(?:add|remove)Notice/u);
+  assert.equal(runNative(artifact, `using System;
+    int observations = 0;
+    Module.run(true, value => { if (value) ++observations; });
+    NativeEventFixture.Api.Raise(true);
+    Console.Write(observations);
+  `, { reference: assembly, nullable: true }), "1");
+
+  let crossedReceivers = 0;
+  const crossed = await compileReflectedSource(source.replaceAll("addNotice", "addNominalNotice").replaceAll("removeNotice", "removeNominalNotice"),
+    ["run"], (program, options, reflection) => {
+      crossedReceivers += 1;
+      return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    }, [assembly]);
+  assert.equal(crossedReceivers, 1);
+  assert.equal(crossed.kind, "refused");
+  assert.equal(crossed.diagnostics[0].code.rendered, "CSHARP_UNSUPPORTED_SELECTED_OPERATION");
+  assert.match(crossed.diagnostics[0].message, /scalar direct callee/u);
+  assert.equal(Object.hasOwn(crossed, "value"), false);
+
+  const authored = await compileReflectedSource(`
+import { Api } from "@tsonic/dotnet/NativeEventFixture.js";
+let observed: boolean = false;
+export function own(flag: boolean): boolean {
+  const handler = (signal: boolean): void => { observed = signal; };
+  Api.addNotice(handler); Api.Raise(flag); Api.removeNotice(handler); Api.Raise(!flag);
+  return observed;
+}`, ["own"], (program, options, reflection) => createSelectedCsharpReceiver(reflection, selectedPaths)(program, options), [assembly]);
+  assert.equal(authored.kind, "ok", authored.diagnostics[0]?.message);
+  const [formed] = authored.value.artifacts;
+  assert.equal([...formed.text.matchAll(/\bnew global::System\.Action<bool>\(/gu)].length, 1);
+  assert.equal(runNative(formed, 'System.Console.Write($"{Module.own(true)}:{Module.own(false)}");',
+    { reference: assembly, nullable: true }), "True:False");
+});
+
 test("the C# declaration provider preserves distinct primitive and language module identities", () => {
   const provider = createCsharpSourceVirtualModulesProvider();
   const context = { resolutionMode: "import" };
