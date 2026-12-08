@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } fro
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { planCsharpProject, planCsharpProjectFile } from "../../../dist/backend/planner/project/project-artifacts.js";
-import { materializeCsharpOutputPlan } from "../../../dist/backend/emission/materialize.js";
+import { materializeCsharpOutputPlan } from "../../../dist/backend/emission/project.js";
 import { createCsharpTargetPack } from "../../../dist/descriptor/csharp-target-pack.js";
 import { printCsharpProjectFile } from "../../../dist/print/project/csharp-project.js";
 import { createDotnetToolchain } from "../../../dist/toolchain/dotnet-toolchain.js";

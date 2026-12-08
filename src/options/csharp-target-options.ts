@@ -1,4 +1,4 @@
-import type { TargetSelection } from "@tsonic/target-api";
+import type { TargetOptions } from "@tsonic/host";
 import type {
   CsharpLanguageDialect,
   CsharpMemorySafetyRules,
@@ -32,6 +32,10 @@ export type {
 } from "../target-model/configuration/model.js";
 export type { CsharpProjectReference } from "../target-model/project/references.js";
 
+type TargetSelection = { readonly options?: Readonly<Record<string, unknown>> };
+type TargetOptionValue = TargetOptions["fields"][number][1];
+type CsharpOutputConfiguration = Omit<CsharpTargetConfiguration, "reflectionReferencePaths">;
+
 const supportedCsharpTargetOptionKeys = Object.freeze([
   "assemblyName",
   "implicitUsings",
@@ -47,6 +51,35 @@ const supportedCsharpTargetOptionKeys = Object.freeze([
   "references",
   "targetFramework",
 ]);
+
+export function isCsharpTargetOption(key: string): boolean {
+  return supportedCsharpTargetOptionKeys.some(option => option === key);
+}
+
+function optionRecord(value: TargetOptionValue | undefined): Record<string, TargetOptionValue> | null {
+  return value !== null && typeof value === "object" && "fields" in value && value.kind === "record"
+    ? Object.fromEntries(value.fields) : null;
+}
+
+function referenceOptions(value: TargetOptionValue | undefined): unknown {
+  const record = optionRecord(value);
+  if (record === null) return value;
+  return Object.fromEntries(Object.entries(record).map(([name, row]) => [
+    name, (name === "assemblies" || name === "packages") && Array.isArray(row)
+      ? row.map((reference: TargetOptionValue) => optionRecord(reference) ?? reference) : row,
+  ]));
+}
+
+export function selectedCsharpOutputConfiguration(
+  selected: TargetOptions, projectDirectory: string, targetOutputRoot: string,
+): CsharpOutputConfiguration {
+  const fields = Object.fromEntries(selected.fields);
+  const target: TargetSelection = { options: {
+    ...fields, references: referenceOptions(fields.references),
+    properties: optionRecord(fields.properties) ?? fields.properties,
+  } };
+  return readCsharpOutputConfiguration(target, projectDirectory, targetOutputRoot);
+}
 
 export function validateCsharpTargetOptions(target: TargetSelection): void {
   validateCsharpTargetOptionKeys(target);
@@ -81,6 +114,18 @@ export function createCsharpTargetConfiguration(
   projectDirectory: string,
   targetOutputRoot: string,
 ): CsharpTargetConfiguration {
+  const configuration = readCsharpOutputConfiguration(target, projectDirectory, targetOutputRoot);
+  return Object.freeze({
+    ...configuration,
+    reflectionReferencePaths: Object.freeze(resolveCsharpReflectionReferencePaths(
+      configuration.references, readCsharpProviderReferencePaths(target, projectDirectory), configuration.targetFramework, projectDirectory,
+    )),
+  });
+}
+
+function readCsharpOutputConfiguration(
+  target: TargetSelection, projectDirectory: string, targetOutputRoot: string,
+): CsharpOutputConfiguration {
   validateCsharpTargetOptionKeys(target);
   const languageDialect = readCsharpLanguageDialect(target);
   const memorySafetyRules = readCsharpMemorySafetyRules(target);
@@ -104,14 +149,6 @@ export function createCsharpTargetConfiguration(
     publishAot: readOptionalBooleanOption(target, "publishAot"),
     references: Object.freeze(
       references.map((reference) => Object.freeze(reference)),
-    ),
-    reflectionReferencePaths: Object.freeze(
-      resolveCsharpReflectionReferencePaths(
-        references,
-        readCsharpProviderReferencePaths(target, projectDirectory),
-        targetFramework,
-        projectDirectory,
-      ),
     ),
     targetFramework,
   });

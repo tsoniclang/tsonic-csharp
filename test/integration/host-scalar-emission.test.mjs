@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { compilePreparedTarget, createCheckerExtensions, prepareImports } from "@tsonic/host";
@@ -16,7 +16,8 @@ const hostRoot = resolve(repoRoot, process.env.TSONIC_ROOT ?? "../tsonic");
 const fixtureFiles = name => pathToFileURL(resolve(hostRoot, "test/host-units/fixtures", name)).href;
 
 const defaultOptions = { kind: "record", fields: [] };
-const emitScalarTarget = createSelectedCsharpReceiver(null);
+const selectedPaths = { projectDirectory: repoRoot, targetOutputRoot: resolve(repoRoot, ".temp", "selected-output") };
+const emitScalarTarget = createSelectedCsharpReceiver(null, selectedPaths);
 
 async function compileReflectedSource(source, names, handoff, references = []) {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
@@ -101,7 +102,7 @@ export function logarithm(value: number, radix: number): number { return Math.Lo
     assert.notEqual(unary.signatureId, binary.signatureId);
     assert.equal(reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
       identity.exportId, identity.memberId, unary.signatureId).length, 0);
-    return createSelectedCsharpReceiver(reflection)(program, options);
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   assert.equal(handoffs, 1);
@@ -151,7 +152,7 @@ export function afterBarrier(value: number): number {
       assert.equal(group.some(row => row.targetMember.parameters[0].type.name === "float32"), true);
       assert.equal(group.filter(row => row.targetMember.parameters[0].type.name === "float64").length, 1);
     }
-    return createSelectedCsharpReceiver(reflection)(program, options);
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -191,7 +192,7 @@ export function parse(text: string): number {
     const { provider } = program.index.signatures.find(row => row.kind === "api-signature"
       && row.definition === api.declaration && row.signature === completion.signature);
     assert.match(provider.signatureId, /::System\.Double\.TryParse\(.*::System\.String,out .*::System\.Double\)$/u);
-    return createSelectedCsharpReceiver(reflection)(program, options);
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -222,7 +223,7 @@ export function collect(value: number): number { GC.Collect(); return value; }`;
     assert.match(published.provider.signatureId, /::System\.GC\.Collect\(\)$/u);
     assert.equal(api.body, null);
     assert.equal(call.destination, null);
-    return createSelectedCsharpReceiver(reflection)(program, options);
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -235,7 +236,7 @@ test("a reflected derived class retains its imported canonical base without an e
   const source = `import { Thread } from "@tsonic/dotnet/System.Threading.js";
 export function barrier(value: number): number { Thread.MemoryBarrier(); return value; }`;
   const result = await compileReflectedSource(source, ["barrier"], (program, options, reflection) =>
-    createSelectedCsharpReceiver(reflection)(program, options));
+    createSelectedCsharpReceiver(reflection, selectedPaths)(program, options));
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
   assert.match(artifact.text, /global::System\.Threading\.Thread\.MemoryBarrier\(\);/u);
@@ -274,7 +275,7 @@ export function print(value: string): string {
       assert.equal(formal.kind, "optional");
       assert.equal(program.index.types.terms[formal.value].kind, "string");
     }
-    return createSelectedCsharpReceiver(reflection)(program, options);
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -311,7 +312,7 @@ export function createValue(): number { return Activator.CreateInstance<number>(
       if (kind === "primitive") assert.equal(operand.primitive, "float64");
       if (name === "createValue") assert.equal(program.index.types.signatures[completion.signature].result, binding.type);
     }
-    return createSelectedCsharpReceiver(reflection)(program, options);
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -351,7 +352,7 @@ export function chosen(value: string): number { return Api.Choose<${type}>(value
     assert.equal(targets.length, 1);
     assert.equal(targets[0].targetMember.typeParameters[0].constraints.some(constraint => constraint.kind === "value-type"), true);
     selected += 1;
-    return createSelectedCsharpReceiver(reflection)(program, options);
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
   };
   const repeated = authored("number") + "\nexport function native(value: string): number { return Api.Choose<number>(value); }";
   const valid = await compileReflectedSource(repeated, ["chosen", "native"], handoff, [output]);
@@ -587,7 +588,7 @@ export function count(limit: int): int {
 export function readAnswer() { return answer; }`, ["total", "count", "add", "readAnswer"], emitScalarTarget);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.equal(result.value.artifacts.length, 1);
+  assert.equal(result.value.artifacts.length, 2);
   assert.equal(artifact.kind, "source");
   assert.equal(result.value.roots[0], result.value.contracts[0].owner);
   assert.equal(artifact === result.value.contracts[0].artifact, true);
@@ -1279,6 +1280,58 @@ test("source refusal never invokes the receiver and unsupported scalar target in
   assert.deepEqual(unsupported.diagnostics.map(row => row.code.rendered), ["CSHARP_UNSUPPORTED_SELECTED_OPERATION"]);
   assert.match(unsupported.diagnostics[0].message, /target option 'unknownSetting'/u);
   assert.equal(Object.hasOwn(unsupported, "value"), false);
+});
+
+test("selected C# project output keeps admitted options and never writes the user's project", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const root = mkdtempSync(resolve(parent, "selected-project-artifacts-"));
+  const dependency = resolve(root, "user-dependency", "Dependency.csproj");
+  mkdirSync(resolve(root, "user-dependency"));
+  writeFileSync(dependency, '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+  const options = { kind: "record", fields: [
+    ["assemblyName", "Selected"],
+    ["namespace", "Selected.Native"],
+    ["nullable", false],
+    ["properties", { kind: "record", fields: [["CheckForOverflowUnderflow", true]] }],
+    ["references", { kind: "record", fields: [["projects", [relative(repoRoot, dependency)]]] }],
+  ] };
+  const source = "export function add(left: int, right: int): int { return left + right; }";
+  const result = await compileSource(source, ["add"], emitScalarTarget, options);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [sourceFile, projectFile] = result.value.artifacts;
+  assert.equal(projectFile.kind, "project");
+  assert.equal(projectFile.path, "Selected.csproj");
+  assert.match(projectFile.text, /<Nullable>disable<\/Nullable>/u);
+  assert.match(projectFile.text, /<CheckForOverflowUnderflow>true<\/CheckForOverflowUnderflow>/u);
+  assert.equal(projectFile.text.includes(`<ProjectReference Include="${dependency}" />`), true);
+  assert.match(sourceFile.text, /namespace Selected\.Native/u);
+  assert.deepEqual(result.value.roots, [sourceFile.path, projectFile.path]);
+  assert.equal(result.value.contracts[1].artifact, projectFile);
+
+  const emitted = resolve(root, "emitted");
+  mkdirSync(emitted);
+  for (const artifact of result.value.artifacts) writeFileSync(resolve(emitted, artifact.path), artifact.text);
+  execFileSync("dotnet", ["build", projectFile.path, "--nologo", "--disable-build-servers"], {
+    cwd: emitted, encoding: "utf8",
+  });
+
+  const userPath = resolve(root, "Owned.csproj");
+  const original = "<Project Sdk=\"Microsoft.NET.Sdk\" />";
+  writeFileSync(userPath, original);
+  const owned = await compileSource(source, ["add"], emitScalarTarget, { kind: "record", fields: [["projectFile", userPath]] });
+  assert.equal(owned.kind, "ok", owned.diagnostics[0]?.message);
+  assert.deepEqual(owned.value.artifacts.map(artifact => artifact.kind), ["source"]);
+  assert.equal(readFileSync(userPath, "utf8"), original);
+
+  const reserved = await compileSource(source, ["add"], emitScalarTarget, {
+    kind: "record", fields: [["properties", { kind: "record", fields: [["targetframework", "net9.0"]] }]],
+  });
+  assert.deepEqual(reserved.diagnostics.map(row => row.code.rendered), ["CSHARP_PROJECT_PROPERTY_OWNERSHIP_INVALID"]);
+  assert.equal(Object.hasOwn(reserved, "value"), false);
+  const executable = await compileSource(source, ["add"], emitScalarTarget, { kind: "record", fields: [["outputType", "Exe"]] });
+  assert.deepEqual(executable.diagnostics.map(row => row.code.rendered), ["CSHARP_UNSUPPORTED_SELECTED_OPERATION"]);
+  assert.equal(Object.hasOwn(executable, "value"), false);
 });
 
 test("the admitted C# namespace qualifies generated declarations and every selected use", async () => {

@@ -13,7 +13,7 @@ import { resolveDotnetProviderToolPaths } from "../../../dist/providers/native/r
 import { createCsharpTargetConfiguration } from "../../../dist/options/csharp-target-options.js";
 import { analyzeCsharpProject } from "../../../dist/analysis/project/index.js";
 import { planCsharpProjectFile } from "../../../dist/backend/planner/project/project-artifacts.js";
-import { materializeCsharpOutputPlan } from "../../../dist/backend/emission/materialize.js";
+import { materializeCsharpOutputPlan } from "../../../dist/backend/emission/project.js";
 
 function csharpRuntimeProjectReference(selected, source) {
   const contributions = csharpRuntimeSourceContributions(source);

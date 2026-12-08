@@ -13,9 +13,7 @@ import type {
 import {
   tryCsharpNamespace,
 } from "../../target-model/names/identifiers.js";
-import type {
-  CsharpProjectProperty,
-} from "../../target-model/project/model.js";
+import { csharpAssemblyName, csharpProjectProperties } from "../../target-model/project/settings.js";
 import type {
   CsharpProjectReference,
 } from "../../target-model/project/references.js";
@@ -25,26 +23,18 @@ import type {
 import type { CsharpRuntimeSourceProject } from "../../target-model/project/runtime.js";
 import { classifyCsharpRuntimeSource, validateCsharpRuntimeSources } from "./runtime-sources.js";
 
-const targetOwnedProjectProperties = new Set([
-  "AllowUnsafeBlocks",
-  "Features",
-  "ImplicitUsings",
-  "LangVersion",
-  "Nullable",
-  "OutputType",
-  "PublishAot",
-  "TargetFramework",
-]);
-
 export function analyzeCsharpProject(
   configuration: CsharpTargetConfiguration,
   runtimeReferences: readonly TargetRuntimeReference[],
 ): TargetStageResult<CsharpProjectClassifications> {
   const diagnostics: TargetDiagnostic[] = [];
-  const assemblyName = csharpAssemblyName(
-    configuration.assemblyName ?? "TsonicGenerated",
-    diagnostics,
-  );
+  const requestedAssembly = configuration.assemblyName ?? "TsonicGenerated";
+  const assemblyName = csharpAssemblyName(requestedAssembly);
+  if (assemblyName === undefined) diagnostics.push(projectDiagnostic(
+    "CSHARP_PROJECT_ASSEMBLY_NAME_INVALID",
+    "C# target assemblyName must be a file-safe .NET assembly name.",
+    [`target.project.assemblyName=${requestedAssembly}`],
+  ));
   const namespace = csharpNamespace(
     configuration.namespace ?? "Tsonic.Generated",
     diagnostics,
@@ -86,7 +76,11 @@ export function analyzeCsharpProject(
     [...configuration.references, ...runtimeProjectReferences],
     diagnostics,
   );
-  const properties = csharpProjectProperties(configuration, diagnostics);
+  const properties = csharpProjectProperties(configuration, name => diagnostics.push(projectDiagnostic(
+    "CSHARP_PROJECT_PROPERTY_OWNERSHIP_INVALID",
+    `C# target property '${name}' is target-owned and must use its dedicated target option.`,
+    [`target.project.property=${name}`],
+  )));
   if (
     diagnostics.length > 0 ||
     assemblyName === undefined ||
@@ -104,21 +98,6 @@ export function analyzeCsharpProject(
   }));
 }
 
-function csharpAssemblyName(
-  value: string,
-  diagnostics: TargetDiagnostic[],
-): string | undefined {
-  if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/u.test(value)) {
-    diagnostics.push(projectDiagnostic(
-      "CSHARP_PROJECT_ASSEMBLY_NAME_INVALID",
-      "C# target assemblyName must be a file-safe .NET assembly name.",
-      [`target.project.assemblyName=${value}`],
-    ));
-    return undefined;
-  }
-  return value;
-}
-
 function csharpNamespace(
   value: string,
   diagnostics: TargetDiagnostic[],
@@ -133,42 +112,6 @@ function csharpNamespace(
     return undefined;
   }
   return name;
-}
-
-function csharpProjectProperties(
-  configuration: CsharpTargetConfiguration,
-  diagnostics: TargetDiagnostic[],
-): readonly CsharpProjectProperty[] {
-  const properties = new Map<string, string>();
-  properties.set("TargetFramework", configuration.targetFramework);
-  properties.set("Nullable", configuration.nullable === false ? "disable" : "enable");
-  properties.set("ImplicitUsings", configuration.implicitUsings === true ? "enable" : "disable");
-  properties.set(
-    "LangVersion",
-    configuration.languageDialect === "csharp14" ? "14.0" : "preview",
-  );
-  properties.set("OutputType", configuration.outputType);
-  if (configuration.memorySafetyRules === "preview") {
-    properties.set("Features", "updated-memory-safety-rules");
-  }
-  if (configuration.publishAot !== undefined) {
-    properties.set("PublishAot", configuration.publishAot ? "true" : "false");
-  }
-  for (const [name, value] of Object.entries(configuration.properties).sort(
-    ([left], [right]) => left.localeCompare(right, "en"),
-  )) {
-    if (targetOwnedProjectProperties.has(name)) {
-      diagnostics.push(projectDiagnostic(
-        "CSHARP_PROJECT_PROPERTY_OWNERSHIP_INVALID",
-        `C# target property '${name}' is target-owned and must use its dedicated target option.`,
-        [`target.project.property=${name}`],
-      ));
-      continue;
-    }
-    properties.set(name, String(value));
-  }
-  return Object.freeze([...properties.entries()].map(([name, value]) =>
-    Object.freeze({ name, value })));
 }
 
 type RuntimeReferenceResult =

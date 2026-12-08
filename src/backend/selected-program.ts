@@ -1,14 +1,19 @@
 import { hostDiagnosticCode } from "@tsonic/host";
 import type { TargetHandoff } from "@tsonic/host";
+import { resolve } from "node:path";
+import { isCsharpTargetOption, selectedCsharpOutputConfiguration } from "../options/csharp-target-options.js";
 import type { DotnetReflectionTypeDataProvider } from "../providers/native/reflection/provider.js";
 import { tryCsharpNamespace } from "../target-model/names/identifiers.js";
-import { materializeSelectedSource } from "./emission/materialize.js";
+import { csharpAssemblyName, csharpProjectProperties } from "../target-model/project/settings.js";
+import type { CsharpProjectFile } from "./artifact-model/project/model.js";
+import { materializeSelectedOutput } from "./emission/materialize.js";
 import { planScalarProgram } from "./planner/host-program/scalar-program.js";
 
 type SelectedSourceOrigin = Extract<ReturnType<typeof planScalarProgram>, { readonly kind: "unsupported" }>["origin"];
 
 const unsupported = "CSHARP_UNSUPPORTED_SELECTED_OPERATION";
 const invalidNamespace = "CSHARP_PROJECT_NAMESPACE_INVALID";
+const invalidOption = "CSHARP_PROJECT_OPTION_INVALID";
 
 function refuseCsharp(code: string, message: string, origin: SelectedSourceOrigin): ReturnType<TargetHandoff> {
   return { kind: "refused", diagnostics: [{
@@ -19,15 +24,41 @@ function refuseCsharp(code: string, message: string, origin: SelectedSourceOrigi
   }] };
 }
 
-export function createSelectedCsharpReceiver(reflection: DotnetReflectionTypeDataProvider | null): TargetHandoff {
+export function createSelectedCsharpReceiver(reflection: DotnetReflectionTypeDataProvider | null,
+  paths: { readonly projectDirectory: string; readonly targetOutputRoot: string }): TargetHandoff {
   return (program, options) => {
     let namespace: string | null = null;
     for (const [key, value] of options.fields) {
-      if (key !== "namespace") return refuseCsharp(unsupported, `C# scalar emission does not support target option '${key}'.`, null);
+      if (!isCsharpTargetOption(key) || key === "providerReferences")
+        return refuseCsharp(unsupported, `C# selected emission cannot bind target option '${key}'.`, null);
+      if (key !== "namespace") continue;
       const name = typeof value === "string" ? tryCsharpNamespace(value) : undefined;
       if (name === undefined) return refuseCsharp(invalidNamespace, "C# target namespace must be a dot-separated C# identifier path.", null);
       namespace = name;
     }
+    let configuration;
+    try {
+      configuration = selectedCsharpOutputConfiguration(options, paths.projectDirectory, paths.targetOutputRoot);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      return refuseCsharp(invalidOption, error.message, null);
+    }
+    const assemblyName = csharpAssemblyName(configuration.assemblyName ?? "TsonicGenerated");
+    if (assemblyName === undefined)
+      return refuseCsharp("CSHARP_PROJECT_ASSEMBLY_NAME_INVALID", "C# target assemblyName must be a file-safe .NET assembly name.", null);
+    const forbidden: string[] = [];
+    const properties = csharpProjectProperties(configuration, name => forbidden.push(name));
+    if (forbidden.length !== 0) return refuseCsharp("CSHARP_PROJECT_PROPERTY_OWNERSHIP_INVALID",
+      `C# target property '${forbidden[0]}' is target-owned and must use its dedicated target option.`, null);
+    if (configuration.project.kind === "generated" && configuration.outputType === "Exe")
+      return refuseCsharp(unsupported, "C# selected emission needs an executable entry point before it can generate an executable project.", null);
+    const project: CsharpProjectFile | null = configuration.project.kind === "user-owned" ? null : {
+      sdk: "Microsoft.NET.Sdk", path: `${assemblyName}.csproj`, properties, runtimeProjects: [],
+      references: configuration.references.map(reference => reference.kind === "project"
+        ? { ...reference, include: resolve(paths.projectDirectory, reference.include) }
+        : reference.kind === "assembly" && reference.hintPath !== undefined
+          ? { ...reference, hintPath: resolve(paths.projectDirectory, reference.hintPath) } : reference),
+    };
     const plan = planScalarProgram(program, reflection, namespace);
     if (plan.kind === "unsupported") return refuseCsharp(unsupported, `C# scalar emission does not support ${plan.operation}.`, plan.origin);
     if (plan.kind === "provider-refused") {
@@ -40,6 +71,6 @@ export function createSelectedCsharpReceiver(reflection: DotnetReflectionTypeDat
         arguments: [], related: [], fix: null,
       }] };
     }
-    return { kind: "ok", value: materializeSelectedSource({ path: "Module.cs", unit: plan.syntax }), diagnostics: [] };
+    return { kind: "ok", value: materializeSelectedOutput({ path: "Module.cs", unit: plan.syntax }, project), diagnostics: [] };
   };
 }
