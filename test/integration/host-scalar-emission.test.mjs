@@ -475,6 +475,58 @@ export function read(${formal}): boolean { return ${adapter.sourceName}<${implem
     error => error.status !== 0 && /\bCS0311\b/u.test(error.stdout));
 });
 
+test("an inherited native overload retains its original declaring slot through the exposed receiver", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-inherited-native-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace InheritedFixture;
+public class Base { public virtual bool Select(bool value) => value; }
+public class Link : Base { }
+public class Derived : Link { public bool Select(string value) => false; }
+public sealed class Override : Derived { public override bool Select(bool value) => !value; }
+public sealed class Peer { public bool Select(bool value) => false; }
+`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const result = await compileReflectedSource(`
+import { type Derived, type Peer } from "@tsonic/dotnet/InheritedFixture.js";
+export function read(value: Derived, select: boolean): boolean { return value.Select(select); }
+export function peer(value: Peer, select: boolean): boolean { return value.Select(select); }`, ["read", "peer"],
+  (program, options, reflection) => {
+    const providerOf = name => {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const [call] = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
+      const { api, completion } = call.callee.resolution.decision;
+      return program.index.signatures.find(row => row.kind === "api-signature" && row.definition === api.declaration
+        && row.signature === completion.signature).provider;
+    };
+    const exposed = providerOf("read");
+    const unrelated = providerOf("peer");
+    const { module, exportId, memberId, signatureId } = exposed;
+    const inherited = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
+    assert.equal(inherited.length, 1);
+    const [selected] = inherited;
+    assert.match(exportId, /::InheritedFixture\.Derived$/u);
+    assert.equal(selected.inheritedReceiver, exportId);
+    assert.match(selected.targetBinding.id, /::InheritedFixture\.Base$/u);
+    assert.equal(selected.targetMember.declaringType.id, selected.targetBinding.id);
+    assert.deepEqual(reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId,
+      unrelated.exportId, unrelated.memberId, signatureId), []);
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /\(\(global::InheritedFixture\.Base\)local\d+\)\.Select\(local\d+\)/u);
+  assert.equal(runNative(artifact, `
+    System.Console.Write($"{Module.read(new InheritedFixture.Derived(), true)}:");
+    System.Console.Write($"{Module.read(new InheritedFixture.Override(), true)}:");
+    System.Console.Write(Module.peer(new InheritedFixture.Peer(), true));`, { reference: assembly }), "True:False:False");
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });

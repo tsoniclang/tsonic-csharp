@@ -36,7 +36,8 @@ export interface ScalarBodyNames {
 
 export type ScalarCallTarget =
   | { readonly kind: "invoke"; readonly member: CsharpExpression }
-  | { readonly kind: "receiver-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[] }
+  | { readonly kind: "receiver-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[];
+      readonly declaringReceiver?: CsharpTypeNode }
   | { readonly kind: "event"; readonly member: CsharpExpression; readonly action: "add" | "remove" };
 
 type Refused = { readonly kind: "unsupported"; readonly origin: Origin; readonly operation: string };
@@ -521,7 +522,9 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
           const receiver = end.receiver === null ? null : operandOf(body, types, names, end.receiver);
           if (receiver === null) return refuse(end.origin, "native instance receiver transport");
           expression = { kind: "InvocationExpression", arguments: arguments_, callee: {
-            kind: "SimpleMemberAccessExpression", receiver, name: target.name,
+            kind: "SimpleMemberAccessExpression", name: target.name,
+            receiver: target.declaringReceiver === undefined ? receiver
+              : { kind: "ParenthesizedExpression", expression: { kind: "CastExpression", type: target.declaringReceiver, expression: receiver } },
             ...(target.typeArguments.length === 0 ? {} : { typeArguments: target.typeArguments }),
           } };
         } else if (end.receiver !== null) return refuse(end.origin, "scalar direct call transfer");

@@ -3,7 +3,6 @@ import { isAbsolute } from "node:path";
 import type {
   ExtensionDiagnostic,
   ProviderDeclarationMaterialization,
-  ProviderDeclarationModel,
 } from "@tsonic/tsts";
 import type { NativeNominalHoldingOf, NativeResultLocationOf } from "@tsonic/host";
 import type {
@@ -454,7 +453,8 @@ export function createDotnetReflectionTypeDataProvider(
     getModule(specifier: string, context: DotnetProviderDeclarationContext): DotnetProviderModuleResult {
       return loadModule(specifier, context);
     },
-    recordVirtualDeclarationModel(model: ProviderDeclarationModel, elapsedMs: number): void {
+    recordVirtualDeclarationModel(model, inherited, elapsedMs): void {
+      targetBindingIndex.rememberInheritedSignatures(model, inherited);
       const startedAt = performance.now();
       const declarationCount = countProviderVirtualDeclarations(model);
       const declarationBytes = JSON.stringify(model).length;

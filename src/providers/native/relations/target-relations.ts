@@ -36,6 +36,7 @@ export interface DotnetTargetMemberProjection {
   readonly targetBinding: CsharpTargetBindingFact;
   readonly targetMember: CsharpTargetMember;
   readonly sourceReceiverParameterIndex?: number;
+  readonly inheritedReceiver?: string;
 }
 
 export interface DotnetTargetFunctionProjection extends DotnetTargetMemberProjection {

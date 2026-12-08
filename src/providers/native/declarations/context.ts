@@ -10,11 +10,20 @@ import type {
 
 export interface DotnetProviderDeclarationModelOptions {
   readonly providerModuleId?: string;
+  readonly recordInheritedSignature?: (signature: DotnetInheritedSignature) => void;
   readonly resolveModule?: (
     specifier: string,
     requestedExports: readonly string[],
     materialization: ProviderDeclarationMaterialization,
   ) => DotnetModuleModel | undefined;
+}
+
+export interface DotnetInheritedSignature {
+  readonly exportId: string;
+  readonly memberId: string;
+  readonly signatureId: string;
+  readonly declaringExportId: string;
+  readonly declaringMemberId: string;
 }
 
 export interface DotnetDeclarationContext {
@@ -23,6 +32,7 @@ export interface DotnetDeclarationContext {
   readonly typesBySourceName: ReadonlyMap<string, DotnetTypeDeclaration>;
   readonly sourceMembersByTargetId: Map<string, readonly ProviderMemberDeclaration[]>;
   readonly resolveModule?: DotnetProviderDeclarationModelOptions["resolveModule"];
+  readonly recordInheritedSignature?: DotnetProviderDeclarationModelOptions["recordInheritedSignature"];
 }
 
 export function createDotnetDeclarationContext(
@@ -37,6 +47,7 @@ export function createDotnetDeclarationContext(
       .map((declaration) => [declaration.sourceName, declaration])),
     sourceMembersByTargetId: new Map(),
     ...(options.resolveModule !== undefined ? { resolveModule: options.resolveModule } : {}),
+    ...(options.recordInheritedSignature === undefined ? {} : { recordInheritedSignature: options.recordInheritedSignature }),
   };
 }
 

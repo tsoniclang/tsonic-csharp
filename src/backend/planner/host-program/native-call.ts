@@ -168,7 +168,9 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
   for (const projection of projections) {
     const { targetMember } = projection;
     if ((targetMember.static === true) !== (instance === null)) continue;
-    if (instance !== null && (targetMember.declaringType === undefined || !matchesNativeNominal(instance, targetMember.declaringType))) continue;
+    if (instance !== null && (targetMember.declaringType === undefined || !matchesNativeNominal(instance, targetMember.declaringType)
+      && (projection.inheritedReceiver !== instance.identity || projection.targetBinding.kind !== "class"
+        || targetMember.declaringType.kind !== "target-named" || targetMember.declaringType.id !== projection.targetBinding.id))) continue;
     if (!matchesScalarAbi(index, body, call, signature, targetMember, targetMember.typeParameters ?? [], arguments_, reflection, nominal)) continue;
     if (match !== null) return null;
     match = projection;
@@ -180,8 +182,13 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
   const name = tryCsharpIdentifier(targetMember.targetName);
   if (name === undefined) return null;
   const invocation = targetMember.csharpInvocation;
-  if (instance !== null) return invocation !== undefined || declaresNativeConstraints(targetMember.typeParameters ?? [])
-    ? null : { kind: "receiver-invoke", name, typeArguments: arguments_.map(argument => argument.syntax) };
+  if (instance !== null) {
+    if (invocation !== undefined || declaresNativeConstraints(targetMember.typeParameters ?? [])) return null;
+    const receiver = match.inheritedReceiver === undefined ? undefined : csharpQualifiedStaticOwner(targetMember.declaringType);
+    if (match.inheritedReceiver !== undefined && receiver === undefined) return null;
+    return { kind: "receiver-invoke", name, typeArguments: arguments_.map(argument => argument.syntax),
+      ...(receiver === undefined ? {} : { declaringReceiver: receiver }) };
+  }
   const receiver = csharpQualifiedStaticOwner(targetMember.declaringType);
   if (receiver === undefined) return null;
   if (invocation !== undefined) {

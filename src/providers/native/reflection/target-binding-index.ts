@@ -5,6 +5,8 @@ import type {
 import type {
   DotnetModuleModel,
 } from "../model/index.js";
+import type { ProviderDeclarationModel } from "@tsonic/tsts";
+import type { DotnetInheritedSignature } from "../declarations/context.js";
 import {
   dotnetExportToTargetBinding,
 } from "../model/index.js";
@@ -29,6 +31,7 @@ import type {
 
 export interface DotnetTargetBindingIndex extends DotnetTargetRelationLookup {
   readonly rememberModule: (module: DotnetModuleModel, request: DotnetProviderCacheRequest) => void;
+  readonly rememberInheritedSignatures: (model: ProviderDeclarationModel, inherited: readonly DotnetInheritedSignature[]) => void;
   readonly getQualifiedNominal: (moduleSpecifier: string, exportId: string) => TargetBindingFact | undefined;
   readonly getByTargetId: (targetId: string) => TargetBindingFact | undefined;
   readonly getUniqueByMetadataName: (metadataName: string) => TargetBindingFact | undefined;
@@ -153,8 +156,27 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
     return merged;
   }
 
+  function rememberInheritedSignatures(model: ProviderDeclarationModel, inherited: readonly DotnetInheritedSignature[]): void {
+    if (inherited.length === 0) return;
+    const qualified = sourceSignaturesByModule.get(model.providerModuleId) ?? new Map<string, DotnetTargetMemberProjection[]>();
+    const exposed = new Map(model.exports.map(declaration => [declaration.id, declaration]));
+    for (const row of inherited) {
+      const member = exposed.get(row.exportId)?.members?.find(member => member.id === row.memberId);
+      if (member?.kind !== "method" || member.static === true || member.signatures?.some(signature => signature.id === row.signatureId) !== true) continue;
+      const declaring = signatureProjectionsByProviderId.get(providerSignatureProjectionKey(row.declaringMemberId, row.signatureId));
+      const exact = declaring?.filter(candidate => candidate.targetBinding.id === row.declaringExportId
+        && candidate.targetMember.static !== true && candidate.sourceReceiverParameterIndex === undefined);
+      const projection = exact?.[0];
+      if (exact?.length !== 1 || projection === undefined) continue;
+      const key = providerSignatureProjectionKey(row.exportId, providerSignatureProjectionKey(row.memberId, row.signatureId));
+      rememberProjection(qualified, key, { ...projection, inheritedReceiver: row.exportId });
+    }
+    if (qualified.size > 0) sourceSignaturesByModule.set(model.providerModuleId, qualified);
+  }
+
   return {
     rememberModule,
+    rememberInheritedSignatures,
     getQualifiedNominal(moduleSpecifier, exportId) {
       return sourceNominalsByModule.get(moduleSpecifier)?.has(exportId) === true ? targetBindingsByTargetId.get(exportId) : undefined;
     },
