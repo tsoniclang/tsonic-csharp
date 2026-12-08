@@ -23,6 +23,7 @@ type Decision = Extract<Call["callee"], { readonly kind: "direct" }>["resolution
 type Candidate = Extract<Index["signatures"][number], { readonly kind: "api-signature" }>;
 type Type = Body["result"];
 type Signature = Index["types"]["signatures"][number];
+type Field = Extract<Extract<Body["places"][number]["base"], { readonly kind: "place" }>["projection"], { readonly kind: "field" }>;
 type NativeMember = DotnetTargetMemberProjection["targetMember"];
 type NativeCallForwarder = (member: NativeMember, arguments_: readonly CsharpTypeNode[],
   create: (name: string) => CsharpMethodDeclaration | undefined) => CsharpExpression | null;
@@ -30,8 +31,9 @@ type NativeForwardingTarget =
   | { readonly kind: "declaring-type" | "constrained-slot"; readonly declaring: TargetTypeRef;
       readonly methodStart: number; readonly name: string }
   | { readonly kind: "construction"; readonly declaring: TargetTypeRef };
-type NativeCallees = {
+type NativeMembers = {
   readonly callee: (body: Body, call: Call, decision: Decision) => ScalarCallTarget | null;
+  readonly field: (member: Field, receiver: Type, storage: Type) => string | null;
   readonly forwarders: () => Iterable<CsharpMethodDeclaration>;
 };
 type ForwardingScope = {
@@ -107,8 +109,8 @@ function matchesNativeValue(index: Index, source: Type, native: TargetTypeRef, r
   return returnsVoid || returned !== undefined && matches(signature.result, returned);
 }
 
-export function selectedNativeCalls(index: Index, reflection: DotnetReflectionTypeDataProvider, nominal: SelectedNominalOf,
-  scope: ForwardingScope, admitReferences: () => boolean): NativeCallees {
+export function selectedNativeMembers(index: Index, reflection: DotnetReflectionTypeDataProvider, nominal: SelectedNominalOf,
+  scope: ForwardingScope, admitReferences: () => boolean): NativeMembers {
   const byDeclaration = new Map<Candidate["definition"], Map<string, Candidate | null>>();
   for (const record of index.signatures) {
     if (record.kind !== "api-signature" || record.provider === null || record.bindings.kind !== "instantiated") continue;
@@ -120,6 +122,29 @@ export function selectedNativeCalls(index: Index, reflection: DotnetReflectionTy
   const methods = new Map<string, CsharpMethodDeclaration>();
   return {
     forwarders: () => methods.values(),
+    field({ member, provider }, receiver, storage) {
+      const { decision } = member;
+      if (decision.location.kind !== "data" || decision.primary === null || member.getter !== null || member.setter !== null
+        || decision.read !== storage && decision.write !== storage || provider === undefined) return null;
+      const term = index.types.terms[receiver];
+      const instance = term?.kind === "declared" ? nominal(term) : null;
+      if (instance === null) return null;
+      const projections = reflection.qualifiedMember(provider);
+      const [projection] = projections;
+      if (projections.length !== 1 || projection === undefined || projection.targetBinding.id !== instance.identity
+        || (projection.targetBinding.kind === "struct" ? "in-place" : "by-reference") !== decision.location.receiver) return null;
+      const { targetMember } = projection;
+      if (targetMember.kind !== "field" || decision.key.kind !== "text" || decision.key.value !== targetMember.sourceName
+        || targetMember.static === true || targetMember.parameters.length !== 0
+        || (targetMember.typeParameters?.length ?? 0) !== 0 || targetMember.declaringType === undefined
+        || targetMember.returnType === undefined || decision.write !== null && targetMember.readonly === true
+        || !directNativeMember(targetMember)) return null;
+      const bindings = nativeArgumentTypes(projection.targetBinding.typeParameters ?? [], instance.source.arguments);
+      if (bindings === null) return null;
+      const matches = nativeValueMatch(index, reflection, nominal, bindings);
+      if (!matchesNativeNominal(instance, targetMember.declaringType, matches) || !matches(storage, targetMember.returnType)) return null;
+      return admitReferences() ? tryCsharpIdentifier(targetMember.targetName) ?? null : null;
+    },
     callee(body, call, decision) {
       const signatures = byDeclaration.get(decision.api.declaration);
       if (signatures === undefined) return null;

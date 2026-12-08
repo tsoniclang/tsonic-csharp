@@ -875,6 +875,68 @@ export function distinct(value: string): Box<string> { return open<string>(value
     { reference: assembly }), "True:False:True");
 });
 
+test("a selected native field updates its actual reference or in-place cell", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-native-field-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace FieldFixture;
+public class Shared<T> {
+    public T Field;
+    public T Peer;
+    public readonly T ReadOnly;
+    public Shared(T input) { Field = input; Peer = input; ReadOnly = input; }
+}
+public struct Cell<T> {
+    public T Field;
+}
+`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const imports = 'import { type Shared, type Cell } from "@tsonic/dotnet/FieldFixture.js";';
+  const result = await compileReflectedSource(`${imports}
+export function shared(value: Shared<boolean>, next: boolean): boolean { value.Field = next; return value.Field; }
+export function copied(value: Cell<boolean>, next: boolean): boolean { value.Field = next; return value.Field; }
+export function peer(value: Shared<boolean>): boolean { return value.Peer; }
+`, ["shared", "copied", "peer"], (program, options, reflection) => {
+    const fields = program.modules.flatMap(module => module.bodies).flatMap(row => row.kind !== "selected" ? []
+      : row.mir.places.flatMap(place => place.base.kind === "place" && place.base.projection.kind === "field"
+        ? [place.base.projection] : []));
+    assert.deepEqual(fields.map(field => field.member.decision.location.receiver).sort(),
+      ["by-reference", "by-reference", "by-reference", "in-place", "in-place"]);
+    assert.equal("nativeFields" in program.index, false);
+    assert.equal(fields.some(field => field.provider?.memberId.endsWith("#ReadOnly")), false);
+    const actual = fields.find(field => field.provider?.exportId.endsWith("::FieldFixture.Shared`1")
+      && field.provider.memberId.endsWith("#Field"));
+    assert.equal(actual !== undefined, true);
+    const peer = fields.find(field => field.provider?.exportId === actual.provider.exportId
+      && field.provider?.memberId.endsWith("#Peer"));
+    assert.equal(peer !== undefined, true);
+    const receiver = createSelectedCsharpReceiver(reflection, selectedPaths);
+    const crossed = receiver({ ...program, modules: program.modules.map(module => ({ ...module, bodies: module.bodies.map(row => {
+      if (row.kind !== "selected") return row;
+      return { ...row, mir: { ...row.mir, places: row.mir.places.map(place => place.base.kind === "place" && place.base.projection === actual
+        ? { ...place, base: { ...place.base, projection: { ...actual, provider: peer.provider } } } : place) } };
+    }) })) }, options);
+    assert.equal(crossed.kind, "refused");
+    assert.equal(crossed.diagnostics[0]?.code.rendered, "CSHARP_UNSUPPORTED_SELECTED_OPERATION");
+    return receiver(program, options);
+  }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.equal(runNative(result.value.artifacts[0], `
+    var shared = new FieldFixture.Shared<bool>(false);
+    var cell = new FieldFixture.Cell<bool>();
+    System.Console.Write($"{Module.shared(shared, true)}:{shared.Field}:{shared.Peer}:{Module.copied(cell,true)}:{cell.Field}");
+  `, { reference: assembly }), "True:True:False:True:False");
+  const refused = await compileReflectedSource(`${imports}
+export function crossed(value: Shared<boolean>): void { value.Field = unresolved; }`, ["crossed"],
+  () => assert.fail("An invalid source field operand must not reach emission"), [assembly]);
+  assert.equal(refused.kind, "refused");
+  assert.equal(refused.diagnostics[0]?.code.rendered, "TS2304");
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });

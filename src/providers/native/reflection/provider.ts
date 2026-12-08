@@ -134,6 +134,7 @@ export interface DotnetReflectionTypeDataProvider extends DotnetTypeDataProvider
   readonly nominalHoldingOf: NativeNominalHoldingOf;
   readonly resultLocationOf: NativeResultLocationOf;
   qualifiedNominalBinding(declaration: Parameters<NativeNominalHoldingOf>[0]): TargetBindingFact | undefined;
+  qualifiedMember(declaration: Parameters<NativeResultLocationOf>[0]): readonly DotnetTargetMemberProjection[];
   qualifiedMemberSignatures(moduleSpecifier: string, providerModuleId: string, exportId: string, memberId: string,
     signatureId: string): readonly DotnetTargetMemberProjection[];
   qualifiedFunctionSignatures(moduleSpecifier: string, providerModuleId: string, exportId: string,
@@ -423,6 +424,12 @@ export function createDotnetReflectionTypeDataProvider(
   const typeDataProvider: DotnetReflectionTypeDataProvider = {
     identity: providerIdentity,
     qualifiedNominalBinding,
+    qualifiedMember(declaration) {
+      if (declaration.memberId === null || declaration.signatureId !== null
+        || qualifiedNominalBinding({ ...declaration.module, exportId: declaration.exportId }) === undefined) return [];
+      return targetBindingIndex.getTargetMembersForProviderMember(declaration.memberId)
+        .filter(candidate => candidate.targetBinding.id === declaration.exportId);
+    },
     nominalHoldingOf(declaration) {
       const binding = qualifiedNominalBinding(declaration);
       return binding?.kind === "class" || binding?.kind === "interface" ? "by-reference" : binding?.kind === "struct" ? "in-place" : null;

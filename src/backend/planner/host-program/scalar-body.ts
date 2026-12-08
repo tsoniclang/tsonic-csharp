@@ -30,6 +30,8 @@ type Origin = MirBlock["origin"];
 
 export interface ScalarBodyNames {
   readonly nominal: SelectedNominalOf;
+  readonly field: (projection: Extract<Extract<MirPlace["base"], { readonly kind: "place" }>["projection"],
+    { readonly kind: "field" }>, receiver: Type, storage: Type) => string | null;
   readonly staticField: (definition: Extract<MirPlace["base"], { readonly kind: "static" }>["definition"]) => CsharpExpression | null;
   readonly callee: (call: Call, provided: number) => ScalarCallTarget | null;
   readonly entry: (instance: Extract<PublishedBody, { readonly kind: "selected" }>["instance"], provided: number) => CsharpExpression | null;
@@ -205,6 +207,13 @@ function placeOf(body: MirBody, types: Types, names: ScalarBodyNames, id: MirPla
   const { base } = place;
   if (base.kind === "local") return name(localName(base.local));
   if (base.kind === "static") return names.staticField(base.definition);
+  if (base.kind === "place" && base.projection.kind === "field" && base.place < id) {
+    const parent = body.places[base.place];
+    const field = parent === undefined ? null : names.field(base.projection, parent.storage, place.storage);
+    if (field === null) return null;
+    const receiver = placeOf(body, types, names, base.place, access);
+    return receiver === null ? null : { kind: "SimpleMemberAccessExpression", receiver, name: field };
+  }
   const selected = checkedOptionalSource(body, types, id);
   if (selected === null || types.terms[place.storage]?.kind === "pointer") return selected;
   if (access === "location") return null;
