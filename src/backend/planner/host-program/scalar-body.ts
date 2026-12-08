@@ -35,6 +35,7 @@ export interface ScalarBodyNames {
 
 export type ScalarCallTarget =
   | { readonly kind: "invoke"; readonly member: CsharpExpression }
+  | { readonly kind: "receiver-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[] }
   | { readonly kind: "event"; readonly member: CsharpExpression; readonly action: "add" | "remove" };
 
 type Refused = { readonly kind: "unsupported"; readonly origin: Origin; readonly operation: string };
@@ -464,7 +465,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
         ...yes !== next && no !== next ? [jump(no)] : []], successors: [yes, no] };
     }
     case "call": {
-      if (end.receiver !== null || end.unwind.kind !== "escape") return refuse(end.origin, "scalar direct call transfer");
+      if (end.unwind.kind !== "escape") return refuse(end.origin, "scalar direct call transfer");
       const arguments_: CsharpArgument[] = [];
       if (end.callee.kind === "body") for (const capture of end.callee.captures) {
         const byReference = capture.capture === "captured-location";
@@ -495,13 +496,22 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
       if (indirect && omitted) return refuse(end.origin, "scalar indirect argument omission");
       let expression: CsharpExpression;
       if (end.callee.kind === "indirect") {
+        if (end.receiver !== null) return refuse(end.origin, "scalar indirect receiver");
         const callee = operandOf(body, types, names, end.callee.operand);
         if (callee === null) return refuse(end.origin, "scalar indirect callee");
         expression = { kind: "InvocationExpression", callee, arguments: arguments_ };
       } else {
         const target = names.callee(end, provided);
         if (target === null) return refuse(end.origin, "scalar direct callee");
-        if (target.kind === "event") {
+        if (target.kind === "receiver-invoke") {
+          const receiver = end.receiver === null ? null : operandOf(body, types, names, end.receiver);
+          if (receiver === null) return refuse(end.origin, "native instance receiver transport");
+          expression = { kind: "InvocationExpression", arguments: arguments_, callee: {
+            kind: "SimpleMemberAccessExpression", receiver, name: target.name,
+            ...(target.typeArguments.length === 0 ? {} : { typeArguments: target.typeArguments }),
+          } };
+        } else if (end.receiver !== null) return refuse(end.origin, "scalar direct call transfer");
+        else if (target.kind === "event") {
           const [handler] = arguments_;
           if (handler === undefined || arguments_.length !== 1 || handler.passing !== undefined || end.destination !== null)
             return refuse(end.origin, "native event handler transport");

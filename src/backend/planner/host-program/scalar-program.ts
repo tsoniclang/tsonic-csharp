@@ -8,7 +8,7 @@ import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { planScalarBody, scalarType } from "./scalar-body.js";
 import type { ScalarBodyPlan } from "./scalar-body.js";
-import { selectedNativeStaticCalls } from "./native-static-call.js";
+import { selectedNativeCalls } from "./native-call.js";
 import { selectedNativeNominals } from "./native-nominal.js";
 
 type Body = Extract<HostProgram["modules"][number]["bodies"][number], { readonly kind: "selected" }>;
@@ -106,7 +106,7 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
   const rejected = (failure: Rejected): ScalarProgramPlan => referenceFailure === undefined
     ? failure : { kind: "provider-refused", origin: failure.origin, diagnostic: referenceFailure };
   const nominal = selectedNativeNominals(index, reflection, admitReferences);
-  const native = reflection === null ? null : selectedNativeStaticCalls(index, reflection, nominal, {
+  const native = reflection === null ? null : selectedNativeCalls(index, reflection, nominal, {
     newName: () => available("native", used), qualify: member,
   }, admitReferences);
   const candidates = new Map<string, ReadonlyMap<number, Candidate>>();

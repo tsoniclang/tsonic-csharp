@@ -550,6 +550,62 @@ export function peer(value: Peer): Peer { return value; }
   `, { reference: assembly }), "True:True:True");
 });
 
+test("a selected native instance method uses the saved receiver and CLR virtual dispatch", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-instance-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace InstanceFixture;
+public class Token {
+    public bool Flag;
+    public virtual bool Set(bool value) { Flag = value; return Flag; }
+    public bool Set(object value) { Flag = false; return false; }
+}
+public sealed class Derived : Token {
+    public override bool Set(bool value) { Flag = !value; return Flag; }
+}
+`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const source = `
+import type { Token } from "@tsonic/dotnet/InstanceFixture.js";
+export function set(value: Token, flag: boolean): boolean { return value.Set(flag); }
+export function change(value: Token, other: Token, flag: boolean): boolean {
+  let current: Token = value;
+  return current.Set((current = other, flag));
+}
+`;
+  const result = await compileReflectedSource(source, ["set", "change"], (program, options, reflection) => {
+    const entry = program.index.initialization.external.find(row => row.name === "change");
+    const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const [call] = body.mir.blocks.map(block => block.terminator).filter(row => row.kind === "call" && row.receiver !== null && row.callee.kind === "direct");
+    assert.equal(call.callee.kind, "direct");
+    assert.equal(call.callee.resolution.activation, null);
+    assert.equal(call.receiver.kind, "place");
+    const { base, storage } = body.mir.places[call.receiver.place];
+    assert.equal(body.mir.locals[base.local].role.kind, "temporary");
+    const [self] = call.callee.resolution.decision.implementationBindings.selfBindings;
+    assert.equal(self.type, storage);
+    assert.equal(call.arguments.length, 1);
+    assert.equal(call.unwind.kind, "escape");
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /local\d+\.Set\(local\d+\)/u);
+  assert.doesNotMatch(artifact.text, /\b(?:new|unsafe)\b/u);
+  assert.equal(runNative(artifact, `using System;
+    var token = new InstanceFixture.Token();
+    var derived = new InstanceFixture.Derived();
+    Console.Write($"{Module.set(token, true)}:{token.Flag}:{Module.set(derived, true)}:{derived.Flag}:");
+    var original = new InstanceFixture.Token();
+    var replacement = new InstanceFixture.Token();
+    Console.Write($"{Module.change(original, replacement, true)}:{original.Flag}:{replacement.Flag}");
+  `, { reference: assembly }), "True:True:False:False:True:True:False");
+});
+
 test("native event add and remove consume the same delegate without wrapping or omission", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
