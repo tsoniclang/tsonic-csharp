@@ -1,7 +1,7 @@
 import type { HostProgram } from "@tsonic/host";
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
 import type {
-  CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode,
+  CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode,
 } from "../../target-ast/roslyn/index.js";
 
 type PublishedBody = HostProgram["modules"][number]["bodies"][number];
@@ -98,6 +98,18 @@ function assignment(destination: CsharpExpression, value: CsharpExpression): Csh
   } };
 }
 
+function signedComparisonToken(operator: string): CsharpBinaryOperatorToken | null {
+  switch (operator) {
+    case "==": case "===": return { kind: "EqualsEqualsToken" };
+    case "!=": case "!==": return { kind: "ExclamationEqualsToken" };
+    case "<": return { kind: "LessThanToken" };
+    case "<=": return { kind: "LessThanEqualsToken" };
+    case ">": return { kind: "GreaterThanToken" };
+    case ">=": return { kind: "GreaterThanEqualsToken" };
+    default: return null;
+  }
+}
+
 function scalarStatement(statement: MirStatement, body: MirBody, types: Types, names: ScalarBodyNames): CsharpStatement | Refused | null {
   if (statement.kind === "storage-live" || statement.kind === "storage-dead") return null;
   if (statement.kind !== "assign") return refuse(statement.origin, statement.kind);
@@ -116,16 +128,19 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   if (value.kind !== "binary") return refuse(statement.origin, value.kind);
   const decision = value.operation.decision;
   const operation = decision.operation;
-  const operator = operation.kind === "native-operator" ? operation.operator : null;
-  if (decision.execution.kind !== "pure" || operation.kind !== "native-operator" ||
-    (operation.carrier !== "int32" && operation.carrier !== "int64") ||
-    (operator !== "+" && operator !== "<")) return refuse(statement.origin, "binary operation");
+  if (decision.execution.kind !== "pure") return refuse(statement.origin, "binary operation");
+  const signedScalar = (carrier: string): boolean => carrier === "int32" || carrier === "int64";
+  const wrappingAdd = operation.kind === "native-operator" && signedScalar(operation.carrier) && operation.operator === "+";
+  const comparison = operation.kind === "native-operator" && signedScalar(operation.carrier) ||
+    operation.kind === "mixed-integer-comparison" && signedScalar(operation.left) && signedScalar(operation.right)
+    ? signedComparisonToken(operation.operator) : null;
+  const operatorToken: CsharpBinaryOperatorToken | null = wrappingAdd ? { kind: "PlusToken" } : comparison;
+  if (operatorToken === null) return refuse(statement.origin, "binary operation");
   const left = operandOf(body, types, names, value.left);
   const right = operandOf(body, types, names, value.right);
   if (left === null || right === null) return refuse(statement.origin, "binary operands");
-  const expression: CsharpExpression = { kind: "BinaryExpression", left, right,
-    operatorToken: { kind: operator === "+" ? "PlusToken" : "LessThanToken" } };
-  return assignment(destination, operator === "+" ? { kind: "UncheckedExpression", expression } : expression);
+  const expression: CsharpExpression = { kind: "BinaryExpression", left, right, operatorToken };
+  return assignment(destination, wrappingAdd ? { kind: "UncheckedExpression", expression } : expression);
 }
 
 function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBodyNames,

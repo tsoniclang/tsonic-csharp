@@ -201,6 +201,25 @@ Console.WriteLine(double.IsNaN(Module.numericValue(double.NaN)));`);
   assert.equal(observed, "True:False:5\nTrue\nTrue");
 });
 
+test("the C# receiver compares selected int and long operands without floating rounding or truncation", async () => {
+  const result = await compileSource(`
+export function equal(value:int):boolean { let actual=1; return value===actual; }
+export function huge(value:int):boolean { let actual=4294967296; return actual===value; }
+export function before(value:int):boolean { let actual=1; return value<actual; }
+export function different(value:int):boolean { let actual=0; return actual!==value; }
+`, ["equal", "huge", "before", "different"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /public static bool equal\(int local\d+\)/u);
+  assert.match(artifact.text, /long local\d+;/u);
+  assert.match(artifact.text, /local\d+ == local\d+/u);
+  assert.match(artifact.text, /local\d+ != local\d+/u);
+  assert.doesNotMatch(artifact.text, /\bdouble\b|\(int\)/u);
+  const output = runNative(artifact, `
+System.Console.WriteLine($"{Module.equal(1)}:{Module.equal(0)}:{Module.huge(0)}:{Module.before(int.MinValue)}:{Module.before(1)}:{Module.different(-1)}:{Module.different(0)}");`);
+  assert.equal(output, "True:False:False:True:False:True:False");
+});
+
 test("the C# receiver uses eager scalar dependencies in the completed Host module order", async () => {
   const program = `
 import { read } from "./values.js";
