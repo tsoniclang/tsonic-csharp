@@ -6,6 +6,7 @@ import { csharpArgumentPassing } from "../../../target-model/types/argument-pass
 import { csharpManagedDelegateName } from "../../../target-model/types/delegates.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
+import { selectedMemberExpression } from "../types/native-forwarding.js";
 import type { SelectedNominalOf } from "./native-nominal.js";
 import type {
   CsharpArgument, CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode,
@@ -38,7 +39,10 @@ export type ScalarCallTarget =
   | { readonly kind: "invoke"; readonly member: CsharpExpression; readonly defaults?: readonly CsharpArgument[] }
   | { readonly kind: "receiver-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[];
       readonly declaringReceiver?: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
-  | { readonly kind: "event"; readonly member: CsharpExpression; readonly action: "add" | "remove" };
+  | { readonly kind: "static-member"; readonly receiver: CsharpTypeNode; readonly name: string;
+      readonly invocation: { readonly operation: "property-get" } |
+        { readonly operation: "property-set" | "event-add" | "event-remove"; readonly valueParameterIndex: 0 };
+      readonly discarded: CsharpTypeNode | null };
 
 type Refused = { readonly kind: "unsupported"; readonly origin: Origin; readonly operation: string };
 
@@ -518,7 +522,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
       } else {
         const target = names.callee(end, provided);
         if (target === null) return refuse(end.origin, "scalar direct callee");
-        if (target.kind !== "event" && target.defaults !== undefined) arguments_.push(...target.defaults);
+        if (target.kind !== "static-member" && target.defaults !== undefined) arguments_.push(...target.defaults);
         if (target.kind === "receiver-invoke") {
           const receiver = end.receiver === null ? null : operandOf(body, types, names, end.receiver);
           if (receiver === null) return refuse(end.origin, "native instance receiver transport");
@@ -529,12 +533,13 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
             ...(target.typeArguments.length === 0 ? {} : { typeArguments: target.typeArguments }),
           } };
         } else if (end.receiver !== null) return refuse(end.origin, "scalar direct call transfer");
-        else if (target.kind === "event") {
-          const [handler] = arguments_;
-          if (handler === undefined || arguments_.length !== 1 || handler.passing !== undefined || end.destination !== null)
-            return refuse(end.origin, "native event handler transport");
-          expression = { kind: "AssignmentExpression", left: target.member, right: handler.expression,
-            operatorToken: { kind: target.action === "add" ? "PlusEqualsToken" : "MinusEqualsToken" } };
+        else if (target.kind === "static-member") {
+          const selected = selectedMemberExpression(target.receiver, target.name, [], arguments_, target.invocation);
+          if (selected === undefined || target.invocation.operation !== "property-get" && end.destination !== null)
+            return refuse(end.origin, "native static member transport");
+          if (target.discarded !== null) return transfer(end.next, [{ kind: "LocalDeclarationStatement",
+            name: `ignoredNative${block.id}`, type: target.discarded, initializer: selected }]);
+          expression = selected;
         } else expression = { kind: "InvocationExpression", callee: target.member, arguments: arguments_ };
       }
       const destination = end.destination === null ? null : placeOf(body, types, names, end.destination, "location");

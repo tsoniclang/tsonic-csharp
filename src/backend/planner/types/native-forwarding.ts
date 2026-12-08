@@ -65,7 +65,8 @@ export function nativeForwardingMethod(
 
 export function selectedMemberExpression(
   receiver: CsharpExpression, name: string, typeArguments: readonly CsharpTypeNode[],
-  args: readonly CsharpArgument[], invocation: Extract<CsharpTargetInvocation, { readonly kind: "static-member" }> | undefined,
+  args: readonly CsharpArgument[], invocation: Pick<Extract<CsharpTargetInvocation, { readonly kind: "static-member" }>,
+    "operation" | "valueParameterIndex"> | undefined,
 ): CsharpExpression | undefined {
   const access: CsharpExpression = { kind: "SimpleMemberAccessExpression", receiver, name,
     ...(typeArguments.length === 0 ? {} : { typeArguments }) };

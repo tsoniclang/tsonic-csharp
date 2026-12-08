@@ -682,6 +682,69 @@ export function invalid(value: Item<string>): Item<boolean> { return Api.Keep(va
   assert.equal(wrongArgument.diagnostics[0]?.code.rendered, "TS2345");
 });
 
+test("qualified generic static adapters preserve native cells and forward opaque immutable results", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-static-owner-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace StaticOwnerFixture;
+public static class Slot<T> {
+    public static T Field = default!;
+    public static int Reads;
+    public static T Observed { get { ++Reads; return Field; } }
+    public static T Echo<U>(T value, U received) { Field = value; return Field; }
+}
+public static class Api {
+    public static string? Maybe(bool present) => present ? "ready" : null;
+    public static bool Accept(string? value) => value == "ready";
+}
+`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const { getCompleteDotnetModule } = await import("../fixtures/dotnet-provider/dotnet-provider.helpers.mjs");
+  const { createDotnetReflectionTypeDataProvider } = await import("../helpers/dotnet-reflection-provider.mjs");
+  const specifier = "@tsonic/dotnet/StaticOwnerFixture.js";
+  const provider = createDotnetReflectionTypeDataProvider({ references: [assembly] });
+  const module = getCompleteDotnetModule(provider, specifier);
+  const owner = module.exports.find(row => row.kind === "type" && row.metadataName === "StaticOwnerFixture.Slot`1");
+  assert.ok(owner);
+  const adapters = module.exports.filter(row => row.kind === "function" && row.targetBindingId === owner.targetId);
+  const getter = adapters.find(row => row.targetName === "Field" && row.signatures[0].parameters.length === 0);
+  const setter = adapters.find(row => row.targetName === "Field" && row.signatures[0].parameters.length === 1);
+  const observed = adapters.find(row => row.targetName === "Observed");
+  const echo = adapters.find(row => row.targetName === "Echo");
+  assert.ok(getter && setter && observed && echo);
+  const result = await compileReflectedSource(`
+import { Api, ${getter.sourceName}, ${setter.sourceName}, ${observed.sourceName}, ${echo.sourceName} } from "${specifier}";
+export function read(value: boolean, text: string): boolean {
+    ${setter.sourceName}<string>(text);
+    ${observed.sourceName}<string>();
+    return ${echo.sourceName}<boolean, string>(value, ${getter.sourceName}<string>());
+}
+export function stored(): string { return ${getter.sourceName}<string>(); }
+export function forward(present: boolean): boolean { return Api.Accept(Api.Maybe(present)); }
+function through(value: string | undefined): boolean { return Api.Accept(value); }
+export function nested(present: boolean): boolean { return through(Api.Maybe(present)); }
+`, ["read", "stored", "forward", "nested"], (program, options, reflection) => {
+    for (const adapter of [getter, setter, observed, echo]) {
+      const row = program.index.signatures.find(row => row.kind === "api-signature" && row.provider?.exportId === adapter.targetId);
+      assert.equal(row.provider.signatureId, adapter.signatures[0].sourceId);
+    }
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /global::StaticOwnerFixture\.Slot<string>\.Field = local\d+;/u);
+  assert.match(artifact.text, /string ignoredNative\d+ = global::StaticOwnerFixture\.Slot<string>\.Observed;/u);
+  assert.match(artifact.text, /global::StaticOwnerFixture\.Slot<TNative0>\.Echo<TNative1>\(argument0, argument1\)/u);
+  assert.equal(runNative(artifact, `
+    System.Console.Write($"{Module.read(true, "kept")}:{StaticOwnerFixture.Slot<bool>.Field}:{Module.stored()}:");
+    System.Console.Write($"{StaticOwnerFixture.Slot<string>.Reads}:{Module.forward(true)}:{Module.forward(false)}:{Module.nested(true)}:{Module.nested(false)}");
+  `, { reference: assembly, nullable: true }), "True:True:kept:1:True:False:True:False");
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });

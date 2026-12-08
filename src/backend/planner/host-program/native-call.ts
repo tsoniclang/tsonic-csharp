@@ -25,8 +25,8 @@ type Signature = Index["types"]["signatures"][number];
 type NativeMember = DotnetTargetMemberProjection["targetMember"];
 type NativeCallForwarder = (member: NativeMember, arguments_: readonly CsharpTypeNode[],
   create: (name: string) => CsharpMethodDeclaration | undefined) => CsharpExpression | null;
-type NativeForwardingTarget = { readonly kind: "declaring-type"; readonly receiver: CsharpTypeNode; readonly name: string }
-  | { readonly kind: "constrained-slot"; readonly contract: TargetTypeRef; readonly methodStart: number; readonly name: string };
+type NativeForwardingTarget = { readonly kind: "declaring-type" | "constrained-slot"; readonly declaring: TargetTypeRef;
+  readonly methodStart: number; readonly name: string };
 type NativeCallees = {
   readonly callee: (body: Body, call: Call, decision: Decision) => ScalarCallTarget | null;
   readonly forwarders: () => Iterable<CsharpMethodDeclaration>;
@@ -164,7 +164,7 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
     const projections = reflection.qualifiedFunctionSignatures(module.moduleSpecifier, module.providerModuleId, exportId, signatureId);
     const [projection] = projections;
     return projections.length !== 1 || projection === undefined ? null
-      : selectedConstrainedSlot(index, body, call, signature, projection, arguments_, reflection, nominal, forward);
+      : selectedStaticAdapter(index, body, call, signature, projection, arguments_, reflection, nominal, forward);
   }
   const projections = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
   let match: DotnetTargetMemberProjection | null = null;
@@ -188,8 +188,9 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
   }
   if (match === null) return null;
   const { targetMember } = match;
+  const declaring = targetMember.declaringType;
   if (match.sourceReceiverParameterIndex !== undefined || !directMethod(targetMember)
-    || targetMember.declaringType === undefined) return null;
+    || declaring === undefined) return null;
   const defaults = nativeDefaults(index, call, signature, targetMember, nominal);
   if (defaults === null) return null;
   const name = tryCsharpIdentifier(targetMember.targetName);
@@ -197,23 +198,23 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
   const invocation = targetMember.csharpInvocation;
   if (instance !== null) {
     if (invocation !== undefined || declaresNativeConstraints(targetMember.typeParameters ?? [])) return null;
-    const receiver = match.inheritedReceiver === undefined ? undefined : csharpQualifiedStaticOwner(targetMember.declaringType);
+    const receiver = match.inheritedReceiver === undefined ? undefined : csharpQualifiedStaticOwner(declaring);
     if (match.inheritedReceiver !== undefined && receiver === undefined) return null;
     return { kind: "receiver-invoke", name, typeArguments: arguments_.map(argument => argument.syntax),
       ...(receiver === undefined ? {} : { declaringReceiver: receiver }), ...(defaults === undefined ? {} : { defaults }) };
   }
-  const receiver = csharpQualifiedStaticOwner(targetMember.declaringType);
+  const receiver = csharpQualifiedStaticOwner(declaring);
   if (receiver === undefined) return null;
   if (invocation !== undefined) {
     if (invocation.kind !== "native-event-add" && invocation.kind !== "native-event-remove" || invocation.handlerParameterIndex !== 0
       || signature.parameters.length !== 1 || arguments_.length !== 0 || call.destination !== null) return null;
-    return { kind: "event", action: invocation.kind === "native-event-add" ? "add" : "remove",
-      member: { kind: "SimpleMemberAccessExpression", receiver, name } };
+    return { kind: "static-member", receiver, name, discarded: null,
+      invocation: { operation: invocation.kind === "native-event-add" ? "event-add" : "event-remove", valueParameterIndex: 0 } };
   }
   const typeArguments = arguments_.map(argument => argument.syntax);
   const member = declaresNativeConstraints(targetMember.typeParameters ?? [])
     ? forward(targetMember, typeArguments, generated => forwardStaticMember(generated, targetMember, targetMember.typeParameters ?? [],
-      { kind: "declaring-type", receiver, name }))
+      { kind: "declaring-type", declaring, methodStart: 0, name }))
     : { kind: "SimpleMemberAccessExpression", receiver, name, ...(typeArguments.length === 0 ? {} : { typeArguments }) } satisfies CsharpExpression;
   return member === null ? null : { kind: "invoke", member, ...(defaults === undefined ? {} : { defaults }) };
 }
@@ -224,20 +225,22 @@ function directMethod(member: NativeMember): boolean {
     && (member.csharpArtifactRequirements?.length ?? 0) === 0 && member.csharpBinaryExecutionDriver === undefined;
 }
 
-function selectedConstrainedSlot(index: Index, body: Body, call: Call, signature: Signature,
+function selectedStaticAdapter(index: Index, body: Body, call: Call, signature: Signature,
   projection: DotnetTargetFunctionProjection, arguments_: readonly MethodArgument[], reflection: DotnetReflectionTypeDataProvider,
   nominal: SelectedNominalOf, forward: NativeCallForwarder): ScalarCallTarget | null {
   const { targetMember, targetBinding, bindingTypeParameters, methodTypeParameters, invocationTypeParameters } = projection;
   const invocation = targetMember.csharpInvocation;
   const declaring = targetMember.declaringType;
   const method = tryCsharpIdentifier(targetMember.targetName);
-  if (!directMethod(targetMember) || targetMember.static !== true || targetBinding.kind !== "interface"
+  if (!directMethod(targetMember) || targetMember.static !== true
     || declaring?.kind !== "target-named" || declaring.id !== targetBinding.id || method === undefined
     || invocation?.kind !== "static-member"
     || invocation.operation !== "call" && invocation.operation !== "property-get" && invocation.operation !== "property-set"
-    || invocation.receiver.kind !== "invocation-type-argument" || invocation.receiver.index !== 0
-    || invocationTypeParameters.length !== 1 || projection.selectedTypeParameterCount !== arguments_.length
+    || projection.selectedTypeParameterCount !== arguments_.length
     || projection.sourceReceiverParameterIndex !== undefined) return null;
+  const dispatch = invocation.receiver.kind === "invocation-type-argument";
+  if (dispatch ? invocation.receiver.index !== 0 || invocationTypeParameters.length !== 1 || targetBinding.kind !== "interface"
+    : invocation.receiver.kind !== "declaring-type" || invocationTypeParameters.length !== 0) return null;
   const declaringBinders = targetBinding.typeParameters ?? [];
   const methodBinders = targetMember.typeParameters ?? [];
   if (declaringBinders.length !== bindingTypeParameters.length || methodBinders.length !== methodTypeParameters.length) return null;
@@ -253,13 +256,23 @@ function selectedConstrainedSlot(index: Index, body: Body, call: Call, signature
   }
   if (actual.length !== arguments_.length) return null;
   const binders = [...declaringBinders, ...methodBinders];
-  const bindings = nativeArgumentTypes(binders, actual.slice(0, -1).map(argument => argument.type));
+  const bindings = nativeArgumentTypes(binders, actual.slice(0, binders.length).map(argument => argument.type));
   if (bindings === null || !matchesScalarAbi(body, call, signature, targetMember, nativeValueMatch(index, reflection, nominal, bindings))) return null;
   const defaults = nativeDefaults(index, call, signature, targetMember, nominal);
   if (defaults === null) return null;
+  if (!dispatch && invocation.operation !== "call") {
+    if (defaults !== undefined || methodBinders.length !== 0 || targetMember.csharpReturnPassing !== undefined) return null;
+    const receiver = csharpQualifiedStaticOwner(declaring, actual.map(argument => argument.syntax));
+    if (receiver === undefined) return null;
+    if (invocation.operation === "property-set") return invocation.valueParameterIndex === 0
+      ? { kind: "static-member", receiver, name: method, discarded: null, invocation: { operation: "property-set", valueParameterIndex: 0 } } : null;
+    const discarded = call.destination === null ? scalarType(index.types, signature.result, nominal) : null;
+    return invocation.valueParameterIndex !== undefined || call.destination === null && discarded === null ? null
+      : { kind: "static-member", receiver, name: method, discarded, invocation: { operation: "property-get" } };
+  }
   const member = forward(targetMember, actual.map(argument => argument.syntax), generated =>
     forwardStaticMember(generated, targetMember, binders,
-      { kind: "constrained-slot", contract: declaring, methodStart: declaringBinders.length, name: method }));
+      { kind: dispatch ? "constrained-slot" : "declaring-type", declaring, methodStart: declaringBinders.length, name: method }));
   return member === null ? null : { kind: "invoke", member, ...(defaults === undefined ? {} : { defaults }) };
 }
 
@@ -282,16 +295,18 @@ function forwardStaticMember(name: string, member: NativeMember, binders: readon
     arguments_.push({ kind: "Argument", expression: { kind: "IdentifierName", name }, ...mode });
   }
   const typeArguments: CsharpTypeNode[] = typeParameters.map(({ name }) => ({ kind: "IdentifierName", name }));
-  let receiver: CsharpTypeNode;
-  if (target.kind === "declaring-type") receiver = target.receiver;
+  let receiver: CsharpTypeNode | undefined;
+  if (target.kind === "declaring-type")
+    receiver = csharpQualifiedStaticOwner(target.declaring, typeArguments.slice(0, target.methodStart));
   else {
-    const contract = csharpTypeFromTargetTypeRef(target.contract, names);
+    const contract = csharpTypeFromTargetTypeRef(target.declaring, names);
     if (contract === undefined) return undefined;
     const dispatch = "TDispatch";
     typeParameters.push({ name: dispatch, constraints: [{ kind: "TypeConstraint", type: contract }] });
     receiver = { kind: "IdentifierName", name: dispatch };
   }
-  const suppliedTypes = target.kind === "declaring-type" ? typeArguments : typeArguments.slice(target.methodStart);
+  if (receiver === undefined) return undefined;
+  const suppliedTypes = typeArguments.slice(target.methodStart);
   const invocation = member.csharpInvocation;
   const expression = selectedMemberExpression(receiver, target.name, suppliedTypes, arguments_,
     invocation?.kind === "static-member" ? invocation : undefined);
