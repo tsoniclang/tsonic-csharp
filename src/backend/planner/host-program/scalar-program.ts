@@ -1,7 +1,7 @@
 import type { HostProgram } from "@tsonic/host";
-import type { CsharpCompilationUnit, CsharpExpression, CsharpStatement, CsharpTypeMember } from "../../target-ast/roslyn/index.js";
+import type { CsharpCompilationUnit, CsharpExpression, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
-import { planScalarBody, scalarTypeSpelling } from "./scalar-body.js";
+import { planScalarBody, scalarType } from "./scalar-body.js";
 import type { ScalarBodyPlan } from "./scalar-body.js";
 
 type Body = Extract<HostProgram["modules"][number]["bodies"][number], { readonly kind: "selected" }>;
@@ -72,20 +72,20 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
     candidates.set(body.instance.body, { name: exterior ?? available("body", used), body, exposed: exterior !== undefined });
   }
 
-  const definitions = new Map<Definition, { readonly name: string; readonly type: string }>();
+  const definitions = new Map<Definition, { readonly name: string; readonly storage: Body["mir"]["result"]; readonly type: CsharpTypeNode }>();
   for (const body of ready.values()) {
     for (const place of body.mir.places) {
       if (place.base.kind !== "static") continue;
       const declaration = place.base.definition;
       if (!ownedDefinitions.has(declaration)) return declined("foreign static storage", place.origin);
-      const native = scalarTypeSpelling(index.types, place.storage);
-      if (native === null || native === "void") return declined("scalar static storage", place.origin);
       const prior = definitions.get(declaration);
       if (prior !== undefined) {
-        if (prior.type !== native) return declined("conflicting scalar static storage", place.origin);
+        if (prior.storage !== place.storage) return declined("conflicting scalar static storage", place.origin);
         continue;
       }
-      definitions.set(declaration, { name: available("field", used), type: native });
+      const type = scalarType(index.types, place.storage);
+      if (type === null || type.kind === "PredefinedType" && type.name === "void") return declined("scalar static storage", place.origin);
+      definitions.set(declaration, { name: available("field", used), storage: place.storage, type });
     }
   }
 
@@ -125,8 +125,8 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
   if (startup.length === 0) return declined("selected scalar module initialization");
   const members: CsharpTypeMember[] = [];
   for (const field of definitions.values()) members.push({
-    kind: "FieldDeclaration", name: field.name, modifiers: ["private", "static"],
-    type: { kind: "PredefinedType", name: field.type },
+    kind: "FieldDeclaration", name: field.name, modifiers: field.type.kind === "PointerType" ? ["private", "static", "unsafe"] : ["private", "static"],
+    type: field.type,
   });
   members.push({ kind: "StaticConstructorDeclaration", name: moduleClass, body: { kind: "Block", statements: startup } });
   for (const [identity, row] of candidates) {
@@ -142,7 +142,8 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
 }
 
 function method(candidate: Candidate, plan: LocalPlan): CsharpTypeMember {
+  const access = candidate.exposed ? "public" : "private";
   return { kind: "MethodDeclaration", name: candidate.name,
-    modifiers: [candidate.exposed ? "public" : "private", "static"],
+    modifiers: plan.unsafe ? [access, "static", "unsafe"] : [access, "static"],
     returnType: plan.returnType, parameters: plan.parameters, body: plan.block };
 }

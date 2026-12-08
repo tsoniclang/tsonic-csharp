@@ -25,7 +25,8 @@ export interface ScalarBodyNames {
 type Refused = { readonly kind: "unsupported"; readonly origin: Origin; readonly operation: string };
 
 export type ScalarBodyPlan =
-  | { readonly kind: "complete"; readonly parameters: readonly CsharpParameter[]; readonly returnType: CsharpTypeNode; readonly block: CsharpBlock }
+  | { readonly kind: "complete"; readonly parameters: readonly CsharpParameter[]; readonly returnType: CsharpTypeNode;
+      readonly block: CsharpBlock; readonly unsafe: boolean }
   | Refused;
 
 const name = (value: string): CsharpExpression => ({ kind: "IdentifierName", name: value });
@@ -35,12 +36,29 @@ const jump = (target: MirBlock["id"]): CsharpStatement => ({ kind: "GotoStatemen
 const content = (statements: readonly CsharpStatement[]): CsharpBlock => ({ kind: "Block", statements });
 const refuse = (origin: Origin, operation: string): Refused => ({ kind: "unsupported", origin, operation });
 
-export function scalarTypeSpelling(types: Types, type: Type): string | null {
+function scalarTypeSpelling(types: Types, type: Type): string | null {
   const term = types.terms[type];
   if (term?.kind === "intrinsic" && term.intrinsic === "void") return "void";
   if (term?.kind !== "primitive" || term.primitive !== "bool" && term.primitive !== "int32" && term.primitive !== "int64") return null;
   const render = csharpSourcePrimitiveCsharpRender(term.primitive);
   return render.kind === "predefined" ? render.name : null;
+}
+
+export function scalarType(types: Types, type: Type): CsharpTypeNode | null {
+  let current = type;
+  let levels = 0;
+  for (;;) {
+    const term = types.terms[current];
+    if (term?.kind !== "pointer") break;
+    if (levels === types.terms.length) return null;
+    levels += 1;
+    current = term.pointee;
+  }
+  const spelling = scalarTypeSpelling(types, current);
+  if (spelling === null) return null;
+  let syntax: CsharpTypeNode = { kind: "PredefinedType", name: spelling };
+  for (; levels > 0; levels -= 1) syntax = { kind: "PointerType", pointee: syntax };
+  return syntax;
 }
 
 function constant(types: Types, row: MirConstant): CsharpExpression | null {
@@ -144,6 +162,26 @@ function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBo
       return [destination === null ? { kind: "ExpressionStatement", expression } : assignment(destination, expression),
         ...end.next === next ? [] : [jump(end.next)]];
     }
+    case "invoke": {
+      const { operation } = end.operation.decision;
+      if ((operation.kind !== "pointer-read" && operation.kind !== "pointer-write") || end.unwind.kind !== "none")
+        return refuse(end.origin, "scalar invocation");
+      const [address, value] = end.operands;
+      const pointer = address === undefined ? null : operandOf(body, types, names, address);
+      if (pointer === null) return refuse(end.origin, "pointer operand");
+      const location: CsharpExpression = { kind: "PrefixUnaryExpression", operatorToken: { kind: "AsteriskToken" }, operand: pointer };
+      let statement: CsharpStatement;
+      if (operation.kind === "pointer-read") {
+        const destination = end.destination === null ? null : placeOf(body, names, end.destination);
+        if (destination === null) return refuse(end.origin, "pointer read result");
+        statement = assignment(destination, location);
+      } else {
+        const supplied = value === undefined ? null : operandOf(body, types, names, value);
+        if (supplied === null) return refuse(end.origin, "pointer store operand");
+        statement = assignment(location, supplied);
+      }
+      return [statement, ...end.next === next ? [] : [jump(end.next)]];
+    }
     default: return refuse(end.origin, end.kind);
   }
 }
@@ -155,14 +193,15 @@ export function planScalarBody(body: MirBody, signature: Signature, types: Types
   if (body.entries.length !== 1 || signature.parameters.length !== entry.provided ||
     signature.typeParameters.length !== 0 || signature.kind !== "call" || signature.receiver !== null)
     return refuse(header.origin, "scalar call signature");
-  const result = scalarTypeSpelling(types, signature.result);
+  const result = scalarType(types, signature.result);
   if (result === null || signature.result !== body.result) return refuse(header.origin, "scalar return type");
   const formals = new Map<number, CsharpParameter>();
   const variables: CsharpStatement[] = [];
+  let unsafe = result.kind === "PointerType";
   for (const local of body.locals) {
-    const native = scalarTypeSpelling(types, local.storage);
-    if (native === null || native === "void") return refuse(local.origin, "scalar local carrier");
-    const type: CsharpTypeNode = { kind: "PredefinedType", name: native };
+    const type = scalarType(types, local.storage);
+    if (type === null || type.kind === "PredefinedType" && type.name === "void") return refuse(local.origin, "scalar local carrier");
+    unsafe ||= type.kind === "PointerType";
     if (local.role.kind === "parameter" && local.mode === "by-value") {
       const formal = signature.parameters[local.role.index];
       if (formal?.kind !== "required" || formal.passing !== "by-value" || formal.type !== local.storage)
@@ -190,6 +229,7 @@ export function planScalarBody(body: MirBody, signature: Signature, types: Types
     }
     const end = scalarEnd(block.terminator, body, types, names, body.blocks[index + 1]?.id);
     if ("kind" in end) return end;
+    unsafe ||= block.terminator.kind === "invoke";
     emitted.push(...end);
     for (const row of end) {
       if (row.kind === "GotoStatement") targets.add(row.label);
@@ -204,5 +244,5 @@ export function planScalarBody(body: MirBody, signature: Signature, types: Types
     if (!targets.has(label(id))) variables.push(...rows);
     else variables.push({ kind: "LabeledStatement", name: label(id), statement: { kind: "Block", body: content(rows) } });
   }
-  return { kind: "complete", parameters, returnType: { kind: "PredefinedType", name: result }, block: content(variables) };
+  return { kind: "complete", parameters, returnType: result, block: content(variables), unsafe };
 }

@@ -60,19 +60,66 @@ async function compileSource(text, entries, handoff, options = defaultOptions, {
   } } }, handoff);
 }
 
-function runNative(artifact, driver) {
+function runNative(artifact, driver, allowUnsafe = false) {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-scalar-emission-"));
   writeFileSync(resolve(project, artifact.path), artifact.text);
   writeFileSync(resolve(project, "Test.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
 <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
+<AllowUnsafeBlocks>${allowUnsafe}</AllowUnsafeBlocks>
 <TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup></Project>`);
   writeFileSync(resolve(project, "Program.cs"), driver);
   return execFileSync("dotnet", ["run", "--configuration", "Release", "--nologo", "--disable-build-servers"], {
     cwd: project, encoding: "utf8", env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" },
   }).trim();
 }
+
+test("the C# receiver emits the Host's selected pointer operations with no runtime permission call", async () => {
+  const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
+  const { installedMemoryInput, installedUnsafeMarker } = await import(fixtureFiles("front/native-memory.mjs"));
+  const fixture = await loadFrontFixture();
+  const permission = installedUnsafeMarker(fixture);
+  const source = `
+    import { grant as permit } from "native:permissions";
+    import { type Ptr, load, store } from "native-memory";
+    export function update(pointer:Ptr<boolean>, value:boolean):boolean {
+      permit(); store(pointer, value); return load(pointer);
+    }
+    export function read(pointer:Ptr<boolean>):boolean {
+      return permit(load(pointer));
+    }
+  `;
+  const input = installedMemoryInput(fixture, source, ["update", "read"], permission);
+  const result = compilePreparedTarget(input, emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /public static unsafe bool update\(bool\* local\d+, bool local\d+\)/u);
+  assert.match(artifact.text, /\*local\d+ = local\d+;/u);
+  assert.match(artifact.text, /local\d+ = \*local\d+;/u);
+  assert.doesNotMatch(artifact.text, /\b(?:permit|grant|store|load)\(/u);
+  const driver = `using System;
+public class Entry {
+    public static unsafe void Main() {
+        bool cell = false;
+        Console.WriteLine($"{Module.update(&cell, true)}:{Module.read(&cell)}:{cell}");
+        Console.WriteLine($"{Module.update(&cell, false)}:{Module.read(&cell)}:{cell}");
+    }
+}`;
+  assert.equal(runNative(artifact, driver, true), "True:True:True\nFalse:False:False");
+  assert.throws(() => runNative(artifact, driver), error => error.status !== 0 && /CS0227/u.test(String(error.stdout)));
+  let receiverCalls = 0;
+  const denied = installedMemoryInput(fixture,
+    source.replace("permit(); store(pointer, value); return load(pointer);", "store(pointer, value); return permit(load(pointer));"),
+    ["update"], permission);
+  const refusal = compilePreparedTarget(denied, (...args) => {
+    receiverCalls += 1;
+    return emitScalarTarget(...args);
+  });
+  assert.equal(refusal.kind, "refused");
+  assert.equal(receiverCalls, 0);
+  assert.deepEqual(refusal.diagnostics.map(row => row.code.rendered), ["TSONIC_UNSAFE_CONTEXT_REQUIRED"]);
+});
 
 test("the scalar C# planner consumes a genuine Host program and preserves integer laws in a checked project", async () => {
   const result = await compileSource(`
