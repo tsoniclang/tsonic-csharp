@@ -108,6 +108,11 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     const selected = operandOf(body, types, names, value.operand);
     return selected === null ? refuse(statement.origin, "assignment operand") : assignment(destination, selected);
   }
+  if (value.kind === "address-of") {
+    const operand = placeOf(body, names, value.place);
+    return operand === null ? refuse(statement.origin, "native address location") : assignment(destination,
+      { kind: "PrefixUnaryExpression", operatorToken: { kind: "AmpersandToken" }, operand });
+  }
   if (value.kind !== "binary") return refuse(statement.origin, value.kind);
   const decision = value.operation.decision;
   const operation = decision.operation;

@@ -91,6 +91,7 @@ export type CsharpAssignmentOperatorToken =
   | { readonly kind: "GreaterThanGreaterThanGreaterThanEqualsToken" };
 
 export type CsharpPrefixUnaryOperatorToken =
+  | { readonly kind: "AmpersandToken" }
   | { readonly kind: "AsteriskToken" }
   | { readonly kind: "PlusToken" }
   | { readonly kind: "MinusToken" }

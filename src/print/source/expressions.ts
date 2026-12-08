@@ -287,6 +287,8 @@ function printCsharpAssignmentOperatorToken(token: CsharpAssignmentOperatorToken
 
 function printCsharpPrefixUnaryOperatorToken(token: CsharpPrefixUnaryOperatorToken): string {
   switch (token.kind) {
+    case "AmpersandToken":
+      return "&";
     case "AsteriskToken":
       return "*";
     case "PlusToken":

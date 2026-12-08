@@ -121,6 +121,32 @@ public class Entry {
   assert.deepEqual(refusal.diagnostics.map(row => row.code.rendered), ["TSONIC_UNSAFE_CONTEXT_REQUIRED"]);
 });
 
+test("a copied native address changes the original local without a runtime provider call", async () => {
+  const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
+  const { installedMemoryInput, installedUnsafeMarker } = await import(fixtureFiles("front/native-memory.mjs"));
+  const fixture = await loadFrontFixture();
+  const source = `import { grant as permit } from "native:permissions";
+    import { type Ptr, address, store } from "native-memory";
+    export function update(flag:boolean,replacement:boolean):boolean {
+      permit();
+      let cell:boolean;
+      let saved:Ptr<boolean>;
+      let copy:Ptr<boolean>;
+      cell=flag;
+      saved=address(cell);
+      copy=saved;
+      store(copy,replacement);
+      return cell;
+    }`;
+  const result = compilePreparedTarget(installedMemoryInput(fixture, source, ["update"], installedUnsafeMarker(fixture)), emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /public static unsafe bool update\(bool local\d+, bool local\d+\)/u);
+  assert.match(artifact.text, /local\d+ = &local\d+;/u);
+  assert.doesNotMatch(artifact.text, /\b(?:permit|address|store)\(/u);
+  assert.equal(runNative(artifact, `System.Console.WriteLine($"{Module.update(false,true)}:{Module.update(true,false)}");`, true), "True:False");
+});
+
 test("the scalar C# planner consumes a genuine Host program and preserves integer laws in a checked project", async () => {
   const result = await compileSource(`
 export const answer = 42;
