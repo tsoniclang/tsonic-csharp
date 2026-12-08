@@ -1,5 +1,6 @@
 import type { HostProgram } from "@tsonic/host";
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
+import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import type {
   CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode,
 } from "../../target-ast/roslyn/index.js";
@@ -35,6 +36,9 @@ const label = (target: MirBlock["id"]): string => `block${target}`;
 const jump = (target: MirBlock["id"]): CsharpStatement => ({ kind: "GotoStatement", label: label(target) });
 const content = (statements: readonly CsharpStatement[]): CsharpBlock => ({ kind: "Block", statements });
 const refuse = (origin: Origin, operation: string): Refused => ({ kind: "unsupported", origin, operation });
+const systemType = (type: string): CsharpTypeNode => ({
+  kind: "AliasQualifiedName", alias: "global", name: qualifiedCsharpType("System", type),
+});
 
 function scalarTypeSpelling(types: Types, type: Type): string | null {
   const term = types.terms[type];
@@ -44,11 +48,21 @@ function scalarTypeSpelling(types: Types, type: Type): string | null {
   return render.kind === "predefined" ? render.name : null;
 }
 
+function optionalPointer(types: Types, type: Type): Type | null {
+  const term = types.terms[type];
+  return term?.kind === "optional" && types.terms[term.value]?.kind === "pointer" ? term.value : null;
+}
+
+function absenceType(types: Types, type: Type): boolean {
+  const term = types.terms[type];
+  return term?.kind === "intrinsic" && term.intrinsic === "absence";
+}
+
 export function scalarType(types: Types, type: Type): CsharpTypeNode | null {
   let current = type;
   let levels = 0;
   for (;;) {
-    const term = types.terms[current];
+    const term = types.terms[optionalPointer(types, current) ?? current];
     if (term?.kind !== "pointer") break;
     if (levels === types.terms.length) return null;
     levels += 1;
@@ -64,8 +78,12 @@ export function scalarType(types: Types, type: Type): CsharpTypeNode | null {
 function constant(types: Types, row: MirConstant): CsharpExpression | null {
   if (row.value.kind !== "literal") return null;
   const value = row.value.value;
+  if (value.kind === "absence") return optionalPointer(types, row.type) !== null || absenceType(types, row.type)
+    ? { kind: "LiteralExpression", value: null } : null;
   const carrier = scalarTypeSpelling(types, row.type);
-  if (value.kind === "boolean" && carrier === "bool") return { kind: "LiteralExpression", value: value.value };
+  const term = types.terms[row.type];
+  if (value.kind === "boolean" && (carrier === "bool" || term?.kind === "literal" && term.value.kind === "boolean"
+    && scalarTypeSpelling(types, term.base) === "bool")) return { kind: "LiteralExpression", value: value.value };
   if (value.kind !== "number" || value.value.denominator !== 1n ||
     (carrier !== "int" && carrier !== "long")) return null;
   const integer = value.value.numerator;
@@ -79,15 +97,25 @@ function constant(types: Types, row: MirConstant): CsharpExpression | null {
 
 type ScalarOperand = Extract<Terminator, { readonly kind: "switch" }>["operand"];
 
-function placeOf(body: MirBody, names: ScalarBodyNames, id: MirPlace["id"]): CsharpExpression | null {
+function checkedPointer(body: MirBody, types: Types, id: MirPlace["id"]): CsharpExpression | null {
+  const place = body.places[id];
+  if (place === undefined) return null;
+  const view = place.base;
+  if (view.kind !== "checked" || view.projection.kind !== "refined" || view.place >= id) return null;
+  const parent = body.places[view.place];
+  return parent?.base.kind === "local" && optionalPointer(types, parent.storage) === place.storage
+    ? name(localName(parent.base.local)) : null;
+}
+
+function placeOf(body: MirBody, types: Types, names: ScalarBodyNames, id: MirPlace["id"]): CsharpExpression | null {
   const base = body.places[id]?.base;
   if (base?.kind === "local") return name(localName(base.local));
   if (base?.kind === "static") return names.staticField(base.definition);
-  return null;
+  return checkedPointer(body, types, id);
 }
 
 function operandOf(body: MirBody, types: Types, names: ScalarBodyNames, operand: ScalarOperand): CsharpExpression | null {
-  if (operand.kind === "place") return placeOf(body, names, operand.place);
+  if (operand.kind === "place") return placeOf(body, types, names, operand.place);
   const row = body.constants[operand.constant];
   return row === undefined ? null : constant(types, row);
 }
@@ -113,7 +141,7 @@ function signedComparisonToken(operator: string): CsharpBinaryOperatorToken | nu
 function scalarStatement(statement: MirStatement, body: MirBody, types: Types, names: ScalarBodyNames): CsharpStatement | Refused | null {
   if (statement.kind === "storage-live" || statement.kind === "storage-dead") return null;
   if (statement.kind !== "assign") return refuse(statement.origin, statement.kind);
-  const destination = placeOf(body, names, statement.place);
+  const destination = placeOf(body, types, names, statement.place);
   if (destination === null) return refuse(statement.origin, "assignment location");
   const value = statement.value;
   if (value.kind === "use") {
@@ -121,9 +149,24 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     return selected === null ? refuse(statement.origin, "assignment operand") : assignment(destination, selected);
   }
   if (value.kind === "address-of") {
-    const operand = placeOf(body, names, value.place);
+    const operand = placeOf(body, types, names, value.place);
     return operand === null ? refuse(statement.origin, "native address location") : assignment(destination,
       { kind: "PrefixUnaryExpression", operatorToken: { kind: "AmpersandToken" }, operand });
+  }
+  if (value.kind === "convert") {
+    const { operation, execution } = value.operation.decision;
+    if (operation.kind !== "conversion" || operation.to !== value.to || execution.kind !== "pure" ||
+      operation.embedding.kind !== "conversion" || operation.embedding.check.kind !== "none")
+      return refuse(statement.origin, value.kind);
+    const { from, to, embedding } = operation;
+    const source = types.terms[from];
+    const target = optionalPointer(types, to);
+    const sameCarrier = embedding.conversion === "literal-fit" && source?.kind === "literal" &&
+      source.value.kind === "boolean" && source.base === to && scalarTypeSpelling(types, to) === "bool"
+      || target !== null && (embedding.conversion === "absence" && absenceType(types, from)
+        || embedding.conversion === "union-injection" && from === target);
+    const expression = sameCarrier ? operandOf(body, types, names, value.operand) : null;
+    return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
   }
   if (value.kind !== "binary") return refuse(statement.origin, value.kind);
   const decision = value.operation.decision;
@@ -134,7 +177,12 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   const comparison = operation.kind === "native-operator" && signedScalar(operation.carrier) ||
     operation.kind === "mixed-integer-comparison" && signedScalar(operation.left) && signedScalar(operation.right)
     ? signedComparisonToken(operation.operator) : null;
-  const operatorToken: CsharpBinaryOperatorToken | null = wrappingAdd ? { kind: "PlusToken" } : comparison;
+  const [firstType, secondType] = decision.operands;
+  const pointerPresence = operation.kind === "absence-test" && firstType !== undefined && secondType !== undefined &&
+    (optionalPointer(types, firstType) !== null && absenceType(types, secondType) ||
+      optionalPointer(types, secondType) !== null && absenceType(types, firstType));
+  const operatorToken: CsharpBinaryOperatorToken | null = wrappingAdd ? { kind: "PlusToken" }
+    : pointerPresence ? { kind: operation.negated ? "ExclamationEqualsToken" : "EqualsEqualsToken" } : comparison;
   if (operatorToken === null) return refuse(statement.origin, "binary operation");
   const left = operandOf(body, types, names, value.left);
   const right = operandOf(body, types, names, value.right);
@@ -177,7 +225,7 @@ function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBo
         arguments_.push({ kind: "Argument", expression });
       }
       const expression: CsharpExpression = { kind: "InvocationExpression", callee, arguments: arguments_ };
-      const destination = end.destination === null ? null : placeOf(body, names, end.destination);
+      const destination = end.destination === null ? null : placeOf(body, types, names, end.destination);
       if (end.destination !== null && destination === null) return refuse(end.origin, "scalar result location");
       return [destination === null ? { kind: "ExpressionStatement", expression } : assignment(destination, expression),
         ...end.next === next ? [] : [jump(end.next)]];
@@ -192,7 +240,7 @@ function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBo
       const location: CsharpExpression = { kind: "PrefixUnaryExpression", operatorToken: { kind: "AsteriskToken" }, operand: pointer };
       let statement: CsharpStatement;
       if (operation.kind === "pointer-read") {
-        const destination = end.destination === null ? null : placeOf(body, names, end.destination);
+        const destination = end.destination === null ? null : placeOf(body, types, names, end.destination);
         if (destination === null) return refuse(end.origin, "pointer read result");
         statement = assignment(destination, location);
       } else {
@@ -201,6 +249,19 @@ function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBo
         statement = assignment(location, supplied);
       }
       return [statement, ...end.next === next ? [] : [jump(end.next)]];
+    }
+    case "check": {
+      const pointer = checkedPointer(body, types, end.place);
+      if (pointer === null || end.unwind.kind !== "escape" && end.unwind.kind !== "abort")
+        return refuse(end.origin, "scalar presence check");
+      const failed: CsharpStatement = end.unwind.kind === "escape"
+        ? { kind: "ThrowStatement", expression: { kind: "ObjectCreationExpression",
+          type: systemType("NullReferenceException"), arguments: [] } }
+        : { kind: "ExpressionStatement", expression: { kind: "InvocationExpression",
+          callee: { kind: "SimpleMemberAccessExpression", receiver: systemType("Environment"), name: "FailFast" },
+          arguments: [{ kind: "Argument", expression: { kind: "LiteralExpression", value: "An absent native pointer was used." } }] } };
+      return [{ kind: "IfStatement", condition: { kind: "BinaryExpression", left: pointer, operatorToken: { kind: "EqualsEqualsToken" },
+        right: { kind: "LiteralExpression", value: null } }, thenBody: content([failed]) }, ...end.next === next ? [] : [jump(end.next)]];
     }
     default: return refuse(end.origin, end.kind);
   }

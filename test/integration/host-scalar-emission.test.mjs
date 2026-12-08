@@ -147,6 +147,54 @@ test("a copied native address changes the original local without a runtime provi
   assert.equal(runNative(artifact, `System.Console.WriteLine($"{Module.update(false,true)}:{Module.update(true,false)}");`, true), "True:False");
 });
 
+test("the optional pointer is one native cell and its absent branch does not dereference null", async () => {
+  const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
+  const { installedMemoryInput, installedUnsafeMarker } = await import(fixtureFiles("front/native-memory.mjs"));
+  const fixture = await loadFrontFixture();
+  const source = `
+    import { grant as permit } from "native:permissions";
+    import { type Ptr, load, store } from "native-memory";
+    export function update(pointer:Ptr<boolean>|undefined, value:boolean):boolean {
+      permit();
+      if (pointer === undefined) return false;
+      store(pointer, value);
+      return load(pointer);
+    }
+    export function present(pointer:Ptr<boolean>):Ptr<boolean>|undefined { return pointer; }
+    export function absent():Ptr<boolean>|undefined { return undefined; }
+    export function checked(pointer:Ptr<boolean>|undefined):boolean { return permit(load(pointer!)); }
+  `;
+  const input = installedMemoryInput(fixture, source, ["update", "present", "absent", "checked"], installedUnsafeMarker(fixture));
+  for (const absence of ["unwind", "abort"]) {
+    const selected = { ...input, snapshot: { ...input.snapshot,
+      nativeFacts: { ...input.snapshot.nativeFacts, absentAccessFailure: absence } } };
+    const result = compilePreparedTarget(selected, emitScalarTarget);
+    assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+    const [artifact] = result.value.artifacts;
+    assert.match(artifact.text, /public static unsafe bool update\(bool\* local\d+, bool local\d+\)/u);
+    assert.match(artifact.text, /local0 == null/u);
+    assert.match(artifact.text, /\*local0 = local1;/u);
+    assert.match(artifact.text, /local\d+ = \*local0;/u);
+    assert.match(artifact.text, absence === "unwind" ? /throw new .*NullReferenceException\(/u : /Environment.FailFast\(/u);
+    assert.doesNotMatch(artifact.text, /\b(?:permit|grant|store|load|Nullable)\(/u);
+    const driver = `using System;
+public class Entry {
+    public static unsafe void Main() {
+        bool cell = false;
+        Console.WriteLine($"{Module.update(null, true)}:{cell}");
+        Console.WriteLine($"{Module.update(&cell, true)}:{cell}");
+        Console.WriteLine($"{Module.present(&cell) == &cell}:{Module.absent() == null}");
+        Console.WriteLine(Module.@checked(&cell));
+        ${absence === "unwind" ? `try { Module.@checked(null); }
+        catch (NullReferenceException) { Console.WriteLine("absent unwound"); }` : ""}
+        Console.WriteLine($"{Module.update(&cell, false)}:{cell}");
+    }
+}`;
+    assert.equal(runNative(artifact, driver, true),
+      ["False:False", "True:True", "True:True", "True", ...absence === "unwind" ? ["absent unwound"] : [], "False:False"].join("\n"));
+  }
+});
+
 test("the scalar C# planner consumes a genuine Host program and preserves integer laws in a checked project", async () => {
   const result = await compileSource(`
 export const answer = 42;
