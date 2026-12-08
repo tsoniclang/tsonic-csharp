@@ -323,6 +323,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
         || source.value.kind === "string" && types.terms[carrier]?.kind === "string"
         || source.value.kind === "number" && scalarTypeSpelling(types, carrier) === "double");
     const sameCarrier = embedding.conversion === "literal-fit" && literalFitsCarrier(to)
+      || embedding.conversion === "callable" && source?.kind === "callable" && types.terms[to]?.kind === "callable"
       || target !== null && (embedding.conversion === "absence" && absenceType(types, from)
         || embedding.conversion === "union-injection" && (from === target || literalFitsCarrier(target)));
     const expression = sameCarrier ? operandOf(body, types, names, value.operand) : null;

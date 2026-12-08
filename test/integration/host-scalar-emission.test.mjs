@@ -411,6 +411,31 @@ export function notify(flag: boolean, action: (value: boolean) => void): void { 
   `), "False:True:True:3");
 });
 
+test("returning a supplied delegate through its equal native ABI preserves reference identity", async () => {
+  const source = `
+type Original = (original: boolean) => boolean;
+export function retain(code: Original): (result: boolean) => boolean { return code; }
+export function relay(code: Original, flag: boolean): boolean { return retain(code)(flag); }`;
+  const names = ["retain", "relay"];
+  const result = await compileReflectedSource(source, names, (program, options, reflection) => {
+    const entry = program.index.initialization.external.find(row => row.name === "retain");
+    const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const [copy] = body.mir.blocks.flatMap(block => block.statements).filter(statement => statement.kind === "assign" &&
+      statement.value.kind === "convert" && statement.value.operation.decision.operation.embedding?.conversion === "callable");
+    assert.notEqual(copy.value.operation.decision.operation.from, copy.value.to);
+    assert.equal(copy.value.operation.decision.execution.kind, "pure");
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.doesNotMatch(artifact.text, /\b(?:new|unsafe)\b|\.DynamicInvoke\b/u);
+  assert.equal(runNative(artifact, `using System;
+    int calls = 0;
+    Func<bool, bool> invert = value => { ++calls; return !value; };
+    Console.Write($"{ReferenceEquals(Module.retain(invert), invert)}:{Module.relay(invert, true)}:{calls}");
+  `), "True:False:1");
+});
+
 test("the C# declaration provider preserves distinct primitive and language module identities", () => {
   const provider = createCsharpSourceVirtualModulesProvider();
   const context = { resolutionMode: "import" };
