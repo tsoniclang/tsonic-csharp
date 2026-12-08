@@ -5,6 +5,7 @@ import type { CsharpClassDeclaration, CsharpCompilationUnit, CsharpExpression, C
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
 import type { DotnetReflectionTypeDataProvider } from "../../../providers/native/reflection/provider.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
+import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { planScalarBody, scalarType } from "./scalar-body.js";
 import type { ScalarBodyPlan } from "./scalar-body.js";
 import { selectedNativeStaticCalls } from "./native-static-call.js";
@@ -153,7 +154,8 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
   if (startup.length === 0) return declined("selected scalar module initialization");
   const members: CsharpTypeMember[] = [];
   for (const field of definitions.values()) members.push({
-    kind: "FieldDeclaration", name: field.name, modifiers: field.type.kind === "PointerType" ? ["private", "static", "unsafe"] : ["private", "static"],
+    kind: "FieldDeclaration", name: field.name,
+    modifiers: csharpTypeRequiresUnsafe(field.type) ? ["private", "static", "unsafe"] : ["private", "static"],
     type: field.type,
   });
   members.push({ kind: "StaticConstructorDeclaration", name: moduleClass, body: { kind: "Block", statements: startup } });

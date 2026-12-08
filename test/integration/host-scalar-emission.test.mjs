@@ -684,6 +684,42 @@ System.Console.Write($"{Module.count("")}:{Module.count("🌱\uD800x")}:{Module.
 `), "0:4:4");
 });
 
+test("selected managed-array extents keep the original references and jagged element types", async () => {
+  const source = `
+export function numbers(values: readonly number[]) { return values.length; }
+export function rows(values: readonly (readonly string[])[]) { return values.length; }
+export function original(values: readonly number[]): readonly number[] { return values; }`;
+  const result = await compileSource(source, ["numbers", "rows", "original"], (program, options) => {
+    for (const name of ["numbers", "rows"]) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
+        && row.tir.owner === entry.definitions[0]);
+      const extents = body.mir.blocks.flatMap(block => block.statements).filter(statement => statement.kind === "assign"
+        && statement.value.kind === "unary" && statement.value.operation.decision.operation.kind === "array-extent");
+      assert.equal(extents.length, 1);
+      const extent = extents[0].value;
+      assert.equal(extent.operation.decision.operation.holding, "by-reference");
+      assert.equal(program.index.types.terms[extent.operation.decision.result].primitive, "int32");
+      assert.equal(extent.operand.kind, "place");
+      const receiver = body.mir.places[extent.operand.place];
+      assert.equal(receiver.base.kind, "local");
+      assert.equal(body.mir.locals[receiver.base.local].role.kind, "parameter");
+    }
+    return emitScalarTarget(program, options);
+  }, defaultOptions, { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /public static int numbers\(double\[\] local\d+\)/u);
+  assert.match(artifact.text, /public static int rows\(string\[\]\[\] local\d+\)/u);
+  assert.equal((artifact.text.match(/\.Length\b/gu) ?? []).length, 2);
+  assert.doesNotMatch(artifact.text, /\b(?:new|Clone|ToArray|CopyTo)\b/u);
+  assert.equal(runNative(artifact, `using System;
+    var values = new double[4];
+    Console.Write($"{Module.numbers(Array.Empty<double>())}:{Module.numbers(values)}:" +
+      $"{Module.rows(new[] { new[] { \"a\", \"b\" }, Array.Empty<string>() })}:{ReferenceEquals(values, Module.original(values))}");
+  `), "0:4:2:True");
+});
+
 test("a selected scalar assertion preserves its carrier and takes the absence failure", async () => {
   const outcome = await compileSource(`
     export function required(value:int|undefined):int { return value!; }

@@ -4,6 +4,7 @@ import { parseFiniteNumberLiteral } from "../../../target-model/syntax/literal-v
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
 import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
+import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import type {
   CsharpArgument, CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode,
 } from "../../target-ast/roslyn/index.js";
@@ -75,27 +76,30 @@ function absenceType(types: Types, type: Type): boolean {
 
 export function scalarType(types: Types, type: Type): CsharpTypeNode | null {
   let current = type;
-  let levels = 0;
+  let levels: ("pointer" | "array")[] | null = null;
   let nullable = false;
   for (;;) {
     const present = optionalScalar(types, current);
     if (present !== null && types.terms[present]?.kind !== "pointer") {
-      if (levels !== 0) return null;
+      if (levels?.[levels.length - 1] === "pointer") return null;
       current = present;
       nullable = true;
       break;
     }
     const term = types.terms[present ?? current];
-    if (term?.kind !== "pointer") break;
-    if (levels === types.terms.length) return null;
-    levels += 1;
-    current = term.pointee;
+    if (term?.kind !== "pointer" && term?.kind !== "array") break;
+    if (levels?.length === types.terms.length || term.kind === "array" && levels?.[levels.length - 1] === "pointer") return null;
+    (levels ??= []).push(term.kind);
+    current = term.kind === "pointer" ? term.pointee : term.element;
   }
   const spelling = scalarTypeSpelling(types, current);
-  if (spelling === null) return null;
+  if (spelling === null || spelling === "void" && levels?.[levels.length - 1] === "array") return null;
   let syntax: CsharpTypeNode = { kind: "PredefinedType", name: spelling };
-  for (; levels > 0; levels -= 1) syntax = { kind: "PointerType", pointee: syntax };
-  return nullable ? { kind: "NullableType", inner: syntax } : syntax;
+  if (nullable) syntax = { kind: "NullableType", inner: syntax };
+  for (let level = levels?.pop(); level !== undefined; level = levels?.pop()) {
+    syntax = level === "pointer" ? { kind: "PointerType", pointee: syntax } : { kind: "ArrayType", elementType: syntax };
+  }
+  return syntax;
 }
 
 function integerLiteral(carrier: string | null, integer: bigint): CsharpExpression | null {
@@ -216,11 +220,14 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
   }
   if (value.kind === "unary") {
-    const { operation, execution } = value.operation.decision;
+    const { operation, operands, result, execution } = value.operation.decision;
     if (execution.kind !== "pure") return refuse(statement.origin, value.kind);
     const operand = operandOf(body, types, names, value.operand);
     if (operand === null) return refuse(statement.origin, value.kind);
-    if (operation.kind === "string-extent")
+    const receiver = operands[0];
+    const extent = types.terms[result];
+    if (operation.kind === "string-extent" || operation.kind === "array-extent" && operation.holding === "by-reference"
+      && receiver !== undefined && types.terms[receiver]?.kind === "array" && extent?.kind === "primitive" && extent.primitive === "int32")
       return assignment(destination, { kind: "SimpleMemberAccessExpression", receiver: operand, name: "Length" });
     if (operation.kind !== "native-operator" || operation.carrier !== "float64"
       || operation.operator !== "+" && operation.operator !== "-") return refuse(statement.origin, value.kind);
@@ -374,11 +381,11 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
   const formals = new Map<number, CsharpParameter>();
   const captures: (CsharpParameter | undefined)[] = [];
   const variables: CsharpStatement[] = [];
-  let unsafe = result.kind === "PointerType";
+  let unsafe = csharpTypeRequiresUnsafe(result);
   for (const local of body.locals) {
     const type = scalarType(types, local.storage);
     if (type === null || type.kind === "PredefinedType" && type.name === "void") return refuse(local.origin, "scalar local carrier");
-    unsafe ||= type.kind === "PointerType";
+    unsafe ||= csharpTypeRequiresUnsafe(type);
     if (local.role.kind === "parameter" && local.mode === "by-value") {
       const formal = signature.parameters[local.role.index];
       if (formal === undefined || formal.kind === "rest" || formal.passing !== "by-value" || formal.type !== local.storage)
