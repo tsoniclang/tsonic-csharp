@@ -745,6 +745,136 @@ export function nested(present: boolean): boolean { return through(Api.Maybe(pre
   `, { reference: assembly, nullable: true }), "True:True:kept:1:True:False:True:False");
 });
 
+test("a reflected constructor emits one native construction with its selected operands", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-native-constructor-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace ConstructionFixture;
+public static class Trace {
+    public static string Log = "";
+    public static bool Argument() { Log += "A"; return true; }
+}
+public class Token {
+    readonly bool value;
+    public Token(bool flag = true) { Trace.Log += "B"; value = flag; }
+    public Token(string text) {
+        Trace.Log += "S";
+        if (text == "fail") throw new System.InvalidOperationException();
+        value = text == "yes";
+    }
+    public bool Read() => value;
+}
+public struct Bit {
+    readonly bool value;
+    public Bit(bool flag) => value = flag;
+    public bool Read() => value;
+}
+public class Holder<T> {
+    readonly T value;
+    public Holder(T input) => value = input;
+    public T Read() => value;
+}
+`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const provider = 'import { Trace, Token, Bit, Holder } from "@tsonic/dotnet/ConstructionFixture.js";';
+  const result = await compileReflectedSource(`${provider}
+export function make(value: boolean): Token { return new Token(value); }
+export function defaulted(): Token { return new Token(); }
+export function fromText(value: string): Token { return new Token(value); }
+export function makeValue(value: boolean): Bit { return new Bit(value); }
+export function makeGeneric(value: boolean): Holder<boolean> { return new Holder<boolean>(value); }
+export function discard(): void { new Token(Trace.Argument()); }
+`, ["make", "defaulted", "fromText", "makeValue", "makeGeneric", "discard"], (program, options, reflection) => {
+    for (const entry of program.index.initialization.external) {
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const terms = body.mir.blocks.map(block => block.terminator);
+      assert.equal(terms.some(term => term.kind === "class-allocate"), false);
+      const constructors = terms.filter(term => term.kind === "call" && term.callee.kind === "direct"
+        && program.index.types.signatures[term.callee.resolution.decision.completion.signature].kind === "construct");
+      assert.equal(constructors.length, 1);
+      const [constructor] = constructors;
+      const { api, completion, parameters } = constructor.callee.resolution.decision;
+      assert.equal(api.body, null);
+      assert.equal(constructor.receiver, null);
+      assert.equal(constructor.unwind.kind, "escape");
+      assert.equal(constructor.destination === null, entry.name === "discard");
+      if (entry.name === "defaulted") assert.equal(parameters[0].kind, "native-default");
+      const { provider } = program.index.signatures.find(row => row.kind === "api-signature" && row.definition === api.declaration
+        && row.signature === completion.signature);
+      assert.ok(provider.memberId && provider.signatureId);
+      const members = reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
+        provider.exportId, provider.memberId, provider.signatureId);
+      assert.deepEqual(members.map(row => row.targetMember.kind), ["constructor"]);
+    }
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /new global::ConstructionFixture\.Holder<bool>\(/u);
+  assert.equal(runNative(artifact, `
+    using System; using ConstructionFixture;
+    Console.Write($"{Module.make(false).Read()}:{Module.defaulted().Read()}:{Module.fromText("yes").Read()}:");
+    Console.Write($"{Module.makeValue(true).Read()}:{Module.makeGeneric(false).Read()}:");
+    Trace.Log = "";
+    Module.discard();
+    Console.Write($"{Trace.Log}:");
+    try { _ = Module.fromText("fail"); } catch (InvalidOperationException) { Console.Write(Trace.Log); }
+  `, { reference: assembly }), "False:True:True:True:False:AB:ABS");
+  const rejected = await compileReflectedSource(`${provider}
+export function invalid(): Token { return new Token(unresolved); }`, ["invalid"],
+  () => assert.fail("A refused constructor operand must not reach emission"), [assembly]);
+  assert.equal(rejected.kind, "refused");
+  assert.equal(rejected.diagnostics[0]?.code.rendered, "TS2304");
+});
+
+test("closed native construction preserves its selected overload after declaring arguments coincide", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-constructor-overloads-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace ConstructorChoiceFixture;
+public class Box<T> {
+    readonly bool generic;
+    public Box(T value) { generic = true; }
+    public Box(bool value) { generic = false; }
+    public bool Selected() => generic;
+}
+`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const result = await compileReflectedSource(`
+import { Box } from "@tsonic/dotnet/ConstructorChoiceFixture.js";
+function open<T>(value: T): Box<T> { return new Box<T>(value); }
+function fixed<T>(value: boolean): Box<T> { return new Box<T>(value); }
+export function generic(value: boolean): Box<boolean> { return open<boolean>(value); }
+export function specific(value: boolean): Box<boolean> { return fixed<boolean>(value); }
+export function distinct(value: string): Box<string> { return open<string>(value); }
+`, ["generic", "specific", "distinct"], (program, options, reflection) => {
+    const forms = program.index.signatures.flatMap(record => {
+      if (record.kind !== "api-signature" || record.bindings.kind !== "instantiated" || record.provider === null
+        || program.index.types.signatures[record.signature].kind !== "construct") return [];
+      const { module, exportId, memberId, signatureId } = record.provider;
+      const candidates = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
+      assert.equal(candidates.length, 1);
+      return candidates.map(candidate => candidate.targetMember.parameters[0].type.kind);
+    });
+    assert.deepEqual(forms.sort(), ["source-primitive", "type-parameter", "type-parameter"]);
+    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /new global::ConstructorChoiceFixture\.Box<TNative0>\(/u);
+  assert.match(artifact.text, /new global::ConstructorChoiceFixture\.Box<string>\(/u);
+  assert.equal(runNative(artifact, `System.Console.Write($"{Module.generic(false).Selected()}:{Module.specific(false).Selected()}:{Module.distinct("yes").Selected()}");`,
+    { reference: assembly }), "True:False:True");
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });

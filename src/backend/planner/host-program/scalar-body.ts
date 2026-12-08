@@ -37,6 +37,7 @@ export interface ScalarBodyNames {
 
 export type ScalarCallTarget =
   | { readonly kind: "invoke"; readonly member: CsharpExpression; readonly defaults?: readonly CsharpArgument[] }
+  | { readonly kind: "construct"; readonly type: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
   | { readonly kind: "receiver-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[];
       readonly declaringReceiver?: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
   | { readonly kind: "static-member"; readonly receiver: CsharpTypeNode; readonly name: string;
@@ -540,7 +541,8 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
           if (target.discarded !== null) return transfer(end.next, [{ kind: "LocalDeclarationStatement",
             name: `ignoredNative${block.id}`, type: target.discarded, initializer: selected }]);
           expression = selected;
-        } else expression = { kind: "InvocationExpression", callee: target.member, arguments: arguments_ };
+        } else if (target.kind === "construct") expression = { kind: "ObjectCreationExpression", type: target.type, arguments: arguments_ };
+        else expression = { kind: "InvocationExpression", callee: target.member, arguments: arguments_ };
       }
       const destination = end.destination === null ? null : placeOf(body, types, names, end.destination, "location");
       if (end.destination !== null && destination === null) return refuse(end.origin, "scalar result location");
