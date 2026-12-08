@@ -29,6 +29,7 @@ import type {
 
 export interface DotnetTargetBindingIndex extends DotnetTargetRelationLookup {
   readonly rememberModule: (module: DotnetModuleModel, request: DotnetProviderCacheRequest) => void;
+  readonly getQualifiedNominal: (moduleSpecifier: string, exportId: string) => TargetBindingFact | undefined;
   readonly getByTargetId: (targetId: string) => TargetBindingFact | undefined;
   readonly getUniqueByMetadataName: (metadataName: string) => TargetBindingFact | undefined;
   readonly getQualifiedMemberSignatures: (moduleSpecifier: string, exportId: string, memberId: string,
@@ -37,6 +38,7 @@ export interface DotnetTargetBindingIndex extends DotnetTargetRelationLookup {
 
 export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
   const targetBindingsByTargetId = new Map<string, TargetBindingFact>();
+  const sourceNominalsByModule = new Map<string, Set<string>>();
   const completeTargetIds = new Set<string>();
   const targetBindingsByMetadataName = new Map<string, TargetBindingFact | "ambiguous">();
   const memberProjectionsByProviderId = new Map<string, DotnetTargetMemberProjection[]>();
@@ -60,6 +62,14 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
         continue;
       }
       const mergedTargetBinding = rememberTargetBindingByTargetId(binding);
+      if (!targetOnlyDeclarations.has(declaration) && (binding.kind === "class" || binding.kind === "struct" || binding.kind === "interface")) {
+        let exported = sourceNominalsByModule.get(request.moduleSpecifier);
+        if (exported === undefined) {
+          exported = new Set();
+          sourceNominalsByModule.set(request.moduleSpecifier, exported);
+        }
+        exported.add(declaration.targetId);
+      }
       if (targetOnlyDeclarations.has(declaration) || sourceDeclarationIsComplete(declaration, request)) {
         completeTargetIds.add(binding.id);
       }
@@ -148,6 +158,9 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
 
   return {
     rememberModule,
+    getQualifiedNominal(moduleSpecifier, exportId) {
+      return sourceNominalsByModule.get(moduleSpecifier)?.has(exportId) === true ? targetBindingsByTargetId.get(exportId) : undefined;
+    },
     getByTargetId(targetId: string): TargetBindingFact | undefined {
       return completeTargetIds.has(targetId)
         ? targetBindingsByTargetId.get(targetId)

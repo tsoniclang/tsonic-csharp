@@ -9,6 +9,7 @@ import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { planScalarBody, scalarType } from "./scalar-body.js";
 import type { ScalarBodyPlan } from "./scalar-body.js";
 import { selectedNativeStaticCalls } from "./native-static-call.js";
+import { selectedNativeNominals } from "./native-nominal.js";
 
 type Body = Extract<HostProgram["modules"][number]["bodies"][number], { readonly kind: "selected" }>;
 type Origin = Body["mir"]["blocks"][number]["origin"];
@@ -93,9 +94,21 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
     receiver: moduleOwner,
     name,
   });
-  const native = reflection === null ? null : selectedNativeStaticCalls(index, reflection, {
+  let checkedReferences = false;
+  let referenceFailure: ExtensionDiagnostic | undefined;
+  const admitReferences = () => {
+    if (!checkedReferences) {
+      referenceFailure = reflection?.validateReferences();
+      checkedReferences = true;
+    }
+    return referenceFailure === undefined;
+  };
+  const rejected = (failure: Rejected): ScalarProgramPlan => referenceFailure === undefined
+    ? failure : { kind: "provider-refused", origin: failure.origin, diagnostic: referenceFailure };
+  const nominal = selectedNativeNominals(index, reflection, admitReferences);
+  const native = reflection === null ? null : selectedNativeStaticCalls(index, reflection, nominal, {
     newName: () => available("native", used), qualify: member,
-  });
+  }, admitReferences);
   const candidates = new Map<string, ReadonlyMap<number, Candidate>>();
   for (const [identity, body] of ready) {
     const exterior = exposed.get(identity);
@@ -122,8 +135,9 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
         if (prior.storage !== place.storage) return declined("conflicting scalar static storage", place.origin);
         continue;
       }
-      const type = scalarType(index.types, place.storage);
-      if (type === null || type.kind === "PredefinedType" && type.name === "void") return declined("scalar static storage", place.origin);
+      const type = scalarType(index.types, place.storage, nominal);
+      if (type === null || type.kind === "PredefinedType" && type.name === "void")
+        return rejected({ kind: "unsupported", operation: "scalar static storage", origin: place.origin });
       definitions.set(declaration, { name: available("field", used), storage: place.storage, type });
     }
   }
@@ -136,6 +150,7 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
       return target === undefined ? null : member(target.name);
     };
     return planScalarBody(body.mir, entry, signature, index.types, {
+      nominal,
       staticField(definition) {
         const field = definitions.get(definition);
         return field === undefined ? null : member(field.name);
@@ -211,10 +226,7 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
     members.push({ kind: "StaticConstructorDeclaration", name: moduleClass, body: { kind: "Block", statements: startup } });
   for (const entries of candidates.values()) for (const row of entries.values()) {
     const plan = bodyOf(row);
-    if (plan.kind !== "complete") {
-      const diagnostic = native?.referenceFailure();
-      return diagnostic === undefined ? plan : { kind: "provider-refused", diagnostic, origin: plan.origin };
-    }
+    if (plan.kind !== "complete") return rejected(plan);
     if (initializers.has(row) && (plan.returnType.kind !== "PredefinedType" || plan.returnType.name !== "void" || plan.parameters.length !== 0))
       return declined("scalar module completion", row.body.mir.blocks[0]?.origin);
     members.push(method(row, plan, row.exposed ? "public" : entryMode === "generated-executable" && initializers.has(row) ? "internal" : "private"));

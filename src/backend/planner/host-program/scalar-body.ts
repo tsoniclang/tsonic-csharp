@@ -6,6 +6,7 @@ import { csharpArgumentPassing } from "../../../target-model/types/argument-pass
 import { csharpManagedDelegateName } from "../../../target-model/types/delegates.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
+import type { SelectedNominalOf } from "./native-nominal.js";
 import type {
   CsharpArgument, CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode,
 } from "../../target-ast/roslyn/index.js";
@@ -26,6 +27,7 @@ type Signature = Types["signatures"][number];
 type Origin = MirBlock["origin"];
 
 export interface ScalarBodyNames {
+  readonly nominal: SelectedNominalOf;
   readonly staticField: (definition: Extract<MirPlace["base"], { readonly kind: "static" }>["definition"]) => CsharpExpression | null;
   readonly callee: (call: Call, provided: number) => ScalarCallTarget | null;
   readonly entry: (instance: Extract<PublishedBody, { readonly kind: "selected" }>["instance"], provided: number) => CsharpExpression | null;
@@ -92,11 +94,11 @@ function absenceType(types: Types, type: Type): boolean {
   return term?.kind === "intrinsic" && term.intrinsic === "absence";
 }
 
-export function scalarType(types: Types, type: Type): CsharpTypeNode | null {
-  return storageType(types, type, true);
+export function scalarType(types: Types, type: Type, nominal: SelectedNominalOf): CsharpTypeNode | null {
+  return storageType(types, type, nominal, true);
 }
 
-function storageType(types: Types, type: Type, delegate: boolean): CsharpTypeNode | null {
+function storageType(types: Types, type: Type, nominal: SelectedNominalOf, delegate: boolean): CsharpTypeNode | null {
   let current = type;
   let levels: ("pointer" | "array")[] | null = null;
   let nullable = false;
@@ -116,8 +118,10 @@ function storageType(types: Types, type: Type, delegate: boolean): CsharpTypeNod
   }
   const spelling = scalarTypeSpelling(types, current);
   if (spelling === "void" && levels?.[levels.length - 1] === "array") return null;
+  const term = types.terms[current];
   let syntax: CsharpTypeNode | null = spelling === null
-    ? delegate && !levels?.includes("pointer") ? managedDelegateType(types, current) : null
+    ? levels?.includes("pointer") ? null : term?.kind === "declared" ? nominal(term)?.type ?? null
+      : delegate ? managedDelegateType(types, current, nominal) : null
     : { kind: "PredefinedType", name: spelling };
   if (syntax === null) return null;
   if (nullable) syntax = { kind: "NullableType", inner: syntax };
@@ -127,7 +131,7 @@ function storageType(types: Types, type: Type, delegate: boolean): CsharpTypeNod
   return syntax;
 }
 
-function managedDelegateType(types: Types, type: Type): CsharpTypeNode | null {
+function managedDelegateType(types: Types, type: Type, nominal: SelectedNominalOf): CsharpTypeNode | null {
   const callable = types.terms[type];
   if (callable?.kind !== "callable" || callable.calls.length !== 1 || callable.constructs.length !== 0) return null;
   const [endpoint] = callable.calls;
@@ -137,11 +141,11 @@ function managedDelegateType(types: Types, type: Type): CsharpTypeNode | null {
   const arguments_: CsharpTypeNode[] = [];
   for (const formal of signature.parameters) {
     if (formal.kind !== "required" || formal.passing !== "by-value" || formal.acceptsOmission || formal.initializer !== null) return null;
-    const type = storageType(types, formal.type, false);
+    const type = storageType(types, formal.type, nominal, false);
     if (type === null || type.kind === "PredefinedType" && type.name === "void" || csharpTypeRequiresUnsafe(type)) return null;
     arguments_.push(type);
   }
-  const result = storageType(types, signature.result, false);
+  const result = storageType(types, signature.result, nominal, false);
   if (result === null || csharpTypeRequiresUnsafe(result)) return null;
   const returnsVoid = result.kind === "PredefinedType" && result.name === "void";
   if (!returnsVoid) arguments_.push(result);
@@ -411,7 +415,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
         return refuse(end.origin, "array construction failure transfer or extent");
       const place = body.places[end.place];
       const carrier = place === undefined ? undefined : types.terms[place.storage];
-      const element = carrier?.kind === "array" ? scalarType(types, carrier.element) : null;
+      const element = carrier?.kind === "array" ? scalarType(types, carrier.element, names.nominal) : null;
       const destination = placeOf(body, types, names, end.place, "location");
       if (element === null || destination === null) return refuse(end.origin, "array construction carrier");
       const begin: CsharpStatement[] = [];
@@ -517,7 +521,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
           return refuse(end.origin, "managed delegate formation");
         const destination = placeOf(body, types, names, end.destination, "location");
         const entry = names.entry(operation.instance, operation.provided);
-        const type = scalarType(types, result);
+        const type = scalarType(types, result, names.nominal);
         if (destination === null || entry === null || type === null) return refuse(end.origin, "managed delegate entry or type");
         return transfer(end.next, [assignment(destination, { kind: "ObjectCreationExpression", type,
           arguments: [{ kind: "Argument", expression: entry }] })]);
@@ -582,14 +586,14 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
   if (entry.provided > fixed ||
     signature.typeParameters.length !== 0 || signature.kind !== "call" || signature.receiver !== null)
     return refuse(header.origin, "scalar call signature");
-  const result = scalarType(types, signature.result);
+  const result = scalarType(types, signature.result, names.nominal);
   if (result === null || signature.result !== body.result) return refuse(header.origin, "scalar return type");
   const formals = new Map<number, CsharpParameter>();
   const captures: (CsharpParameter | undefined)[] = [];
   const variables: CsharpStatement[] = [];
   let unsafe = csharpTypeRequiresUnsafe(result);
   for (const local of body.locals) {
-    const type = scalarType(types, local.storage);
+    const type = scalarType(types, local.storage, names.nominal);
     if (type === null || type.kind === "PredefinedType" && type.name === "void") return refuse(local.origin, "scalar local carrier");
     unsafe ||= csharpTypeRequiresUnsafe(type);
     if (local.role.kind === "parameter" && local.mode === "by-value") {

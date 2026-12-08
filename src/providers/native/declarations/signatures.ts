@@ -417,7 +417,7 @@ function providerSignatureSourceSpecificity(signature: ProviderSignatureDeclarat
   let structure = 0;
   for (const parameter of signature.parameters) {
     const { type } = parameter;
-    if (type.kind === "any" || type.kind === "unknown") unconstrained += 1;
+    if (type.kind === "any" || type.kind === "unknown" || type.kind === "object") unconstrained += 1;
     structure += providerTypeExpressionSourceSpecificityScore(type);
   }
   return { unconstrained, structure };

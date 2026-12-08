@@ -29,7 +29,7 @@ async function compileReflectedSource(source, names, handoff, references = [], {
   const reflection = createDotnetReflectionTypeDataProvider({ projectDirectory: repoRoot, targetFramework: "net10.0", references,
     storage: { toolBuildRoot: resolve(repoRoot, ".temp/host-reflected-tool"), cacheRoot: resolve(repoRoot, ".temp/host-reflected-cache") } });
   const binding = createDotnetSourceDeclarationProvider({ provider: reflection, targetFramework: "net10.0" });
-  const extensions = createCheckerExtensions([{ reference, value: { kind: "declaration-provider", value: binding } }]);
+  const extensions = createCheckerExtensions([{ reference, value: { kind: "declaration-provider", value: binding }, nominalHoldingOf: reflection.nominalHoldingOf }]);
   const { limits } = analysisInput(fixture, "sdk-minimal", source, names);
   const snapshot = fixture.projectSnapshot({
     sourceFiles: { "main.ts": source, ...sources },
@@ -487,6 +487,67 @@ export function via(flag: boolean): boolean { return through(flag, value => !val
   assert.equal(runNative(artifact, `using System;
     Console.Write($"{Module.via(true)}:{Module.via(false)}");
   `), "False:True");
+});
+
+test("selected native nominal formals and results forward the original qualified reference", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-nominal-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace NominalFixture {
+    public sealed class Token { public bool Flag; }
+    public struct Cell { public bool Flag; }
+    public static class Api {
+        public static Token Keep(Token value) => value;
+        public static object Keep(object value) => new object();
+        public static bool Read(Token value) => value.Flag;
+    }
+}
+namespace NominalPeer { public sealed class Token { public bool Flag; } }
+`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const source = `
+import { Api, type Token, type Cell } from "@tsonic/dotnet/NominalFixture.js";
+import type { Token as Peer } from "@tsonic/dotnet/NominalPeer.js";
+type Value = Cell;
+export function keep(value: Token): Token { return Api.Keep(value); }
+export function read(value: Token): boolean { return Api.Read(value); }
+export function peer(value: Peer): Peer { return value; }
+`;
+  const result = await compileReflectedSource(source, ["keep", "read", "peer"], (program, options, reflection) => {
+    const entry = program.index.initialization.external.find(row => row.name === "keep");
+    const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const [formal] = program.index.types.signatures[body.tir.signature].parameters;
+    const carrier = program.index.types.terms[formal.type];
+    assert.equal(carrier.kind, "declared");
+    const selected = program.index.nativeNominals.find(row => row.definition === carrier.definition);
+    const other = program.index.nativeNominals.find(row => row.provider.module.moduleSpecifier === "@tsonic/dotnet/NominalPeer.js");
+    const cell = program.index.nativeNominals.find(row => row.provider.exportId.endsWith("::NominalFixture.Cell"));
+    assert.equal(selected.holding, "by-reference");
+    assert.equal(cell.holding, "in-place");
+    assert.equal(other.holding, "by-reference");
+    const receiver = createSelectedCsharpReceiver(reflection, selectedPaths);
+    const crossed = receiver({ ...program, index: { ...program.index, nativeNominals: program.index.nativeNominals.map(row =>
+      row === selected ? { ...row, provider: { ...row.provider, module: other.provider.module } } : row) } }, options);
+    assert.equal(crossed.kind, "refused");
+    assert.equal(Object.hasOwn(crossed, "value"), false);
+    return receiver(program, options);
+  }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /global::NominalFixture\.Token keep\(global::NominalFixture\.Token/u);
+  assert.match(artifact.text, /global::NominalPeer\.Token peer\(global::NominalPeer\.Token/u);
+  assert.match(artifact.text, /global::NominalFixture\.Api\.Keep\(/u);
+  assert.doesNotMatch(artifact.text, /\b(?:new|unsafe)\b/u);
+  assert.equal(runNative(artifact, `using System;
+    var token = new NominalFixture.Token { Flag = true };
+    var returned = Module.keep(token);
+    var peer = new NominalPeer.Token();
+    Console.Write($"{ReferenceEquals(token, returned)}:{Module.read(returned)}:{ReferenceEquals(peer, Module.peer(peer))}");
+  `, { reference: assembly }), "True:True:True");
 });
 
 test("native event add and remove consume the same delegate without wrapping or omission", async () => {

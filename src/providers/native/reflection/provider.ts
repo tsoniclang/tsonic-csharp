@@ -5,6 +5,7 @@ import type {
   ProviderDeclarationMaterialization,
   ProviderDeclarationModel,
 } from "@tsonic/tsts";
+import type { NativeNominalHoldingOf } from "@tsonic/host";
 import type {
   TargetBindingFact,
 } from "../../../target-model/types/model.js";
@@ -130,6 +131,8 @@ export interface DotnetReflectionTypeDataProviderOptions {
 }
 
 export interface DotnetReflectionTypeDataProvider extends DotnetTypeDataProvider {
+  readonly nominalHoldingOf: NativeNominalHoldingOf;
+  qualifiedNominalBinding(declaration: Parameters<NativeNominalHoldingOf>[0]): TargetBindingFact | undefined;
   qualifiedMemberSignatures(moduleSpecifier: string, providerModuleId: string, exportId: string, memberId: string,
     signatureId: string): readonly DotnetTargetMemberProjection[];
   validateReferences(): ExtensionDiagnostic | undefined;
@@ -407,8 +410,20 @@ export function createDotnetReflectionTypeDataProvider(
     return [...new Set(values)].sort();
   }
 
+  function qualifiedNominalBinding(declaration: Parameters<NativeNominalHoldingOf>[0]): TargetBindingFact | undefined {
+    if (declaration.providerId !== providerIdentity.id || declaration.providerVersion !== providerIdentity.version
+      || dotnetProviderModuleRequest(declaration.moduleSpecifier, moduleSpecifierPolicy)?.moduleSpecifier !== declaration.providerModuleId)
+      return undefined;
+    return targetBindingIndex.getQualifiedNominal(declaration.providerModuleId, declaration.exportId);
+  }
+
   const typeDataProvider: DotnetReflectionTypeDataProvider = {
     identity: providerIdentity,
+    qualifiedNominalBinding,
+    nominalHoldingOf(declaration) {
+      const binding = qualifiedNominalBinding(declaration);
+      return binding?.kind === "class" || binding?.kind === "interface" ? "by-reference" : binding?.kind === "struct" ? "in-place" : null;
+    },
     qualifiedMemberSignatures(moduleSpecifier, providerModuleId, exportId, memberId, signatureId) {
       if (dotnetProviderModuleRequest(moduleSpecifier, moduleSpecifierPolicy)?.moduleSpecifier !== providerModuleId) return [];
       return targetBindingIndex.getQualifiedMemberSignatures(moduleSpecifier, exportId, memberId, signatureId);
