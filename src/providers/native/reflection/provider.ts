@@ -53,6 +53,7 @@ import {
   dotnetModuleSpecifierForMetadataName,
   dotnetModuleSpecifierForTargetId,
 } from "../modules/lookup.js";
+import { dotnetProviderModuleRequest } from "../modules/request.js";
 import {
   dotnetProviderGlobalTelemetry,
 } from "./telemetry.js";
@@ -89,6 +90,7 @@ import {
   dotnetProviderTargetRelationTemplates,
 } from "../relations/target-relations.js";
 import type {
+  DotnetTargetMemberProjection,
   DotnetProviderTargetRelationTemplate,
 } from "../relations/target-relations.js";
 import {
@@ -128,6 +130,8 @@ export interface DotnetReflectionTypeDataProviderOptions {
 }
 
 export interface DotnetReflectionTypeDataProvider extends DotnetTypeDataProvider {
+  selectedMemberSignature(moduleSpecifier: string, providerModuleId: string, exportId: string, memberId: string,
+    signatureId: string): DotnetTargetMemberProjection | null;
   validateReferences(): ExtensionDiagnostic | undefined;
   findTargetBindingByTargetId(targetId: string): TargetBindingFact | undefined;
   findTargetBindingByMetadataName(metadataName: string): TargetBindingFact | undefined;
@@ -405,6 +409,10 @@ export function createDotnetReflectionTypeDataProvider(
 
   const typeDataProvider: DotnetReflectionTypeDataProvider = {
     identity: providerIdentity,
+    selectedMemberSignature(moduleSpecifier, providerModuleId, exportId, memberId, signatureId) {
+      if (dotnetProviderModuleRequest(moduleSpecifier, moduleSpecifierPolicy)?.moduleSpecifier !== providerModuleId) return null;
+      return targetBindingIndex.getExactMemberSignature(moduleSpecifier, exportId, memberId, signatureId);
+    },
     validateReferences(): ExtensionDiagnostic | undefined {
       const result = validateReferenceSnapshot();
       return result === undefined ? undefined : dotnetProviderDiagnosticToExtensionDiagnostic(providerIdentity.id, result);

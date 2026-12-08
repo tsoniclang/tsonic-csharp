@@ -1,5 +1,6 @@
 import { hostDiagnosticCode } from "@tsonic/host";
 import type { TargetHandoff } from "@tsonic/host";
+import type { DotnetReflectionTypeDataProvider } from "../providers/native/reflection/provider.js";
 import { materializeSelectedSource } from "./emission/materialize.js";
 import { planScalarProgram } from "./planner/host-program/scalar-program.js";
 
@@ -17,9 +18,21 @@ function refuseSelectedScalar(operation: string, origin: SelectedSourceOrigin): 
   }] };
 }
 
-export const emitScalarTarget: TargetHandoff = (program, options) => {
-  if (options.fields.length !== 0) return refuseSelectedScalar("explicit target options", null);
-  const plan = planScalarProgram(program);
-  if (plan.kind === "unsupported") return refuseSelectedScalar(plan.operation, plan.origin);
-  return { kind: "ok", value: materializeSelectedSource({ path: "Module.cs", unit: plan.syntax }), diagnostics: [] };
-};
+export function createSelectedCsharpReceiver(reflection: DotnetReflectionTypeDataProvider | null): TargetHandoff {
+  return (program, options) => {
+    if (options.fields.length !== 0) return refuseSelectedScalar("explicit target options", null);
+    const plan = planScalarProgram(program, reflection);
+    if (plan.kind === "unsupported") return refuseSelectedScalar(plan.operation, plan.origin);
+    if (plan.kind === "provider-refused") {
+      const { diagnostic, origin } = plan;
+      return { kind: "refused", diagnostics: [{
+        code: { kind: "extension", number: diagnostic.numericCode, extensionCode: diagnostic.extensionCode,
+          rendered: diagnostic.publicCode ?? `TSEXT${diagnostic.numericCode}` },
+        severity: diagnostic.category, site: { kind: "source", origin }, source: diagnostic.extensionId,
+        evidence: diagnostic.evidence?.map(entry => entry.message) ?? [], message: diagnostic.message,
+        arguments: [], related: [], fix: null,
+      }] };
+    }
+    return { kind: "ok", value: materializeSelectedSource({ path: "Module.cs", unit: plan.syntax }), diagnostics: [] };
+  };
+}

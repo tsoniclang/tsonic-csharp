@@ -1,9 +1,12 @@
 import type { HostProgram } from "@tsonic/host";
 import { instanceKey } from "@tsonic/host";
+import type { ExtensionDiagnostic } from "@tsonic/tsts";
 import type { CsharpCompilationUnit, CsharpExpression, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
+import type { DotnetReflectionTypeDataProvider } from "../../../providers/native/reflection/provider.js";
 import { planScalarBody, scalarType } from "./scalar-body.js";
 import type { ScalarBodyPlan } from "./scalar-body.js";
+import { selectedNativeStaticCalls } from "./native-static-call.js";
 
 type Body = Extract<HostProgram["modules"][number]["bodies"][number], { readonly kind: "selected" }>;
 type Origin = Body["mir"]["blocks"][number]["origin"];
@@ -14,6 +17,7 @@ type Candidate = { readonly name: string; readonly body: Body; readonly entry: B
 
 export type ScalarProgramPlan =
   | { readonly kind: "complete"; readonly syntax: CsharpCompilationUnit }
+  | { readonly kind: "provider-refused"; readonly origin: Origin; readonly diagnostic: ExtensionDiagnostic }
   | (Omit<Rejected, "origin"> & { readonly origin: Origin | null });
 
 const identifier = (name: string): CsharpTypeNode => ({ kind: "IdentifierName", name });
@@ -27,8 +31,9 @@ function available(stem: string, used: Set<string>): string {
   return candidate;
 }
 
-export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
+export function planScalarProgram(program: HostProgram, reflection: DotnetReflectionTypeDataProvider | null): ScalarProgramPlan {
   const { index } = program;
+  const native = reflection === null ? null : selectedNativeStaticCalls(index, reflection);
   const selectedModules = new Set<HostProgram["modules"][number]["module"]>();
   const ready = new Map<string, Body>();
   for (const module of program.modules) for (const body of module.bodies) {
@@ -121,7 +126,9 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
         const actual = call.callee;
         const instance = actual.kind === "direct" ? actual.resolution.activation
           : actual.kind === "body" ? actual.instance : null;
-        if (instance === null) return null;
+        if (instance === null) return actual.kind === "direct" && native !== null
+          ? native.callee(body.mir, call, actual.resolution.decision)
+          : null;
         const target = candidates.get(instanceKey(instance))?.get(provided);
         return target === undefined ? null : member(target.name);
       },
@@ -148,7 +155,10 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
   members.push({ kind: "StaticConstructorDeclaration", name: moduleClass, body: { kind: "Block", statements: startup } });
   for (const entries of candidates.values()) for (const row of entries.values()) {
     const plan = bodyOf(row);
-    if (plan.kind !== "complete") return plan;
+    if (plan.kind !== "complete") {
+      const diagnostic = native?.referenceFailure();
+      return diagnostic === undefined ? plan : { kind: "provider-refused", diagnostic, origin: plan.origin };
+    }
     if (initializers.has(row) && (plan.returnType.kind !== "PredefinedType" || plan.returnType.name !== "void" || plan.parameters.length !== 0))
       return declined("scalar module completion", row.body.mir.blocks[0]?.origin);
     members.push(method(row, plan));

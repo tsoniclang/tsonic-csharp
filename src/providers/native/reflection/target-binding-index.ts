@@ -31,6 +31,8 @@ export interface DotnetTargetBindingIndex extends DotnetTargetRelationLookup {
   readonly rememberModule: (module: DotnetModuleModel, request: DotnetProviderCacheRequest) => void;
   readonly getByTargetId: (targetId: string) => TargetBindingFact | undefined;
   readonly getUniqueByMetadataName: (metadataName: string) => TargetBindingFact | undefined;
+  readonly getExactMemberSignature: (moduleSpecifier: string, exportId: string, memberId: string,
+    signatureId: string) => DotnetTargetMemberProjection | null;
 }
 
 export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
@@ -39,6 +41,7 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
   const targetBindingsByMetadataName = new Map<string, TargetBindingFact | "ambiguous">();
   const memberProjectionsByProviderId = new Map<string, DotnetTargetMemberProjection[]>();
   const signatureProjectionsByProviderId = new Map<string, DotnetTargetMemberProjection[]>();
+  const sourceSignaturesByModule = new Map<string, Map<string, DotnetTargetMemberProjection[]>>();
   const canonicalSignatureProjectionsByProviderId = new Map<
     string,
     DotnetTargetMemberProjection[]
@@ -47,6 +50,7 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
 
   function rememberModule(module: DotnetModuleModel, request: DotnetProviderCacheRequest): void {
     const targetOnlyDeclarations = new Set(module.targetOnlyTypes ?? []);
+    const sourceSignatures = sourceSignaturesByModule.get(request.moduleSpecifier) ?? new Map<string, DotnetTargetMemberProjection[]>();
     for (const declaration of [...module.exports, ...targetOnlyDeclarations]) {
       if (declaration.kind !== "type") {
         continue;
@@ -75,6 +79,7 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
       for (const [signatureId, candidates] of projections.signatureProjections) {
         for (const candidate of candidates) {
           rememberProjection(signatureProjectionsByProviderId, signatureId, candidate);
+          if (!targetOnlyDeclarations.has(declaration)) rememberProjection(sourceSignatures, signatureId, candidate);
         }
       }
       for (
@@ -90,6 +95,7 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
         }
       }
     }
+    if (sourceSignatures.size > 0) sourceSignaturesByModule.set(request.moduleSpecifier, sourceSignatures);
     for (const declaration of module.exports) {
       if (declaration.kind !== "function") {
         continue;
@@ -157,6 +163,17 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
     },
     getTargetMembersForProviderMember(memberId: string): readonly DotnetTargetMemberProjection[] {
       return memberProjectionsByProviderId.get(memberId) ?? [];
+    },
+    getExactMemberSignature(moduleSpecifier, exportId, memberId, signatureId) {
+      const projections = sourceSignaturesByModule.get(moduleSpecifier)?.get(providerSignatureProjectionKey(memberId, signatureId));
+      if (projections === undefined) return null;
+      let result: DotnetTargetMemberProjection | null = null;
+      for (const projection of projections) {
+        if (projection.targetBinding.id !== exportId) continue;
+        if (result !== null) return null;
+        result = projection;
+      }
+      return result;
     },
     getTargetMembersForProviderSignature(
       memberId: string,

@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { compilePreparedTarget, createCheckerExtensions, prepareImports } from "@tsonic/host";
-import { emitScalarTarget } from "../../dist/backend/selected-program.js";
+import { createSelectedCsharpReceiver } from "../../dist/backend/selected-program.js";
 import { csharpNativeFacts } from "../../dist/compilation/native-facts.js";
 import { csharpSourceSemanticsModules } from "../../dist/source/profiles/source-modules.js";
 import { createCsharpSourceVirtualModulesProvider } from "../../dist/source/profiles/source-virtual-modules.js";
@@ -16,8 +16,9 @@ const hostRoot = resolve(repoRoot, process.env.TSONIC_ROOT ?? "../tsonic");
 const fixtureFiles = name => pathToFileURL(resolve(hostRoot, "test/host-units/fixtures", name)).href;
 
 const defaultOptions = { kind: "record", fields: [] };
+const emitScalarTarget = createSelectedCsharpReceiver(null);
 
-test("a reflected Math method provides a real bodyless Host call endpoint without executing a declaration", async () => {
+test("a reflected Math method emits and runs from the selected bodyless Host endpoint", async () => {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { analysisInput } = await import(fixtureFiles("front/analysis-input.mjs"));
   const fixture = await loadFrontFixture();
@@ -28,34 +29,45 @@ test("a reflected Math method provides a real bodyless Host call endpoint withou
     storage: { toolBuildRoot: resolve(repoRoot, ".temp/host-reflected-tool"), cacheRoot: resolve(repoRoot, ".temp/host-reflected-cache") } });
   const binding = createDotnetSourceDeclarationProvider({ provider: reflection, targetFramework: "net10.0" });
   const extensions = createCheckerExtensions([{ reference, value: { kind: "declaration-provider", value: binding } }]);
-  const source = 'import { Math } from "@tsonic/dotnet/System.js"; export function pick(value: number): number { return Math.BitIncrement(value); }';
-  const { limits } = analysisInput(fixture, "sdk-minimal", source, ["pick"]);
+  const source = `import { Math } from "@tsonic/dotnet/System.js";
+export function pick(value: number): number { return Math.BitIncrement(value); }
+export function natural(value: number): number { return Math.Log(value); }
+export function logarithm(value: number, radix: number): number { return Math.Log(value, radix); }`;
+  const names = ["pick", "natural", "logarithm"];
+  const { limits } = analysisInput(fixture, "sdk-minimal", source, names);
   const snapshot = fixture.projectSnapshot({
     sourceFiles: { "main.ts": source },
     libraries: [{ name: "lib.es5.d.ts", text: fixture.sdk.barebonesLibContent }],
     providerPackages: [{ root: providerRoot, name: "@tsonic/target-csharp" }],
     declarationProviders: [reference],
-    externalEntries: [{ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name: "pick" }],
+    externalEntries: names.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })),
   });
   const prepared = prepareImports({ navigationCapture: limits.navigationCapture }, snapshot.source.input);
   assert.equal(prepared.kind, "ok", prepared.diagnostics[0]?.message);
   let handoffs = 0;
-  const result = compilePreparedTarget({ snapshot: { ...snapshot, source: prepared.value, nativeFacts: csharpNativeFacts() }, limits, extensions }, program => {
+  const emitNative = createSelectedCsharpReceiver(reflection);
+  const result = compilePreparedTarget({ snapshot: { ...snapshot, source: prepared.value, nativeFacts: csharpNativeFacts() }, limits, extensions }, (program, options) => {
     handoffs += 1;
-    const entry = program.index.initialization.external.find(row => row.name === "pick");
-    const body = program.modules.flatMap(module => module.bodies)
-      .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
-    const calls = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
-    assert.equal(calls.length, 1);
-    const [{ callee }] = calls;
-    assert.equal(callee.kind, "direct");
-    const { api } = callee.resolution.decision;
-    assert.equal(api.role, "api-signature");
-    assert.equal(api.body, null);
-    assert.equal(callee.resolution.activation, null);
-    const signature = program.index.types.signatures[api.signature];
-    assert.deepEqual(signature.parameters.map(row => program.index.types.terms[row.type].primitive), ["float64"]);
-    assert.equal(program.index.types.terms[signature.result].primitive, "float64");
+    function selected(name, width) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies)
+        .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const calls = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
+      assert.equal(calls.length, 1);
+      const [{ callee }] = calls;
+      assert.equal(callee.kind, "direct");
+      const { api } = callee.resolution.decision;
+      assert.equal(api.role, "api-signature");
+      assert.equal(api.body, null);
+      assert.equal(callee.resolution.activation, null);
+      const signature = program.index.types.signatures[api.signature];
+      assert.deepEqual(signature.parameters.map(row => program.index.types.terms[row.type].primitive), Array(width).fill("float64"));
+      assert.equal(program.index.types.terms[signature.result].primitive, "float64");
+      const published = program.index.signatures.find(row => row.kind === "api-signature" &&
+        row.definition === api.declaration && row.signature === api.signature);
+      return { api, identity: published.provider };
+    }
+    const { api, identity } = selected("pick", 1);
     const [owner] = program.index.modules.filter(module => module.package === providerPackage
       && module.items.some(item => item.definition === api.declaration));
     assert.ok(owner, "the completed call names a declaration from the actual reflection provider");
@@ -67,10 +79,33 @@ test("a reflected Math method provides a real bodyless Host call endpoint withou
     assert.equal(member.name.text, "BitIncrement");
     assert.equal(member.body, null);
     assert.deepEqual(member.tsonic.core.provider, { kind: "available", value: api.declaration });
-    return { kind: "ok", value: { artifacts: [], roots: [], contracts: [] }, diagnostics: [] };
+    assert.equal(identity.module.providerId, reflection.identity.id);
+    assert.equal(identity.module.moduleSpecifier, "@tsonic/dotnet/System.js");
+    assert.match(identity.exportId, /::System\.Math$/u);
+    assert.match(identity.memberId, /#static#BitIncrement$/u);
+    assert.match(identity.signatureId, /::System\.Math\.BitIncrement\(.*::System\.Double\)$/u);
+    const declined = emitScalarTarget(program, options);
+    assert.equal(declined.kind, "refused");
+    assert.match(declined.diagnostics[0].message, /scalar direct callee/u);
+    assert.equal(reflection.selectedMemberSignature("@tsonic/dotnet/System.Collections.js", identity.module.providerModuleId,
+      identity.exportId, identity.memberId, identity.signatureId), null);
+    assert.equal(reflection.selectedMemberSignature(identity.module.moduleSpecifier, identity.module.providerModuleId,
+      identity.exportId, identity.signatureId, identity.memberId), null);
+    const unary = selected("natural", 1).identity;
+    const binary = selected("logarithm", 2).identity;
+    assert.equal(unary.memberId, binary.memberId);
+    assert.notEqual(unary.signatureId, binary.signatureId);
+    assert.equal(reflection.selectedMemberSignature(identity.module.moduleSpecifier, identity.module.providerModuleId,
+      identity.exportId, identity.memberId, unary.signatureId), null);
+    return emitNative(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   assert.equal(handoffs, 1);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /global::System\.Math\.BitIncrement\(/u);
+  const driver = `System.Console.Write(System.BitConverter.DoubleToInt64Bits(Module.pick(1.0)));
+System.Console.Write($":{Module.natural(1.0)}:{Module.logarithm(64.0, 2.0)}");`;
+  assert.equal(runNative(artifact, driver), "4607182418800017409:0:6");
 });
 
 test("the C# declaration provider preserves distinct primitive and language module identities", () => {
