@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { resolve } from "node:path";
 import test from "node:test";
 import { csharpCoreRuntimeSource, csharpJsRuntimeSource, csharpRuntimeSourceContributions } from "../../../dist/public/provider.js";
@@ -40,6 +41,30 @@ test("an injected provider toolchain cannot contradict the selected compilation"
   assert.throws(() => resolveDotnetProviderToolPaths({ ...options, targetFramework: "net11.0" }), /compilation framework/u);
   assert.throws(() => resolveDotnetProviderToolPaths({ ...options, projectDirectory: resolve("other") }), /compilation project directory/u);
   assert.equal(resolveDotnetProviderToolPaths({ ...options, targetFramework: "net10.0", projectDirectory: process.cwd() }).toolchain, toolchain);
+});
+
+test("a native project resolves only its selected runtime and a missing JS runtime still refuses JS", async () => {
+  const reads = [];
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.startsWith("@tsonic/csharp-js/")) {
+        reads.push(specifier);
+        throw Object.assign(new Error("The JavaScript runtime package is not installed"), { code: "ERR_MODULE_NOT_FOUND" });
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const runtime = await import("../../../dist/providers/runtime/source-projects.js?native-only");
+    const { references } = runtime.csharpRuntimeSourceContributions(runtime.csharpCoreRuntimeSource);
+    assert.equal(references.length, 1);
+    assert.equal(references[0].include, csharpCoreRuntimeSource.projectPath);
+    assert.deepEqual(reads, []);
+    assert.throws(() => runtime.csharpRuntimeSourceContributions(runtime.csharpJsRuntimeSource), { code: "ERR_MODULE_NOT_FOUND" });
+    assert.deepEqual(reads, ["@tsonic/csharp-js/runtime.csproj"]);
+  } finally {
+    hook.deregister();
+  }
 });
 
 test("runtime source projects give restore and build one immutable framework-specific project graph", () => {

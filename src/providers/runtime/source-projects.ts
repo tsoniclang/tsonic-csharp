@@ -3,16 +3,23 @@ import { fileURLToPath } from "node:url";
 import type { TargetRuntimeContributions, TargetRuntimeReference } from "@tsonic/target-api/artifacts";
 import type { CsharpRuntimeProjectSource } from "../../target-model/project/runtime.js";
 
-export const csharpCoreRuntimeSource: CsharpRuntimeProjectSource = Object.freeze({
-  projectPath: fileURLToPath(import.meta.resolve("@tsonic/csharp-runtime/runtime.csproj")),
-  propertiesPath: fileURLToPath(import.meta.resolve("@tsonic/csharp-runtime/runtime.props")),
-});
+function runtimeSource(project: string, properties: string,
+  dependencies: CsharpRuntimeProjectSource["dependencies"] = undefined): CsharpRuntimeProjectSource {
+  let projectPath: string | undefined;
+  let propertiesPath: string | undefined;
+  return Object.freeze({
+    get projectPath() { return projectPath ??= fileURLToPath(import.meta.resolve(project)); },
+    get propertiesPath() { return propertiesPath ??= fileURLToPath(import.meta.resolve(properties)); },
+    ...(dependencies === undefined ? {} : { dependencies }),
+  });
+}
 
-export const csharpJsRuntimeSource: CsharpRuntimeProjectSource = Object.freeze({
-  projectPath: fileURLToPath(import.meta.resolve("@tsonic/csharp-js/runtime.csproj")),
-  propertiesPath: fileURLToPath(import.meta.resolve("@tsonic/csharp-js/runtime.props")),
-  dependencies: Object.freeze({ TsonicCsharpRuntimeProject: csharpCoreRuntimeSource }),
-});
+export const csharpCoreRuntimeSource = runtimeSource(
+  "@tsonic/csharp-runtime/runtime.csproj", "@tsonic/csharp-runtime/runtime.props");
+
+export const csharpJsRuntimeSource = runtimeSource(
+  "@tsonic/csharp-js/runtime.csproj", "@tsonic/csharp-js/runtime.props",
+  Object.freeze({ TsonicCsharpRuntimeProject: csharpCoreRuntimeSource }));
 
 export function csharpRuntimeSourceContributions(source: CsharpRuntimeProjectSource): TargetRuntimeContributions {
   const active = new Set<CsharpRuntimeProjectSource>();
@@ -21,16 +28,17 @@ export function csharpRuntimeSourceContributions(source: CsharpRuntimeProjectSou
   const visit = (entry: CsharpRuntimeProjectSource): void => {
     if (visited.has(entry)) return;
     if (active.has(entry)) throw new Error("C# runtime source project dependencies contain a cycle.");
-    validatePath(entry.projectPath, ".csproj");
-    validatePath(entry.propertiesPath, ".props");
+    const { projectPath, propertiesPath } = entry;
+    validatePath(projectPath, ".csproj");
+    validatePath(propertiesPath, ".props");
     active.add(entry);
-    const attributes: Record<string, string> = { DirectoryBuildPropsPath: entry.propertiesPath };
+    const attributes: Record<string, string> = { DirectoryBuildPropsPath: propertiesPath };
     for (const [name, dependency] of Object.entries(entry.dependencies ?? {}).sort(([left], [right]) => left.localeCompare(right))) {
       if (!/^Tsonic[A-Za-z0-9_]+Project$/u.test(name)) throw new Error(`Invalid C# runtime dependency property '${name}'.`);
       visit(dependency);
       attributes[name] = dependency.projectPath;
     }
-    references.push(Object.freeze({ kind: "csharp-source-project", include: entry.projectPath, attributes: Object.freeze(attributes) }));
+    references.push(Object.freeze({ kind: "csharp-source-project", include: projectPath, attributes: Object.freeze(attributes) }));
     active.delete(entry);
     visited.add(entry);
   };
