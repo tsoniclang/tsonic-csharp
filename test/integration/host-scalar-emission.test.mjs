@@ -296,6 +296,31 @@ test("a selected scalar assertion preserves its carrier and takes the absence fa
   `), "-2147483648:0\nabsent");
 });
 
+test("C# preserves selected switch edges and evaluates even a case-free subject once", async () => {
+  const result = await compileSource(`
+    let visits: int = 0;
+    function tick(): boolean { visits = visits + 1; return false; }
+    export function empty(): int { switch (tick()) {} return visits; }
+    export function known(first: int, second: int): int {
+      switch (false) { case false: return second; default: return first; }
+    }
+    export function fallthrough(flag: boolean, first: int, second: int): int {
+      switch (flag) { default: first = second; case true: break; }
+      return first;
+    }
+  `, ["empty", "known", "fallthrough"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  const driver = `using System;
+public class Entry {
+    public static void Main() {
+        Console.WriteLine($"{Module.empty()}:{Module.empty()}:{Module.known(4, 9)}");
+        Console.WriteLine($"{Module.fallthrough(true, 4, 9)}:{Module.fallthrough(false, 4, 9)}");
+    }
+}`;
+  assert.equal(runNative(artifact, driver), "1:2:9\n4:9");
+});
+
 test("the C# receiver calls each selected scalar specialization of the same source body", async () => {
   const emit = (program, options) => {
     const chosen = program.modules.flatMap(module => module.bodies).filter(body => body.kind === "selected"

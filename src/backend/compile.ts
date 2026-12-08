@@ -13,10 +13,9 @@ import type {
 } from "../analysis/program/index.js";
 import { planCsharpOutput } from "./planner/program/planning.js";
 import { createCsharpPlanningContext } from "./planner/context.js";
-import { materializeCsharpOutputPlan } from "./emission/materialize.js";
+import { materializeCsharpOutputPlan, materializeSelectedSource } from "./emission/materialize.js";
 import { selectedPolicyDiagnostic } from "./planner/diagnostics.js";
 import { planScalarProgram } from "./planner/host-program/scalar-program.js";
-import { materializeSelectedSource } from "./emission/scalar-target.js";
 
 type SelectedSourceOrigin = Extract<ReturnType<typeof planScalarProgram>, { readonly kind: "unsupported" }>["origin"];
 

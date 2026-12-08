@@ -1,4 +1,4 @@
-import type { HostProgram } from "@tsonic/host";
+import type { HostProgram, MirOperand } from "@tsonic/host";
 import { optionalValueDomainOf } from "@tsonic/host";
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
@@ -108,8 +108,6 @@ function constant(types: Types, row: MirConstant): CsharpExpression | null {
   return negative ? { kind: "PrefixUnaryExpression", operatorToken: { kind: "MinusToken" }, operand: expression } : expression;
 }
 
-type ScalarOperand = Extract<Terminator, { readonly kind: "switch" }>["operand"];
-
 function checkedOptionalSource(body: MirBody, types: Types, id: MirPlace["id"]): CsharpExpression | null {
   const place = body.places[id];
   if (place === undefined) return null;
@@ -132,7 +130,7 @@ function placeOf(body: MirBody, types: Types, names: ScalarBodyNames, id: MirPla
     callee: { kind: "SimpleMemberAccessExpression", receiver: selected, name: "GetValueOrDefault" } };
 }
 
-function operandOf(body: MirBody, types: Types, names: ScalarBodyNames, operand: ScalarOperand): CsharpExpression | null {
+function operandOf(body: MirBody, types: Types, names: ScalarBodyNames, operand: MirOperand): CsharpExpression | null {
   if (operand.kind === "place") return placeOf(body, types, names, operand.place, "read");
   const row = body.constants[operand.constant];
   return row === undefined ? null : constant(types, row);
@@ -219,6 +217,7 @@ function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBo
       return operand === null ? refuse(end.origin, "return operand") : [{ kind: "ReturnStatement", expression: operand }];
     }
     case "switch": {
+      if (end.targets.length === 0) return end.otherwise === next ? [] : [jump(end.otherwise)];
       const [target] = end.targets;
       const key = target === undefined ? undefined : body.constants[target.constant];
       const subject = operandOf(body, types, names, end.operand);
