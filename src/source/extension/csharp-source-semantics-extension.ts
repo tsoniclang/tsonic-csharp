@@ -11,6 +11,7 @@ import type {
 import {
   csharpLangModule,
   csharpProviderVersion,
+  csharpSafetyProviderNames,
   csharpSourceSemanticsExtensionId,
   csharpSourceVirtualModulesProviderId,
 } from "../../target-model/identities/source.js";
@@ -19,9 +20,9 @@ import {
   analyzeUnsafeContextCalls,
 } from "@tsonic/source-core/extension";
 import {
-  sourceSafetySignatureIds,
   tsonicCoreSourceExtensionId,
 } from "@tsonic/source-core/facts";
+import { csharpUnsafeSignatures } from "../profiles/language-declarations.js";
 import {
   csharpSourceSemanticsModules,
 } from "../profiles/source-modules.js";
@@ -31,7 +32,6 @@ import {
 } from "../profiles/source-virtual-modules.js";
 import {
   csharpSafetyBuilderFactKey,
-  csharpSafetyProviderNames,
   csharpUnsafeContextFactKey,
 } from "./explicit-safety.js";
 export function createCsharpSourceSemanticsExtension(
@@ -62,7 +62,7 @@ export function createCsharpSourceSemanticsExtension(
           providerVersion: csharpProviderVersion,
           providerModuleId: csharpLangModule,
           exportId: csharpSafetyProviderNames.unsafeContextExport,
-          signatureId: sourceSafetySignatureIds.unsafeContextBlock,
+          signatureId: csharpUnsafeSignatures.block,
         },
         expressionSelector: {
           kind: "export-signature",
@@ -70,7 +70,7 @@ export function createCsharpSourceSemanticsExtension(
           providerVersion: csharpProviderVersion,
           providerModuleId: csharpLangModule,
           exportId: csharpSafetyProviderNames.unsafeContextExport,
-          signatureId: sourceSafetySignatureIds.unsafeContextExpression,
+          signatureId: csharpUnsafeSignatures.expression,
         },
         factKey: csharpUnsafeContextFactKey,
         extensionId: csharpSourceSemanticsExtensionId,

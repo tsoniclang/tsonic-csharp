@@ -16,6 +16,23 @@ const fixtureFiles = name => pathToFileURL(resolve(hostRoot, "test/host-units/fi
 
 const defaultOptions = { kind: "record", fields: [] };
 
+test("the C# declaration provider preserves distinct primitive and language module identities", () => {
+  const provider = createCsharpSourceVirtualModulesProvider();
+  const context = { resolutionMode: "import" };
+  const request = { context, materialization: { kind: "complete" } };
+  const typeResolution = provider.resolveModule("@tsonic/csharp/types.js", context);
+  const languageResolution = provider.resolveModule("@tsonic/csharp/lang.js", context);
+  assert.equal(typeResolution.kind, "virtual");
+  assert.equal(languageResolution.kind, "virtual");
+  const types = provider.getDeclarationModel(typeResolution, request);
+  const language = provider.getDeclarationModel(languageResolution, request);
+  assert.deepEqual(types.exports.find(entry => entry.name === "int")?.type, { kind: "source-primitive", name: "int32" });
+  assert.deepEqual(language.exports.find(entry => entry.name === "unsafe")?.signatures.map(signature => signature.id),
+    ["unsafecontext()", "unsafecontext<T>(expression)"]);
+  assert.equal(provider.getDeclarationModel({ ...typeResolution, providerModuleId: languageResolution.providerModuleId }, request).numericCode, 9100002);
+  assert.equal(provider.getDeclarationModel({ ...languageResolution, virtualFileName: typeResolution.virtualFileName }, request).numericCode, 9100002);
+});
+
 async function compileSource(text, entries, handoff, options = defaultOptions, { sources = {}, packages = {} } = {}) {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { analysisInput } = await import(fixtureFiles("front/analysis-input.mjs"));

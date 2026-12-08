@@ -40,7 +40,10 @@ const csharpMarkerAliasDeclarations = [
   { kind: "type-marker", exportName: "fnptr", marker: "function-pointer" },
 ] satisfies SourceSemanticsModule["exports"];
 
-export function csharpSourceSemanticsModules(): readonly SourceSemanticsModule[] {
+export type CsharpSourceAlias = typeof csharpPrimitiveAliasDeclarations[number] | typeof csharpMarkerAliasDeclarations[number];
+export type CsharpSourceModule = SourceSemanticsModule & { readonly exports: readonly CsharpSourceAlias[] };
+
+export function csharpSourceSemanticsModules(): readonly CsharpSourceModule[] {
   return [
     {
       moduleSpecifier: csharpTypesModule,

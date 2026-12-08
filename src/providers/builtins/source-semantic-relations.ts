@@ -5,12 +5,10 @@ import {
 } from "@tsonic/source-core/facts";
 import {
   csharpLangModule,
+  csharpNativePointerExport,
   csharpProviderVersion,
   csharpSourceVirtualModulesProviderId,
 } from "../../target-model/identities/source.js";
-import {
-  csharpNativePointerExport,
-} from "../../source/extension/explicit-safety.js";
 import type {
   CsharpTargetBindingFact,
   TargetTypeRef,

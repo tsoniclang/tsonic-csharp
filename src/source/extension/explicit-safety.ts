@@ -5,25 +5,12 @@ import type {
   Node,
 } from "@tsonic/tsts";
 import type {
-  SourceSafetyProviderNames,
   TsonicSafetyBuilderFact,
   TsonicUnsafeContextFact,
 } from "@tsonic/source-core/facts";
 import {
-  csharpLangModule,
   csharpSourceSemanticsExtensionId,
 } from "../../target-model/identities/source.js";
-
-export const csharpSafetyProviderNames: SourceSafetyProviderNames =
-  Object.freeze({
-    moduleSpecifier: csharpLangModule,
-    unsafeContextExport: "unsafe",
-    safetyExport: "safety",
-    safetyBuilderExport: "__TsonicCsharpSafetyBuilder",
-    safetyMemberBuilderExport: "__TsonicCsharpSafetyMemberBuilder",
-  });
-
-export const csharpNativePointerExport = "ptr";
 
 export const csharpUnsafeContextFactKey =
   defineExtensionFactKey<TsonicUnsafeContextFact>({

@@ -5,3 +5,11 @@ export const csharpTargetId = "csharp";
 export const csharpProviderVersion = "0.0.1";
 export const csharpSourceSemanticsExtensionId = "tsonic.csharp.source-semantics";
 export const csharpSourceVirtualModulesProviderId = "tsonic.csharp.source-virtual-modules";
+export const csharpNativePointerExport = "ptr";
+export const csharpSafetyProviderNames = Object.freeze({
+  moduleSpecifier: csharpLangModule,
+  unsafeContextExport: "unsafe",
+  safetyExport: "safety",
+  safetyBuilderExport: "__TsonicCsharpSafetyBuilder",
+  safetyMemberBuilderExport: "__TsonicCsharpSafetyMemberBuilder",
+});
