@@ -7,7 +7,7 @@ export function sanitizeIdentifier(value: string): string {
 }
 
 export function tryCsharpIdentifier(value: string): string | undefined {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) {
+  if (!/^[_\p{L}\p{Nl}][_\p{L}\p{Nl}\p{Nd}\p{Pc}\p{Mn}\p{Mc}]*$/u.test(value)) {
     return undefined;
   }
   return csharpReservedIdentifiers.has(value) ? `@${value}` : value;

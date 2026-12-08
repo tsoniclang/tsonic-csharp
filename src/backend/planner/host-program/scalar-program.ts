@@ -16,7 +16,7 @@ export type ScalarProgramPlan =
   | { readonly kind: "complete"; readonly syntax: CsharpCompilationUnit }
   | (Omit<Rejected, "origin"> & { readonly origin: Origin | null });
 
-const identifier = (name: string): CsharpExpression => ({ kind: "IdentifierName", name });
+const identifier = (name: string): CsharpTypeNode => ({ kind: "IdentifierName", name });
 const declined = (operation: string, origin: Origin | null = null): ScalarProgramPlan => ({ kind: "unsupported", operation, origin });
 
 function available(stem: string, used: Set<string>): string {
@@ -39,12 +39,11 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
     selectedModules.add(module.module);
   }
 
-  const moduleClass = "Module";
   const ownedDefinitions = new Set<Definition>();
   for (const module of index.modules) if (selectedModules.has(module.module)) {
     for (const item of module.items) ownedDefinitions.add(item.definition);
   }
-  const used = new Set([moduleClass]);
+  const used = new Set<string>();
   const exposed = new Map<string, { readonly name: string; readonly provided: ReadonlySet<number> }>();
   const byDefinition = new Map<Definition, { readonly identity: string; readonly provided: Set<number> } | null>();
   for (const execution of index.initialization.entries) {
@@ -64,11 +63,20 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
     if (definition === undefined) return declined("scalar external callable entry");
     const execution = byDefinition.get(definition);
     const name = tryCsharpIdentifier(entry.name);
-    if (execution == null || name === undefined || used.has(name) || exposed.has(execution.identity)) return declined("unambiguous scalar entry");
+    if (execution == null) return declined("unambiguous scalar entry");
+    const origin = ready.get(execution.identity)?.mir.blocks[0]?.origin;
+    if (name === undefined) return declined(`native spelling for export '${entry.name}'`, origin);
+    if (used.has(name) || exposed.has(execution.identity)) return declined("unambiguous scalar entry", origin);
     used.add(name);
     exposed.set(execution.identity, { name, provided: execution.provided });
   }
 
+  const moduleClass = available("Module", used);
+  const member = (name: string): CsharpExpression => ({
+    kind: "SimpleMemberAccessExpression",
+    receiver: { kind: "AliasQualifiedName", alias: "global", name: identifier(moduleClass) },
+    name,
+  });
   const candidates = new Map<string, ReadonlyMap<number, Candidate>>();
   for (const [identity, body] of ready) {
     const exterior = exposed.get(identity);
@@ -107,7 +115,7 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
     return planScalarBody(body.mir, entry, signature, index.types, {
       staticField(definition) {
         const field = definitions.get(definition);
-        return field === undefined ? null : identifier(field.name);
+        return field === undefined ? null : member(field.name);
       },
       callee(call, provided) {
         const actual = call.callee;
@@ -115,7 +123,7 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
           : actual.kind === "body" ? actual.instance : null;
         if (instance === null) return null;
         const target = candidates.get(instanceKey(instance))?.get(provided);
-        return target === undefined ? null : identifier(target.name);
+        return target === undefined ? null : member(target.name);
       },
     });
   }
@@ -128,7 +136,7 @@ export function planScalarProgram(program: HostProgram): ScalarProgramPlan {
       return declined("selected scalar module initializer", entry?.body.mir.blocks[0]?.origin);
     initializers.add(entry);
     startup.push({ kind: "ExpressionStatement", expression: {
-      kind: "InvocationExpression", callee: identifier(entry.name), arguments: [],
+      kind: "InvocationExpression", callee: member(entry.name), arguments: [],
     } });
   }
   if (startup.length === 0) return declined("selected scalar module initialization");

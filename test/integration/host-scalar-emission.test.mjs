@@ -384,8 +384,8 @@ export function numericValue(value:number):number { return echo(value); }`, ["bo
   const numeric = /private static double (body\w*)\(double \w+\)/u.exec(artifact.text);
   assert.ok(boolean && numeric);
   assert.notEqual(boolean[1], numeric[1]);
-  assert.match(artifact.text, new RegExp(`= ${boolean[1]}\\(local\\d+\\);`, "u"));
-  assert.match(artifact.text, new RegExp(`= ${numeric[1]}\\(local\\d+\\);`, "u"));
+  assert.match(artifact.text, new RegExp(`= global::Module\\.${boolean[1]}\\(local\\d+\\);`, "u"));
+  assert.match(artifact.text, new RegExp(`= global::Module\\.${numeric[1]}\\(local\\d+\\);`, "u"));
   const observed = runNative(artifact, `using System;
 Console.WriteLine($"{Module.booleanValue(true)}:{Module.booleanValue(false)}:{Module.numericValue(1.25) * 4}");
 Console.WriteLine(BitConverter.DoubleToInt64Bits(Module.numericValue(-0.0)) == long.MinValue);
@@ -460,4 +460,47 @@ test("source refusal never invokes the receiver and unsupported scalar target in
   assert.deepEqual(unsupported.diagnostics.map(row => row.code.rendered), ["CSHARP_UNSUPPORTED_SELECTED_OPERATION"]);
   assert.match(unsupported.diagnostics[0].message, /explicit target options/u);
   assert.equal(Object.hasOwn(unsupported, "value"), false);
+});
+
+test("C# generated names cannot capture the selected authored member", async () => {
+  for (const callable of ["local0", "signal"]) {
+    const result = await compileSource(`
+      export function ${callable}(value:int):int { return value; }
+      export function total(input:int):int { return ${callable}(input); }
+    `, [callable, "total"], emitScalarTarget);
+    assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+    const [artifact] = result.value.artifacts;
+    assert.match(artifact.text, new RegExp(`global::Module\\.${callable}\\(`, "u"));
+    assert.equal(runNative(artifact, "System.Console.WriteLine(Module.total(42));"), "42");
+  }
+
+  const result = await compileSource(`
+    export function Module(value:int):int { return value; }
+    export function Δ(value:int):int { return Module(value); }
+    export function event(value:int):int { return Δ(value); }
+  `, ["Module", "Δ", "event"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  const holder = /public static class (Module_\d+)/u.exec(artifact.text)?.[1];
+  assert.ok(holder);
+  assert.match(artifact.text, /public static int Module\(/u);
+  assert.match(artifact.text, /public static int Δ\(/u);
+  assert.match(artifact.text, /public static int @event\(/u);
+  assert.equal(runNative(artifact, `System.Console.WriteLine(${holder}.@event(42));`), "42");
+});
+
+test("equal export names from different source modules retain distinct native call destinations", async () => {
+  const types = 'import type { int } from "@tsonic/csharp/types.js";';
+  const result = await compileSource(`
+    import { read as left } from "./left.js";
+    import { read as right } from "./right.js";
+    export function first():int { return left(); }
+    export function second():int { return right(); }
+  `, ["first", "second"], emitScalarTarget, defaultOptions, { sources: {
+    "left.ts": types + "export function read():int { return 17; }",
+    "right.ts": types + "export function read():int { return 25; }",
+  } });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal(runNative(artifact, 'System.Console.WriteLine($"{Module.first()}:{Module.second()}");'), "17:25");
 });
