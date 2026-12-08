@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { compilePreparedTarget, createCheckerExtensions, prepareImports } from "@tsonic/host";
-import { emitScalarTarget } from "../../dist/backend/compile.js";
+import { emitScalarTarget } from "../../dist/backend/selected-program.js";
 import { csharpSourceSemanticsModules } from "../../dist/source/profiles/source-modules.js";
 import { createCsharpSourceVirtualModulesProvider } from "../../dist/source/profiles/source-virtual-modules.js";
 
