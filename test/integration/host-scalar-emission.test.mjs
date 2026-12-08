@@ -848,6 +848,56 @@ export function last(): boolean { return reached; }`;
   assert.deepEqual(denied.diagnostics.map(row => row.code.rendered), ["TS2542"]);
 });
 
+test("selected array construction allocates one backing and copies the spread before the tail", async () => {
+  const source = `
+function before(range: boolean[]): boolean { range[0] = true; return false; }
+function after(range: boolean[]): boolean { range[0] = false; return true; }
+export function pack(range: boolean[]): boolean[] { return [before(range), ...range, after(range)]; }
+export function copy(range: boolean[]): boolean[] { return [...range]; }
+export function empty(): boolean[] { return []; }`;
+  const names = ["pack", "copy", "empty"];
+  const expected = { pack: [2, 1], copy: [0, 0], empty: [0, null] };
+  const result = await compileSource(source, names, (program, options) => {
+    for (const name of names) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
+        && row.tir.owner === entry.definitions[0]);
+      const starts = body.mir.blocks.filter(block => block.terminator.kind === "array-start");
+      assert.equal(starts.length, 1);
+      const [start] = starts;
+      const { fixedCount, range } = start.terminator;
+      assert.deepEqual([fixedCount, range?.part ?? null], expected[name]);
+      assert.equal(start.terminator.extentFailure.kind, "escape");
+      assert.equal(start.terminator.allocationFailure.kind, "escape");
+      const end = body.mir.blocks.flatMap(block => block.statements).find(row => row.kind === "array-finish");
+      assert.equal(end?.start, start.id);
+      if (name === "pack") {
+        const before = body.mir.blocks.find(block => block.terminator.kind === "call" && block.terminator.next === start.id);
+        assert.ok(before);
+        const copied = body.mir.blocks[start.terminator.next];
+        assert.equal(copied.statements.some(row => row.kind === "array-range" && row.part === range.part), true);
+        assert.equal(copied.terminator.kind, "call");
+      }
+    }
+    return emitScalarTarget(program, options);
+  }, defaultOptions, { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal((artifact.text.match(/\bnew bool\[/gu) ?? []).length, 3);
+  assert.equal((artifact.text.match(/\.Length\b/gu) ?? []).length, 2);
+  assert.equal((artifact.text.match(/global::System\.Array\.Copy\(/gu) ?? []).length, 2);
+  assert.match(artifact.text, /new bool\[checked\(arrayRangeLength\d+ \+ 2\)\]/u);
+  assert.doesNotMatch(artifact.text, /Clone|ToArray|List</u);
+  assert.equal(runNative(artifact, `using System;
+    bool[] input = { false, true };
+    var built = Module.pack(input);
+    var copied = Module.copy(input);
+    var empty = Module.empty();
+    Console.Write($"{built.Length}:{built[0]}:{built[1]}:{built[2]}:{built[3]}:{input[0]}:" +
+      $"{ReferenceEquals(input, copied)}:{copied[1]}:{empty.Length}:{ReferenceEquals(empty, Module.empty())}");
+  `), "4:False:True:True:True:False:False:True:0:False");
+});
+
 test("a selected scalar assertion preserves its carrier and takes the absence failure", async () => {
   const outcome = await compileSource(`
     export function required(value:int|undefined):int { return value!; }

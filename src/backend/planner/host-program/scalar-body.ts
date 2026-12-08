@@ -43,7 +43,12 @@ export type ScalarBodyPlan =
   | Refused;
 
 const name = (value: string): CsharpExpression => ({ kind: "IdentifierName", name: value });
+const number = (value: number): CsharpExpression => ({ kind: "NumericLiteralExpression", value });
+const plus = (left: CsharpExpression, right: CsharpExpression): CsharpExpression =>
+  ({ kind: "BinaryExpression", left, right, operatorToken: { kind: "PlusToken" } });
+const lengthOf = (receiver: CsharpExpression): CsharpExpression => ({ kind: "SimpleMemberAccessExpression", receiver, name: "Length" });
 const localName = (local: MirBody["locals"][number]["id"]): string => `local${local}`;
+const rangeLengthName = (start: MirBlock["id"]): string => `arrayRangeLength${start}`;
 const label = (target: MirBlock["id"]): string => `block${target}`;
 const jump = (target: MirBlock["id"]): CsharpStatement => ({ kind: "GotoStatement", label: label(target) });
 const content = (statements: readonly CsharpStatement[]): CsharpBlock => ({ kind: "Block", statements });
@@ -216,8 +221,29 @@ function wrappingBinaryToken(operator: string): CsharpBinaryOperatorToken | null
 
 function scalarStatement(statement: MirStatement, body: MirBody, types: Types, names: ScalarBodyNames,
   indexed: IndexedAccess | null): CsharpStatement | Refused | null {
-  if (statement.kind === "storage-live" || statement.kind === "storage-dead") return null;
-  if (statement.kind !== "assign") return refuse(statement.origin, statement.kind);
+  if (statement.kind === "storage-live" || statement.kind === "storage-dead" || statement.kind === "array-finish") return null;
+  if (statement.kind === "array-element" || statement.kind === "array-range") {
+    if (indexed !== null) return refuse(statement.origin, "managed array check without an immediate element access");
+    const start = body.blocks[statement.start]?.terminator;
+    if (start?.kind !== "array-start") return refuse(statement.origin, "array construction start");
+    const backing = placeOf(body, types, names, start.place, "location");
+    if (backing === null) return refuse(statement.origin, "array construction backing");
+    const length = name(rangeLengthName(statement.start));
+    if (statement.kind === "array-element") {
+      const value = operandOf(body, types, names, statement.operand);
+      if (value === null) return refuse(statement.origin, "array element operand");
+      const part = statement.part;
+      const index: CsharpExpression = start.range === null || part < start.range.part ? number(part)
+        : part === 1 ? length : { kind: "UncheckedExpression", expression: plus(length, number(part - 1)) };
+      return assignment({ kind: "ElementAccessExpression", receiver: backing, arguments: [index] }, value);
+    }
+    const range = start.range === null ? null : operandOf(body, types, names, start.range.operand);
+    if (range === null) return refuse(statement.origin, "array spread range");
+    return { kind: "ExpressionStatement", expression: { kind: "InvocationExpression",
+      callee: { kind: "SimpleMemberAccessExpression", receiver: systemType("Array"), name: "Copy" },
+      arguments: [range, number(0), backing, number(statement.part), length].map(expression => ({ kind: "Argument", expression })),
+    } };
+  }
   const value = statement.value;
   const indexedWrite = indexed !== null && statement.place === indexed.place && indexed.writable;
   const indexedRead = indexed !== null && value.kind === "use" && value.operand.kind === "place" && value.operand.place === indexed.place;
@@ -269,7 +295,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     const resultType = types.terms[result];
     if (operation.kind === "string-extent" || operation.kind === "array-extent" && operation.holding === "by-reference"
       && receiver !== undefined && types.terms[receiver]?.kind === "array" && resultType?.kind === "primitive" && resultType.primitive === "int32")
-      return assignment(destination, { kind: "SimpleMemberAccessExpression", receiver: operand, name: "Length" });
+      return assignment(destination, lengthOf(operand));
     if (operation.kind !== "native-operator" || operation.operator !== "+" && operation.operator !== "-")
       return refuse(statement.origin, value.kind);
     const wrapping = operation.operator === "-" && signedInteger(operation.carrier)
@@ -310,8 +336,9 @@ interface ScalarTransfer {
   readonly indexed?: IndexedAccess;
 }
 
-function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBodyNames,
+function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBodyNames,
   next: MirBlock["id"] | undefined, indexed: IndexedAccess | null): ScalarTransfer | Refused {
+  const end = block.terminator;
   const transfer = (target: MirBlock["id"], before: readonly CsharpStatement[] = []): ScalarTransfer => ({
     statements: target === next ? before : [...before, jump(target)], successors: [target],
   });
@@ -320,6 +347,26 @@ function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBo
     : refuse(end.origin, "managed array check without an immediate element access");
   switch (end.kind) {
     case "goto": return transfer(end.target);
+    case "array-start": {
+      if (end.extentFailure.kind !== "escape" || end.allocationFailure.kind !== "escape" || end.fixedCount > 0x7fffffff)
+        return refuse(end.origin, "array construction failure transfer or extent");
+      const place = body.places[end.place];
+      const carrier = place === undefined ? undefined : types.terms[place.storage];
+      const element = carrier?.kind === "array" ? scalarType(types, carrier.element) : null;
+      const destination = placeOf(body, types, names, end.place, "location");
+      if (element === null || destination === null) return refuse(end.origin, "array construction carrier");
+      const begin: CsharpStatement[] = [];
+      let size = number(end.fixedCount);
+      if (end.range !== null) {
+        const range = operandOf(body, types, names, end.range.operand);
+        if (range === null) return refuse(end.origin, "array spread range");
+        const length = name(rangeLengthName(block.id));
+        begin.push(assignment(length, lengthOf(range)));
+        size = end.fixedCount === 0 ? length : { kind: "CheckedExpression", expression: plus(length, size) };
+      }
+      begin.push(assignment(destination, { kind: "ArrayCreationExpression", elementType: element, size, elements: [] }));
+      return transfer(end.next, begin);
+    }
     case "return": {
       if (end.value === null) return { statements: [{ kind: "ReturnStatement" }], successors: [] };
       const operand = operandOf(body, types, names, end.value);
@@ -501,12 +548,14 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
         indexed = null;
       }
     }
-    const end = scalarEnd(block.terminator, body, types, names, body.blocks[id + 1]?.id, indexed);
+    const end = scalarEnd(block, body, types, names, body.blocks[id + 1]?.id, indexed);
     if ("kind" in end) return end;
     if (block.terminator.kind === "invoke") {
       const { kind } = block.terminator.operation.decision.operation;
       unsafe ||= kind === "pointer-read" || kind === "pointer-write";
     }
+    if (block.terminator.kind === "array-start" && block.terminator.range !== null)
+      variables.push({ kind: "LocalDeclarationStatement", name: rangeLengthName(id), type: { kind: "PredefinedType", name: "int" } });
     emitted.push(...end.statements);
     for (const row of end.statements) {
       if (row.kind === "GotoStatement") targets.add(row.label);
