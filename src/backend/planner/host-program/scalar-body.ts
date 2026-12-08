@@ -1,5 +1,5 @@
 import type { HostProgram, MirOperand } from "@tsonic/host";
-import { optionalValueDomainOf } from "@tsonic/host";
+import { fixedFormalCount, optionalValueDomainOf } from "@tsonic/host";
 import { parseFiniteNumberLiteral } from "../../../target-model/syntax/literal-values.js";
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
 import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
@@ -412,16 +412,21 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
       }
       let provided = 0;
       let omitted = false;
-      for (const argument of end.arguments) {
+      const mappings = end.callee.kind === "direct" ? end.callee.resolution.decision.parameters : null;
+      for (const [index, argument] of end.arguments.entries()) {
+        const selected = mappings?.[index];
+        const rest = selected?.kind === "array-rest";
+        if (rest && (selected.parameter !== index || index !== end.arguments.length - 1
+          || argument.kind !== "value" || argument.passing !== "by-value")) return refuse(end.origin, "scalar rest argument transport");
         if (argument.kind === "omitted") { omitted = true; continue; }
         const passing = csharpArgumentPassing(argument.passing);
-        if (omitted || passing === null || (argument.kind === "place") !== (passing !== undefined))
+        if (omitted && !rest || passing === null || (argument.kind === "place") !== (passing !== undefined))
           return refuse(end.origin, "scalar argument transport");
         const expression = argument.kind === "place" ? placeOf(body, types, names, argument.place, "location")
           : operandOf(body, types, names, argument.operand);
         if (expression === null) return refuse(end.origin, "scalar argument operand");
         arguments_.push(passing === undefined ? { kind: "Argument", expression } : { kind: "Argument", expression, passing });
-        provided += 1;
+        if (!rest) provided += 1;
       }
       const callee = names.callee(end, provided);
       if (callee === null) return refuse(end.origin, "scalar direct callee");
@@ -488,7 +493,8 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
 export function planScalarBody(body: MirBody, entry: Entry, signature: Signature, types: Types, names: ScalarBodyNames): ScalarBodyPlan {
   const header = body.blocks[0];
   if (header === undefined) throw new Error("A selected body must carry its entry.");
-  if (entry.provided > signature.parameters.length ||
+  const fixed = fixedFormalCount(signature);
+  if (entry.provided > fixed ||
     signature.typeParameters.length !== 0 || signature.kind !== "call" || signature.receiver !== null)
     return refuse(header.origin, "scalar call signature");
   const result = scalarType(types, signature.result);
@@ -503,9 +509,12 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
     unsafe ||= csharpTypeRequiresUnsafe(type);
     if (local.role.kind === "parameter" && local.mode === "by-value") {
       const formal = signature.parameters[local.role.index];
-      if (formal === undefined || formal.kind === "rest" || formal.passing !== "by-value" || formal.type !== local.storage)
+      if (formal === undefined || formal.passing !== "by-value" || formal.type !== local.storage)
         return refuse(local.origin, "scalar formal storage");
-      if (local.role.index < entry.provided) formals.set(local.role.index, { name: localName(local.id), type });
+      if (formal.kind === "rest") {
+        if (local.role.index !== fixed || type.kind !== "ArrayType") return refuse(local.origin, "scalar rest formal storage");
+        formals.set(fixed, { name: localName(local.id), type, isParams: true });
+      } else if (local.role.index < entry.provided) formals.set(local.role.index, { name: localName(local.id), type });
       else if (formal.acceptsOmission) variables.push({ kind: "LocalDeclarationStatement", name: localName(local.id), type });
       else return refuse(local.origin, "scalar omitted formal storage");
     } else if (local.role.kind === "capture" && (local.mode === "captured-value" || local.mode === "captured-location")) {
@@ -524,6 +533,11 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
     const parameter = formals.get(index);
     if (parameter === undefined) return refuse(header.origin, "scalar formal location");
     parameters.push(parameter);
+  }
+  if (fixed < signature.parameters.length) {
+    const rest = formals.get(fixed);
+    if (rest === undefined) return refuse(header.origin, "scalar rest formal location");
+    parameters.push(rest);
   }
   const targets = new Set<string>();
   const statements = new Map<MirBlock["id"], { readonly incomingIndex: MirPlace["id"] | null; readonly emitted: readonly CsharpStatement[] }>();

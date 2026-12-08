@@ -898,6 +898,43 @@ export function empty(): boolean[] { return []; }`;
   `), "4:False:True:True:True:False:False:True:0:False");
 });
 
+test("selected rest entries receive the completed native array even after fixed omission", async () => {
+  const source = `
+function select(flag: boolean = true, ...values: boolean[]): boolean[] {
+  if (flag) return [true, ...values];
+  return values;
+}
+export function omitted(): boolean[] { return select(); }
+export function supplied(range: boolean[]): boolean[] { return select(false, false, ...range, true); }
+export function direct(...values: boolean[]): boolean[] { return values; }`;
+  const names = ["omitted", "supplied", "direct"];
+  const result = await compileSource(source, names, (program, options) => {
+    for (const name of ["omitted", "supplied"]) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
+        && row.tir.owner === entry.definitions[0]);
+      const call = body.mir.blocks.find(block => block.terminator.kind === "call").terminator;
+      const start = body.mir.blocks.find(block => block.terminator.kind === "array-start").terminator;
+      assert.deepEqual(call.arguments.map(argument => argument.kind), [name === "omitted" ? "omitted" : "value", "value"]);
+      assert.deepEqual(call.arguments[1].operand, { kind: "place", place: start.place });
+      assert.equal(call.callee.resolution.decision.parameters[1].kind, "array-rest");
+    }
+    return emitScalarTarget(program, options);
+  }, defaultOptions, { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /public static bool\[\] direct\(params bool\[\] local\d+\)/u);
+  assert.equal((artifact.text.match(/\bparams bool\[\]/gu) ?? []).length, 3);
+  assert.equal((artifact.text.match(/\bnew bool\[/gu) ?? []).length, 4);
+  assert.equal(runNative(artifact, `using System;
+    bool[] input = { true, false };
+    var omitted = Module.omitted();
+    var supplied = Module.supplied(input);
+    Console.Write($"{omitted.Length}:{omitted[0]}:{supplied.Length}:{supplied[0]}:{supplied[1]}:{supplied[2]}:{supplied[3]}:" +
+      $"{ReferenceEquals(input, Module.direct(input))}");
+  `), "1:True:4:False:True:False:True:True");
+});
+
 test("a selected scalar assertion preserves its carrier and takes the absence failure", async () => {
   const outcome = await compileSource(`
     export function required(value:int|undefined):int { return value!; }
