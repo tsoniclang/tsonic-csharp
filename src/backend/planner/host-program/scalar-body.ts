@@ -3,12 +3,13 @@ import { optionalValueDomainOf } from "@tsonic/host";
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import type {
-  CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode,
+  CsharpArgument, CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode,
 } from "../../target-ast/roslyn/index.js";
 
 type PublishedBody = HostProgram["modules"][number]["bodies"][number];
 type MirBody = Extract<PublishedBody, { readonly kind: "selected" }>["mir"];
 type MirBlock = MirBody["blocks"][number];
+type Entry = MirBody["entries"][number];
 type Terminator = MirBlock["terminator"];
 type Call = Extract<Terminator, { readonly kind: "call" }>;
 type MirConstant = MirBody["constants"][number];
@@ -21,7 +22,7 @@ type Origin = MirBlock["origin"];
 
 export interface ScalarBodyNames {
   readonly staticField: (definition: Extract<MirPlace["base"], { readonly kind: "static" }>["definition"]) => CsharpExpression | null;
-  readonly callee: (call: Call) => CsharpExpression | null;
+  readonly callee: (call: Call, provided: number) => CsharpExpression | null;
 }
 
 type Refused = { readonly kind: "unsupported"; readonly origin: Origin; readonly operation: string };
@@ -88,6 +89,16 @@ export function scalarType(types: Types, type: Type): CsharpTypeNode | null {
   return nullable ? { kind: "NullableType", inner: syntax } : syntax;
 }
 
+function integerLiteral(carrier: string | null, integer: bigint): CsharpExpression | null {
+  if (carrier !== "int" && carrier !== "long") return null;
+  const negative = integer < 0n;
+  const magnitude = (negative ? -integer : integer).toString();
+  const expression: CsharpExpression = carrier === "int"
+    ? { kind: "NumericLiteralExpression", value: magnitude }
+    : { kind: "IntegerLiteralExpression", digits: magnitude, suffix: "L" };
+  return negative ? { kind: "PrefixUnaryExpression", operatorToken: { kind: "MinusToken" }, operand: expression } : expression;
+}
+
 function constant(types: Types, row: MirConstant): CsharpExpression | null {
   if (row.value.kind !== "literal") return null;
   const value = row.value.value;
@@ -97,15 +108,8 @@ function constant(types: Types, row: MirConstant): CsharpExpression | null {
   const term = types.terms[row.type];
   if (value.kind === "boolean" && (carrier === "bool" || term?.kind === "literal" && term.value.kind === "boolean"
     && scalarTypeSpelling(types, term.base) === "bool")) return { kind: "LiteralExpression", value: value.value };
-  if (value.kind !== "number" || value.value.denominator !== 1n ||
-    (carrier !== "int" && carrier !== "long")) return null;
-  const integer = value.value.numerator;
-  const negative = integer < 0n;
-  const magnitude = (negative ? -integer : integer).toString();
-  const expression: CsharpExpression = carrier === "int"
-    ? { kind: "NumericLiteralExpression", value: magnitude }
-    : { kind: "IntegerLiteralExpression", digits: magnitude, suffix: "L" };
-  return negative ? { kind: "PrefixUnaryExpression", operatorToken: { kind: "MinusToken" }, operand: expression } : expression;
+  return value.kind === "number" && value.value.denominator === 1n
+    ? integerLiteral(carrier, value.value.numerator) : null;
 }
 
 function checkedOptionalSource(body: MirBody, types: Types, id: MirPlace["id"]): CsharpExpression | null {
@@ -177,6 +181,14 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     const { from, to, embedding } = operation;
     const source = types.terms[from];
     const target = optionalScalar(types, to);
+    if (embedding.conversion === "optional-integer-literal" && target !== null && value.operand.kind === "constant") {
+      const row = body.constants[value.operand.constant];
+      const literal = row?.type === from && row.value.kind === "literal" ? row.value.value : null;
+      const integer = literal?.kind === "bigint" ? literal.value
+        : literal?.kind === "number" && literal.value.denominator === 1n ? literal.value.numerator : null;
+      const expression = integer === null ? null : integerLiteral(scalarTypeSpelling(types, target), integer);
+      return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
+    }
     const sameCarrier = embedding.conversion === "literal-fit" && source?.kind === "literal" &&
       source.value.kind === "boolean" && source.base === to && scalarTypeSpelling(types, to) === "bool"
       || target !== null && (embedding.conversion === "absence" && absenceType(types, from)
@@ -207,17 +219,26 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   return assignment(destination, wrappingAdd ? { kind: "UncheckedExpression", expression } : expression);
 }
 
+interface ScalarTransfer {
+  readonly statements: readonly CsharpStatement[];
+  readonly successors: readonly MirBlock["id"][];
+}
+
 function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBodyNames,
-  next: MirBlock["id"] | undefined): readonly CsharpStatement[] | Refused {
+  next: MirBlock["id"] | undefined): ScalarTransfer | Refused {
+  const transfer = (target: MirBlock["id"], before: readonly CsharpStatement[] = []): ScalarTransfer => ({
+    statements: target === next ? before : [...before, jump(target)], successors: [target],
+  });
   switch (end.kind) {
-    case "goto": return end.target === next ? [] : [jump(end.target)];
+    case "goto": return transfer(end.target);
     case "return": {
-      if (end.value === null) return [{ kind: "ReturnStatement" }];
+      if (end.value === null) return { statements: [{ kind: "ReturnStatement" }], successors: [] };
       const operand = operandOf(body, types, names, end.value);
-      return operand === null ? refuse(end.origin, "return operand") : [{ kind: "ReturnStatement", expression: operand }];
+      return operand === null ? refuse(end.origin, "return operand")
+        : { statements: [{ kind: "ReturnStatement", expression: operand }], successors: [] };
     }
     case "switch": {
-      if (end.targets.length === 0) return end.otherwise === next ? [] : [jump(end.otherwise)];
+      if (end.targets.length === 0) return transfer(end.otherwise);
       const [target] = end.targets;
       const key = target === undefined ? undefined : body.constants[target.constant];
       const subject = operandOf(body, types, names, end.operand);
@@ -240,25 +261,35 @@ function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBo
       }
       const condition: CsharpExpression = yes === next
         ? { kind: "PrefixUnaryExpression", operatorToken: { kind: "ExclamationToken" }, operand: test } : test;
-      return [{ kind: "IfStatement", condition, thenBody: content([jump(yes === next ? no : yes)]) },
-        ...yes !== next && no !== next ? [jump(no)] : []];
+      return { statements: [{ kind: "IfStatement", condition, thenBody: content([jump(yes === next ? no : yes)]) },
+        ...yes !== next && no !== next ? [jump(no)] : []], successors: [yes, no] };
     }
     case "call": {
       if (end.receiver !== null || end.unwind.kind !== "escape") return refuse(end.origin, "scalar direct call transfer");
-      const callee = names.callee(end);
-      if (callee === null) return refuse(end.origin, "scalar direct callee");
-      const arguments_: { readonly kind: "Argument"; readonly expression: CsharpExpression }[] = [];
+      const arguments_: CsharpArgument[] = [];
+      if (end.callee.kind === "body") for (const capture of end.callee.captures) {
+        const byReference = capture.capture === "captured-location";
+        if (!byReference && capture.capture !== "captured-value") return refuse(end.origin, "scalar capture mode");
+        const expression = placeOf(body, types, names, capture.place, byReference ? "location" : "read");
+        if (expression === null) return refuse(end.origin, "scalar captured operand");
+        arguments_.push(byReference ? { kind: "Argument", expression, passing: "ref" } : { kind: "Argument", expression });
+      }
+      let provided = 0;
+      let omitted = false;
       for (const argument of end.arguments) {
-        if (argument.kind !== "value" || argument.passing !== "by-value") return refuse(end.origin, "scalar by-value argument");
+        if (argument.kind === "omitted") { omitted = true; continue; }
+        if (omitted || argument.kind !== "value" || argument.passing !== "by-value") return refuse(end.origin, "scalar by-value argument");
         const expression = operandOf(body, types, names, argument.operand);
         if (expression === null) return refuse(end.origin, "scalar argument operand");
         arguments_.push({ kind: "Argument", expression });
+        provided += 1;
       }
+      const callee = names.callee(end, provided);
+      if (callee === null) return refuse(end.origin, "scalar direct callee");
       const expression: CsharpExpression = { kind: "InvocationExpression", callee, arguments: arguments_ };
       const destination = end.destination === null ? null : placeOf(body, types, names, end.destination, "location");
       if (end.destination !== null && destination === null) return refuse(end.origin, "scalar result location");
-      return [destination === null ? { kind: "ExpressionStatement", expression } : assignment(destination, expression),
-        ...end.next === next ? [] : [jump(end.next)]];
+      return transfer(end.next, [destination === null ? { kind: "ExpressionStatement", expression } : assignment(destination, expression)]);
     }
     case "invoke": {
       const { operation } = end.operation.decision;
@@ -278,7 +309,7 @@ function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBo
         if (supplied === null) return refuse(end.origin, "pointer store operand");
         statement = assignment(location, supplied);
       }
-      return [statement, ...end.next === next ? [] : [jump(end.next)]];
+      return transfer(end.next, [statement]);
     }
     case "check": {
       const original = checkedOptionalSource(body, types, end.place);
@@ -290,23 +321,23 @@ function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBo
         : { kind: "ExpressionStatement", expression: { kind: "InvocationExpression",
           callee: { kind: "SimpleMemberAccessExpression", receiver: systemType("Environment"), name: "FailFast" },
           arguments: [{ kind: "Argument", expression: { kind: "LiteralExpression", value: "An absent native value was used." } }] } };
-      return [{ kind: "IfStatement", condition: { kind: "BinaryExpression", left: original, operatorToken: { kind: "EqualsEqualsToken" },
-        right: { kind: "LiteralExpression", value: null } }, thenBody: content([failed]) }, ...end.next === next ? [] : [jump(end.next)]];
+      return transfer(end.next, [{ kind: "IfStatement", condition: { kind: "BinaryExpression", left: original, operatorToken: { kind: "EqualsEqualsToken" },
+        right: { kind: "LiteralExpression", value: null } }, thenBody: content([failed]) }]);
     }
     default: return refuse(end.origin, end.kind);
   }
 }
 
-export function planScalarBody(body: MirBody, signature: Signature, types: Types, names: ScalarBodyNames): ScalarBodyPlan {
-  const entry = body.entries[0];
+export function planScalarBody(body: MirBody, entry: Entry, signature: Signature, types: Types, names: ScalarBodyNames): ScalarBodyPlan {
   const header = body.blocks[0];
-  if (entry === undefined || header === undefined) throw new Error("A selected body must carry its entry.");
-  if (body.entries.length !== 1 || signature.parameters.length !== entry.provided ||
+  if (header === undefined) throw new Error("A selected body must carry its entry.");
+  if (entry.provided > signature.parameters.length ||
     signature.typeParameters.length !== 0 || signature.kind !== "call" || signature.receiver !== null)
     return refuse(header.origin, "scalar call signature");
   const result = scalarType(types, signature.result);
   if (result === null || signature.result !== body.result) return refuse(header.origin, "scalar return type");
   const formals = new Map<number, CsharpParameter>();
+  const captures: (CsharpParameter | undefined)[] = [];
   const variables: CsharpStatement[] = [];
   let unsafe = result.kind === "PointerType";
   for (const local of body.locals) {
@@ -315,43 +346,59 @@ export function planScalarBody(body: MirBody, signature: Signature, types: Types
     unsafe ||= type.kind === "PointerType";
     if (local.role.kind === "parameter" && local.mode === "by-value") {
       const formal = signature.parameters[local.role.index];
-      if (formal?.kind !== "required" || formal.passing !== "by-value" || formal.type !== local.storage)
+      if (formal === undefined || formal.kind === "rest" || formal.passing !== "by-value" || formal.type !== local.storage)
         return refuse(local.origin, "scalar formal storage");
-      formals.set(local.role.index, { name: localName(local.id), type });
+      if (local.role.index < entry.provided) formals.set(local.role.index, { name: localName(local.id), type });
+      else if (formal.acceptsOmission) variables.push({ kind: "LocalDeclarationStatement", name: localName(local.id), type });
+      else return refuse(local.origin, "scalar omitted formal storage");
+    } else if (local.role.kind === "capture" && (local.mode === "captured-value" || local.mode === "captured-location")) {
+      const name = localName(local.id);
+      captures[local.role.index] = local.mode === "captured-location" ? { name, type, passing: "ref" } : { name, type };
     } else if (local.mode === "local") {
       variables.push({ kind: "LocalDeclarationStatement", name: localName(local.id), type });
     } else return refuse(local.origin, "scalar local passing mode");
   }
   const parameters: CsharpParameter[] = [];
-  for (const [index] of signature.parameters.entries()) {
+  for (const capture of captures) {
+    if (capture === undefined) return refuse(header.origin, "scalar capture location");
+    parameters.push(capture);
+  }
+  for (let index = 0; index < entry.provided; index += 1) {
     const parameter = formals.get(index);
     if (parameter === undefined) return refuse(header.origin, "scalar formal location");
     parameters.push(parameter);
   }
   const targets = new Set<string>();
-  if (entry.block !== header.id) targets.add(label(entry.block));
   const statements = new Map<MirBlock["id"], readonly CsharpStatement[]>();
-  for (const [index, block] of body.blocks.entries()) {
+  const pending = [entry.block];
+  for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+    if (statements.has(id)) continue;
+    const block = body.blocks[id];
+    if (block === undefined) return refuse(header.origin, "scalar block destination");
     const emitted: CsharpStatement[] = [];
     for (const statement of block.statements) {
       const plan = scalarStatement(statement, body, types, names);
       if (plan?.kind === "unsupported") return plan;
       if (plan !== null) emitted.push(plan);
     }
-    const end = scalarEnd(block.terminator, body, types, names, body.blocks[index + 1]?.id);
+    const end = scalarEnd(block.terminator, body, types, names, body.blocks[id + 1]?.id);
     if ("kind" in end) return end;
     unsafe ||= block.terminator.kind === "invoke";
-    emitted.push(...end);
-    for (const row of end) {
+    emitted.push(...end.statements);
+    for (const row of end.statements) {
       if (row.kind === "GotoStatement") targets.add(row.label);
       else if (row.kind === "IfStatement") for (const branch of row.thenBody.statements) {
         if (branch.kind === "GotoStatement") targets.add(branch.label);
       }
     }
     statements.set(block.id, emitted);
+    pending.push(...end.successors);
   }
-  if (entry.block !== header.id) variables.push(jump(entry.block));
-  for (const [id, rows] of statements) {
+  const first = body.blocks.find(block => statements.has(block.id));
+  if (entry.block !== first?.id) { targets.add(label(entry.block)); variables.push(jump(entry.block)); }
+  for (const { id } of body.blocks) {
+    const rows = statements.get(id);
+    if (rows === undefined) continue;
     if (!targets.has(label(id))) variables.push(...rows);
     else variables.push({ kind: "LabeledStatement", name: label(id), statement: { kind: "Block", body: content(rows) } });
   }

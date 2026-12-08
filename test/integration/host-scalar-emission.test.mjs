@@ -326,6 +326,34 @@ public class Entry {
   assert.equal(runNative(artifact, driver), "1:2:9\n4:9");
 });
 
+test("C# uses the selected provided entry and preserves the actual earlier formal in a default", async () => {
+  const result = await compileSource(`
+    let hits: int = 0;
+    function next(): int { hits = hits + 1; return hits; }
+    export function choose(value: int | undefined = next(), other: int = value ?? 0): int {
+      return (value ?? 0) + other;
+    }
+    export function exercise(): int { return choose() + choose(undefined) + choose(4) + choose(3, 7); }
+    export function seen(): int { return hits; }
+  `, ["choose", "exercise", "seen"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /public static int choose\(\)/u);
+  assert.match(artifact.text, /public static int choose\(int\? local\d+\)/u);
+  assert.match(artifact.text, /public static int choose\(int\? local\d+, int local\d+\)/u);
+  assert.doesNotMatch(artifact.text, /\b(?:Func|Action|dynamic)\b/u);
+  const driver = `using System;
+public class Entry {
+    public static void Main() {
+        Console.WriteLine($"{Module.exercise()}:{Module.seen()}");
+        Console.WriteLine($"{Module.choose(null, 7)}:{Module.seen()}");
+        Console.WriteLine($"{Module.exercise()}:{Module.seen()}");
+        Console.WriteLine($"{Module.choose()}:{Module.seen()}");
+    }
+}`;
+  assert.equal(runNative(artifact, driver), "20:1\n7:1\n22:2\n6:3");
+});
+
 test("the C# receiver calls each selected scalar specialization of the same source body", async () => {
   const emit = (program, options) => {
     const chosen = program.modules.flatMap(module => module.bodies).filter(body => body.kind === "selected"
