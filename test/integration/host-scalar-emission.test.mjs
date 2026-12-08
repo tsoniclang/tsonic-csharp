@@ -720,6 +720,65 @@ export function original(values: readonly number[]): readonly number[] { return 
   `), "0:4:2:True");
 });
 
+test("selected managed-array stores evaluate the value before the native bounds failure", async () => {
+  const source = `
+let reached: boolean = false;
+function amount(flag: boolean): boolean { reached = flag; return flag; }
+export function exchange(values: boolean[], key: int, flag: boolean): boolean {
+  values[key] = amount(flag);
+  return values[1];
+}
+export function load(values: readonly boolean[], key: int): boolean {
+  let result: boolean;
+  result = values[key];
+  return result;
+}
+export function wide(values: readonly boolean[]): boolean {
+  let key = 4294967296;
+  return values[key];
+}
+export function last(): boolean { return reached; }`;
+  const modes = { library: "es5" };
+  const names = ["exchange", "load", "wide", "last"];
+  const result = await compileSource(source, names, (program, options) => {
+    const entry = program.index.initialization.external.find(row => row.name === "exchange");
+    const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
+      && row.tir.owner === entry.definitions[0]);
+    const [call, store, read] = body.mir.blocks.map(block => block.terminator)
+      .filter(end => end.kind === "call" || end.kind === "check");
+    assert.deepEqual([call.kind, store.kind, read.kind], ["call", "check", "check"]);
+    assert.equal(body.mir.blocks[call.next].terminator === store, true);
+    assert.equal(store.unwind.kind, "escape");
+    assert.equal(read.unwind.kind, "escape");
+    const operation = body.mir.blocks[store.next].statements[0];
+    assert.equal(operation.kind, "assign");
+    assert.equal(operation.place, store.place);
+    assert.deepEqual(operation.value, { kind: "use", operand: { kind: "place", place: call.destination } });
+    return emitScalarTarget(program, options);
+  }, defaultOptions, modes);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /public static bool (exchange|load)\(bool\[\] local\d+, int local\d+/u);
+  assert.match(artifact.text, /long local\d+;/u);
+  assert.equal((artifact.text.match(/\[local\d+\]|\[1L\]/gu) ?? []).length, 4);
+  assert.doesNotMatch(artifact.text, /\.Length|\(int\)|System\.IndexOutOfRangeException/u);
+  assert.equal(runNative(artifact, `using System;
+    bool[] values = { true, true };
+    Console.Write($"{Module.exchange(values, 0, false)}:{values[0]}:{Module.load(values, 1)}:");
+    try { Module.exchange(values, -1, true); }
+    catch (IndexOutOfRangeException) { Console.Write($"store bounds:{Module.last()}:{values[0]}:"); }
+    try { Module.load(values, -1); }
+    catch (IndexOutOfRangeException) { Console.Write("load bounds:"); }
+    try { Module.wide(values); }
+    catch (IndexOutOfRangeException) { Console.Write("wide bounds"); }
+  `), "True:False:True:store bounds:True:False:load bounds:wide bounds");
+
+  const denied = await compileSource("export function write(values: readonly boolean[]): void { values[0] = true; }", ["write"],
+    () => assert.fail("A write to a readonly source array must not reach the native receiver."), defaultOptions, modes);
+  assert.equal(denied.kind, "refused");
+  assert.deepEqual(denied.diagnostics.map(row => row.code.rendered), ["TS2542"]);
+});
+
 test("a selected scalar assertion preserves its carrier and takes the absence failure", async () => {
   const outcome = await compileSource(`
     export function required(value:int|undefined):int { return value!; }
