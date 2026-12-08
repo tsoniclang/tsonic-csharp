@@ -221,6 +221,34 @@ System.Console.WriteLine($"{Module.total()}:{Module.readAnswer()}:{Module.count(
   assert.equal(output, "42:42:3:0:-2147483648");
 });
 
+test("coalescing a native pointer evaluates the fallback only for null", async () => {
+  const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
+  const { installedMemoryInput } = await import(fixtureFiles("front/native-memory.mjs"));
+  const source = `
+    import type { Ptr } from "native-memory";
+    let called:boolean = false;
+    function pick(pointer:Ptr<boolean>):Ptr<boolean> { called=true; return pointer; }
+    export function choose(pointer:Ptr<boolean>|null, alternate:Ptr<boolean>):Ptr<boolean> {
+      return pointer ?? pick(alternate);
+    }
+    export function fallbackCalled():boolean { return called; }
+  `;
+  const input = installedMemoryInput(await loadFrontFixture(), source, ["choose", "fallbackCalled"]);
+  const compiled = compilePreparedTarget(input, emitScalarTarget);
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const [artifact] = compiled.value.artifacts;
+  assert.match(artifact.text, /local\d+ == null/u);
+  assert.doesNotMatch(artifact.text, /\?\?|Nullable/u);
+  assert.equal(runNative(artifact, `using System;
+public class Entry {
+    public static unsafe void Main() {
+        bool primary = false, alternate = true;
+        Console.WriteLine($"{Module.choose(&primary, &alternate) == &primary}:{Module.fallbackCalled()}");
+        Console.WriteLine($"{Module.choose(null, &alternate) == &alternate}:{Module.fallbackCalled()}");
+    }
+}`, true), "True:False\nTrue:True");
+});
+
 test("the C# receiver calls each selected scalar specialization of the same source body", async () => {
   const emit = (program, options) => {
     const chosen = program.modules.flatMap(module => module.bodies).filter(body => body.kind === "selected"

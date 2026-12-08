@@ -204,12 +204,25 @@ function scalarEnd(end: Terminator, body: MirBody, types: Types, names: ScalarBo
       const [target] = end.targets;
       const key = target === undefined ? undefined : body.constants[target.constant];
       const subject = operandOf(body, types, names, end.operand);
-      if (end.targets.length !== 1 || target === undefined || key?.value.kind !== "literal" ||
-        key.value.value.kind !== "boolean" || subject === null) return refuse(end.origin, "scalar branch");
-      const yes = key.value.value.value ? target.target : end.otherwise;
-      const no = key.value.value.value ? end.otherwise : target.target;
+      if (end.targets.length !== 1 || target === undefined || key?.value.kind !== "literal" || subject === null)
+        return refuse(end.origin, "scalar branch");
+      let test = subject;
+      let yes = target.target;
+      let no = end.otherwise;
+      if (key.value.value.kind === "boolean") {
+        if (!key.value.value.value) {
+          yes = end.otherwise;
+          no = target.target;
+        }
+      } else {
+        const storage = end.operand.kind === "place" ? body.places[end.operand.place]?.storage : body.constants[end.operand.constant]?.type;
+        if (key.value.value.kind !== "absence" || storage === undefined || optionalPointer(types, storage) === null)
+          return refuse(end.origin, "scalar branch");
+        test = { kind: "BinaryExpression", left: subject, operatorToken: { kind: "EqualsEqualsToken" },
+          right: { kind: "LiteralExpression", value: null } };
+      }
       const condition: CsharpExpression = yes === next
-        ? { kind: "PrefixUnaryExpression", operatorToken: { kind: "ExclamationToken" }, operand: subject } : subject;
+        ? { kind: "PrefixUnaryExpression", operatorToken: { kind: "ExclamationToken" }, operand: test } : test;
       return [{ kind: "IfStatement", condition, thenBody: content([jump(yes === next ? no : yes)]) },
         ...yes !== next && no !== next ? [jump(no)] : []];
     }
