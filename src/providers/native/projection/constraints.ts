@@ -1,7 +1,7 @@
 import type {
   TargetConstraint,
   TargetTypeParameter,
-} from "../../../policy/types/index.js";
+} from "../../../target-model/types/model.js";
 import type {
   DotnetConstraint,
   DotnetTypeParameterDeclaration,

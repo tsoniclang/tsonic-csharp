@@ -1,7 +1,7 @@
 import type {
   CsharpTargetBindingFact,
   TargetBindingFact,
-} from "../../../policy/types/index.js";
+} from "../../../target-model/types/model.js";
 import type {
   DotnetModuleModel,
 } from "../model/index.js";

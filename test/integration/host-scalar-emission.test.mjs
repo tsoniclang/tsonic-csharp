@@ -169,6 +169,31 @@ export function afterBarrier(value: number): number {
   }
 });
 
+test("a reflected call retains transitive canonical declarations without a public import facade", async () => {
+  const source = `import { GC } from "@tsonic/dotnet/System.js";
+export function collect(value: number): number { GC.Collect(); return value; }`;
+  const result = await compileReflectedSource(source, ["collect"], (program, options, reflection) => {
+    const entry = program.index.initialization.external.find(row => row.name === "collect");
+    const execution = program.modules.flatMap(module => module.bodies)
+      .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const call = execution.mir.blocks.map(block => block.terminator)
+      .find(end => end.kind === "call" && end.callee.kind === "direct");
+    const { api } = call.callee.resolution.decision;
+    const published = program.index.signatures.find(row => row.kind === "api-signature"
+      && row.definition === api.declaration && row.signature === api.signature);
+    assert.equal(published.provider.module.moduleSpecifier, "@tsonic/dotnet/System.js");
+    assert.match(published.provider.signatureId, /::System\.GC\.Collect\(\)$/u);
+    assert.equal(api.body, null);
+    assert.equal(call.destination, null);
+    return createSelectedCsharpReceiver(reflection)(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /global::System\.GC\.Collect\(\);/u);
+  assert.doesNotMatch(artifact.text, /IReadOnlyDictionary|WeakReference/u);
+  assert.equal(runNative(artifact, "System.Console.Write(Module.collect(42.0));"), "42");
+});
+
 test("the C# declaration provider preserves distinct primitive and language module identities", () => {
   const provider = createCsharpSourceVirtualModulesProvider();
   const context = { resolutionMode: "import" };

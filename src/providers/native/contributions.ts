@@ -12,6 +12,8 @@ import {
   normalizeDotnetAssemblySourcePackages,
 } from "./modules/specifier.js";
 import type { DotnetProviderIdentity } from "./model/index.js";
+import { csharpDotnetProviderContributionKind } from "./model/contribution.js";
+import type { CsharpDotnetProviderContribution } from "./model/contribution.js";
 import {
   createDotnetReflectionTypeDataProvider,
 } from "./reflection/provider.js";
@@ -32,17 +34,6 @@ import {
   isContributionRecord,
   nonEmptyContributionString,
 } from "../model/contribution-values.js";
-
-export const csharpDotnetProviderContributionKind = "csharp-dotnet-provider";
-
-export interface CsharpDotnetProviderContribution extends TargetCapabilityContribution {
-  readonly kind: typeof csharpDotnetProviderContributionKind;
-  readonly providerIdentity: DotnetProviderIdentity;
-  readonly moduleSpecifierPolicy: DotnetModuleSpecifierPolicy;
-  readonly referenceDirectoryUrl: string;
-  readonly assemblySourcePackages: readonly DotnetAssemblySourcePackage[];
-  readonly targetFramework?: string;
-}
 
 export interface CollectedCsharpCapabilityContributions {
   readonly dotnetProviders: readonly CsharpDotnetProviderContribution[];

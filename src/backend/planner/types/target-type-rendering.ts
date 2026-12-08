@@ -1,21 +1,16 @@
 import type {
   SourcePrimitiveKind,
 } from "@tsonic/tsts";
-import type { TargetTypeRef } from "../../../target-model/types/index.js";
+import type { CsharpTargetTypeRenderShape, TargetTypeRef } from "../../../target-model/types/model.js";
 import type { CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { csharpTupleType } from "./csharp-tuples.js";
 import { getCsharpMethodValue } from "../../../target-model/types/method-values.js";
 import { sanitizeIdentifier, tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
-import type {
-  CsharpTargetTypeRenderShape,
-} from "../../../target-model/types/index.js";
-import {
-  csharpRenderShapeForTargetNamedType,
-  csharpSourcePrimitiveCsharpRender,
-  csharpStructuralObjectShapeIdentity,
-  isCsharpNullableReferenceTargetType,
-  isCsharpNeverTargetType,
-} from "../../../target-model/types/index.js";
+import { isCsharpNullableReferenceTargetType } from "../../../target-model/types/nullable.js";
+import { csharpStructuralObjectShapeIdentity } from "../../../target-model/types/object-shape-identity.js";
+import { csharpRenderShapeForTargetNamedType } from "../../../target-model/types/render-shapes.js";
+import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
+import { isCsharpNeverTargetType } from "../../../target-model/types/scalar-types.js";
 
 export function csharpTypeFromTargetTypeRef(
   type: TargetTypeRef,

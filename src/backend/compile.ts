@@ -11,7 +11,7 @@ import type {
 } from "../analysis/program/index.js";
 import { planCsharpOutput } from "./planner/program/planning.js";
 import { createCsharpPlanningContext } from "./planner/context.js";
-import { materializeCsharpOutputPlan } from "./emission/materialize.js";
+import { materializeCsharpOutputPlan } from "./emission/project.js";
 import { selectedPolicyDiagnostic } from "./planner/diagnostics.js";
 
 export function compileCsharpTarget(

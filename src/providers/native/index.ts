@@ -101,7 +101,7 @@ export {
 export { dotnetModuleToProviderDeclarationModel } from "./declarations/index.js";
 export {
   csharpDotnetProviderContributionKind,
-} from "./contributions.js";
+} from "./model/contribution.js";
 export type {
   CsharpDotnetProviderContribution,
-} from "./contributions.js";
+} from "./model/contribution.js";

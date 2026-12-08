@@ -15,7 +15,7 @@ import type {
 import type {
   CsharpTargetBindingFact,
   CsharpTargetMember,
-} from "../../../policy/types/index.js";
+} from "../../../target-model/types/model.js";
 import type {
   DotnetTypeDeclaration,
 } from "../model/index.js";
