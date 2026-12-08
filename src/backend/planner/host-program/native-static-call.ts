@@ -26,8 +26,12 @@ function emptyBindings(bindings: Decision["bindings"]): boolean {
 }
 
 function sameScalar(index: Index, source: Type, native: TargetTypeRef): boolean {
-  const emitted = scalarType(index.types, source);
-  const required = csharpTypeFromTargetTypeRef(native, undefined);
+  let emitted = scalarType(index.types, source);
+  let required = csharpTypeFromTargetTypeRef(native, undefined);
+  if (emitted?.kind === "NullableType" && required?.kind === "NullableType") {
+    emitted = emitted.inner;
+    required = required.inner;
+  }
   return emitted?.kind === "PredefinedType" && required?.kind === "PredefinedType" && emitted.name === required.name;
 }
 

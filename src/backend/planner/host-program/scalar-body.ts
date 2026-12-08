@@ -46,6 +46,8 @@ const systemType = (type: string): CsharpTypeNode => ({
 function scalarTypeSpelling(types: Types, type: Type): string | null {
   const term = types.terms[type];
   if (term?.kind === "intrinsic" && term.intrinsic === "void") return "void";
+  if (term?.kind === "string" || term?.kind === "literal" && term.value.kind === "string"
+    && types.terms[term.base]?.kind === "string") return "string";
   if (term?.kind !== "primitive") return null;
   const render = csharpSourcePrimitiveCsharpRender(term.primitive);
   return render.kind === "predefined" ? render.name : null;
@@ -57,7 +59,8 @@ function optionalScalar(types: Types, type: Type): Type | null {
   const value = types.terms[term.value];
   if (value?.kind === "primitive") return scalarTypeSpelling(types, term.value) === null ? null : term.value;
   const selected = optionalValueDomainOf(term, id => types.terms[id] ?? null);
-  return selected.kind === "optional-value" && (selected.payload === "boolean" || selected.payload === "pointer") ? selected.present : null;
+  return selected.kind === "optional-value" && (selected.payload === "boolean" || selected.payload === "pointer"
+    || selected.payload === "string") ? selected.present : null;
 }
 
 function absenceType(types: Types, type: Type): boolean {
@@ -109,6 +112,7 @@ function constant(types: Types, row: MirConstant): CsharpExpression | null {
   const term = types.terms[row.type];
   if (value.kind === "boolean" && (carrier === "bool" || term?.kind === "literal" && term.value.kind === "boolean"
     && scalarTypeSpelling(types, term.base) === "bool")) return { kind: "LiteralExpression", value: value.value };
+  if (value.kind === "string" && carrier === "string") return { kind: "LiteralExpression", value: value.value };
   return value.kind === "number" && value.value.denominator === 1n
     ? integerLiteral(carrier, value.value.numerator) : null;
 }
@@ -131,7 +135,9 @@ function placeOf(body: MirBody, types: Types, names: ScalarBodyNames, id: MirPla
   if (base.kind === "static") return names.staticField(base.definition);
   const selected = checkedOptionalSource(body, types, id);
   if (selected === null || types.terms[place.storage]?.kind === "pointer") return selected;
-  return access === "location" ? null : { kind: "InvocationExpression", arguments: [],
+  if (access === "location") return null;
+  if (scalarTypeSpelling(types, place.storage) === "string") return selected;
+  return { kind: "InvocationExpression", arguments: [],
     callee: { kind: "SimpleMemberAccessExpression", receiver: selected, name: "GetValueOrDefault" } };
 }
 
@@ -190,8 +196,9 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       const expression = integer === null ? null : integerLiteral(scalarTypeSpelling(types, target), integer);
       return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
     }
-    const sameCarrier = embedding.conversion === "literal-fit" && source?.kind === "literal" &&
-      source.value.kind === "boolean" && source.base === to && scalarTypeSpelling(types, to) === "bool"
+    const sameCarrier = embedding.conversion === "literal-fit" && source?.kind === "literal" && source.base === to &&
+      (source.value.kind === "boolean" && scalarTypeSpelling(types, to) === "bool"
+        || source.value.kind === "string" && types.terms[to]?.kind === "string")
       || target !== null && (embedding.conversion === "absence" && absenceType(types, from)
         || embedding.conversion === "union-injection" && from === target);
     const expression = sameCarrier ? operandOf(body, types, names, value.operand) : null;

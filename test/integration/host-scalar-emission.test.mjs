@@ -266,7 +266,7 @@ async function compileSource(text, entries, handoff, options = defaultOptions, {
   });
 }
 
-function runNative(artifact, driver, allowUnsafe = false) {
+function runNative(artifact, driver, { allowUnsafe = false, nullable = false } = {}) {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-scalar-emission-"));
@@ -274,6 +274,7 @@ function runNative(artifact, driver, allowUnsafe = false) {
   writeFileSync(resolve(project, "Test.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
 <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
 <AllowUnsafeBlocks>${allowUnsafe}</AllowUnsafeBlocks>
+${nullable ? "<Nullable>enable</Nullable>" : ""}
 <TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup></Project>`);
   writeFileSync(resolve(project, "Program.cs"), driver);
   return execFileSync("dotnet", ["run", "--configuration", "Release", "--nologo", "--disable-build-servers"], {
@@ -312,7 +313,7 @@ public class Entry {
         Console.WriteLine($"{Module.update(&cell, false)}:{Module.read(&cell)}:{cell}");
     }
 }`;
-  assert.equal(runNative(artifact, driver, true), "True:True:True\nFalse:False:False");
+  assert.equal(runNative(artifact, driver, { allowUnsafe: true }), "True:True:True\nFalse:False:False");
   assert.throws(() => runNative(artifact, driver), error => error.status !== 0 && /CS0227/u.test(String(error.stdout)));
   let receiverCalls = 0;
   const denied = installedMemoryInput(fixture,
@@ -350,7 +351,7 @@ test("a copied native address changes the original local without a runtime provi
   assert.match(artifact.text, /public static unsafe bool update\(bool local\d+, bool local\d+\)/u);
   assert.match(artifact.text, /local\d+ = &local\d+;/u);
   assert.doesNotMatch(artifact.text, /\b(?:permit|address|store)\(/u);
-  assert.equal(runNative(artifact, `System.Console.WriteLine($"{Module.update(false,true)}:{Module.update(true,false)}");`, true), "True:False");
+  assert.equal(runNative(artifact, `System.Console.WriteLine($"{Module.update(false,true)}:{Module.update(true,false)}");`, { allowUnsafe: true }), "True:False");
 });
 
 test("the optional pointer is one native cell and its absent branch does not dereference null", async () => {
@@ -396,7 +397,7 @@ public class Entry {
         Console.WriteLine($"{Module.update(&cell, false)}:{cell}");
     }
 }`;
-    assert.equal(runNative(artifact, driver, true),
+    assert.equal(runNative(artifact, driver, { allowUnsafe: true }),
       ["False:False", "True:True", "True:True", "True", ...absence === "unwind" ? ["absent unwound"] : [], "False:False"].join("\n"));
   }
 });
@@ -452,7 +453,7 @@ public class Entry {
         Console.WriteLine($"{Module.choose(&primary, &alternate) == &primary}:{Module.fallbackCalled()}");
         Console.WriteLine($"{Module.choose(null, &alternate) == &alternate}:{Module.fallbackCalled()}");
     }
-}`, true), "True:False\nTrue:True");
+}`, { allowUnsafe: true }), "True:False\nTrue:True");
 });
 
 test("optional native values preserve zero and false separately from absence", async () => {
@@ -483,6 +484,29 @@ test("optional native values preserve zero and false separately from absence", a
     Console.WriteLine($"{Module.isAbsent(0)}:{Module.isAbsent(null)}");
     Console.WriteLine($"{double.IsNaN(Module.pickFloat(double.NaN,1))}:{BitConverter.DoubleToInt64Bits(Module.pickFloat(-0.0,1))}:{Module.pickFloat(null,1)}");
   `), "0:False\n17:True\nFalse:False\nTrue:True\n-2147483648:True\nFalse:True\nTrue:-9223372036854775808:1");
+});
+
+test("native strings preserve code units, empty storage and the single null state", async () => {
+  const literal = "Ω\uD800\n\0";
+  const source = `
+    export function sample(): string { return ${JSON.stringify(literal)}; }
+    export function echo(value: string): string { return value; }
+    export function select(value: string|undefined, fallback: string): string { return value ?? fallback; }
+    export function present(value: string|undefined): string { return value!; }
+  `;
+  const outcome = await compileSource(source, ["sample", "echo", "select", "present"], emitScalarTarget);
+  assert.equal(outcome.kind, "ok", outcome.diagnostics[0]?.message);
+  const [artifact] = outcome.value.artifacts;
+  assert.match(artifact.text, /public static string select\(string\? local\d+, string local\d+\)/u);
+  assert.match(artifact.text, /\\uD800/iu);
+  assert.doesNotMatch(artifact.text, /GetValueOrDefault|System\.Object|new\s+Nullable/u);
+  assert.equal(runNative(artifact, `using System;
+    var sample = Module.sample();
+    var held = new string('v', 3);
+    Console.Write($"{sample.Length}:{(int)sample[0]}:{(int)sample[1]}:{(int)sample[2]}:{(int)sample[3]}:");
+    Console.Write($"{ReferenceEquals(held,Module.echo(held))}:{Module.select(\"\",\"fallback\").Length}:{Module.select(null,\"fallback\")}:");
+    try { Module.present(null); } catch (NullReferenceException) { Console.Write(\"absent\"); }
+  `, { nullable: true }), "4:937:55296:10:0:True:0:fallback:absent");
 });
 
 test("a selected scalar assertion preserves its carrier and takes the absence failure", async () => {
