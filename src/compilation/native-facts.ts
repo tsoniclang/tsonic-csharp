@@ -16,7 +16,11 @@ export function csharpNativeFacts(): HostAnalysisInputs["snapshot"]["nativeFacts
     floatingFormats: [
       { carrier: "float64", interchange: "ieee754-binary64", nanSignObservable: true, nanPayloadObservable: true, signalingNaNObservable: true },
     ],
-    floatingArithmetic: [],
+    floatingArithmetic: [
+      { carrier: "float64", operation: "*", law: "target-runtime" },
+      { carrier: "float64", operation: "+", law: "target-runtime" },
+      { carrier: "float64", operation: "-", law: "target-runtime" },
+    ],
     stringExtent: { unit: "utf16-code-unit", result: "float64", maximumCodeUnits: 0x7fffffff },
     integerOverflow: [
       { carrier: "int32", operation: "left-shift", result: "int32", law: "wrap" },

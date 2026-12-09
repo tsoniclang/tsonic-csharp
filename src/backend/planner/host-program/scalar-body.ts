@@ -286,7 +286,7 @@ function signedInteger(carrier: string): boolean {
   return carrier === "int32" || carrier === "int64";
 }
 
-function wrappingBinaryToken(operator: string): CsharpBinaryOperatorToken | null {
+function arithmeticToken(operator: string): CsharpBinaryOperatorToken | null {
   switch (operator) {
     case "+": return { kind: "PlusToken" };
     case "-": return { kind: "MinusToken" };
@@ -408,7 +408,9 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   const result = types.terms[decision.result];
   const integer = operation.kind === "native-operator" && signedInteger(operation.carrier)
     && result?.kind === "primitive" && result.primitive === operation.carrier ? operation : null;
-  const wrapping = integer === null ? null : wrappingBinaryToken(integer.operator);
+  const wrapping = integer === null ? null : arithmeticToken(integer.operator);
+  const floating = operation.kind === "floating-arithmetic" && operation.carrier === "float64" && operation.law === "target-runtime"
+    && result?.kind === "primitive" && result.primitive === "float64" ? arithmeticToken(operation.operator) : null;
   const bitwise = integer === null ? null : integerBitwiseToken(integer.operator);
   const comparison = operation.kind === "boolean-operator" || operation.kind === "string-operator"
     ? equalityToken(operation.operator)
@@ -419,7 +421,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   const presence = operation.kind === "absence-test" && firstType !== undefined && secondType !== undefined &&
     (optionalScalar(types, firstType) !== null && absenceType(types, secondType) ||
       optionalScalar(types, secondType) !== null && absenceType(types, firstType));
-  const operatorToken: CsharpBinaryOperatorToken | null = wrapping ?? bitwise
+  const operatorToken: CsharpBinaryOperatorToken | null = wrapping ?? floating ?? bitwise
     ?? (presence ? { kind: operation.negated ? "ExclamationEqualsToken" : "EqualsEqualsToken" } : comparison);
   if (operatorToken === null) return refuse(statement.origin, "binary operation");
   const left = operandOf(body, types, names, value.left);

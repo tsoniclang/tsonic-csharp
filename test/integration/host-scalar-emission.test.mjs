@@ -645,6 +645,47 @@ Console.Write($"{Module.matched(first)}:{Module.called()}:{Module.matched("e\\u0
     "False:True:True:False:True:False:True:False:True:False:False:True:True");
 });
 
+test("selected runtime binary64 arithmetic delegates actual rounding and nonfinite values to C#", async () => {
+  const source = `import type { int } from "@tsonic/csharp/types.js";
+export function add(left:number, right:number):number { return left + right; }
+export function subtract(left:number, right:number):number { return left - right; }
+export function multiply(left:number, right:number):number { return left * right; }
+export function widened(left:int, right:number):number { return left + right; }`;
+  const names = ["add", "subtract", "multiply", "widened"];
+  const result = await compileReflectedSource(source, names, (program, options, target) => {
+    for (const [index, name] of names.entries()) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies)
+        .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const selected = body.mir.blocks.flatMap(block => block.statements)
+        .filter(row => row.kind === "assign" && row.value.kind === "binary");
+      assert.equal(selected.length, 1);
+      const { operation } = selected[0].value.operation.decision;
+      assert.deepEqual(operation, { kind: "floating-arithmetic", carrier: "float64", law: "target-runtime",
+        operator: ["+", "-", "*", "+"][index], widening: name === "widened" ? "left" : null });
+    }
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.doesNotMatch(artifact.text, /BitConverter|BigInteger|Math\./u);
+  assert.equal(runNative(artifact, `using System;
+Console.Write($"{Module.add(1.25, -1.5)}:{Module.widened(int.MaxValue, 0.5)}:");
+Console.Write($"{BitConverter.DoubleToUInt64Bits(Module.subtract(-0.0, 0.0)):x16}:");
+Console.Write($"{BitConverter.DoubleToUInt64Bits(Module.multiply(double.Epsilon, 0.5)):x16}:");
+Console.Write($"{double.IsPositiveInfinity(Module.multiply(double.MaxValue, 2))}:{double.IsNaN(Module.add(double.NaN, 1))}");`),
+    "-0.25:2147483647.5:8000000000000000:0000000000000000:True:True");
+  const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
+  const { analysisInput } = await import(fixtureFiles("front/analysis-input.mjs"));
+  const fixture = await loadFrontFixture();
+  const exact = analysisInput(fixture, "sdk-minimal", "export function add(left:number,right:number):number { return left + right; }", ["add"]);
+  const crossed = compileCsharpInput(fixture, selectedPaths, { ...exact, snapshot: { ...exact.snapshot, selection: nativeSelection(defaultOptions) } },
+    emitScalarTarget);
+  assert.equal(crossed.kind, "refused");
+  assert.equal(crossed.diagnostics[0].code.rendered, "CSHARP_UNSUPPORTED_SELECTED_OPERATION");
+  assert.match(crossed.diagnostics[0].message, /binary operation/u);
+});
+
 test("a reflected derived class retains its imported canonical base without an executable body", async () => {
   const source = `import { Thread } from "@tsonic/dotnet/System.Threading.js";
 export function barrier(value: number): number { Thread.MemoryBarrier(); return value; }`;
