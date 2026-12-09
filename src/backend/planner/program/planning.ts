@@ -61,7 +61,7 @@ export function planCsharpOutput(input: CsharpPlanningContext): CsharpPlanningRe
   if (diagnostics.length > 0) {
     return rejectedTargetStage(diagnostics);
   }
-  const project = planCsharpProject(input, {
+  const project = planCsharpProject(input.program, {
     allowUnsafeBlocks:
       plannedSources.some((source) => source.requiresUnsafe) ||
       objectShapes?.requiresUnsafe === true || sourceUnions?.requiresUnsafe === true,

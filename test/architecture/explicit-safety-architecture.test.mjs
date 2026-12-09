@@ -49,10 +49,10 @@ test("C# never restores compilation-wide or containing-type unsafe inference", (
 test("C# language, memory rules, and unsafe permission remain separate controls", () => {
   const options = product("src/options/csharp-target-options.ts");
   const projectAnalysis = product(
-    "src/analysis/project/classification.ts",
+    "src/target-model/project/settings.ts",
   );
   const properties = product(
-    "src/backend/planner/project/project-options.ts",
+    "src/backend/planner/project/project-artifacts.ts",
   );
   const safety = product("src/backend/planner/safety/explicit-safety.ts");
 
@@ -60,7 +60,7 @@ test("C# language, memory rules, and unsafe permission remain separate controls"
   assert.match(options, /readCsharpMemorySafetyRules/u);
   assert.match(projectAnalysis, /configuration\.languageDialect/u);
   assert.match(projectAnalysis, /configuration\.memorySafetyRules/u);
-  assert.match(properties, /input\.program\.project\.properties/u);
+  assert.match(properties, /input\.project\.properties/u);
   assert.match(properties, /options\.allowUnsafeBlocks === true/u);
   assert.match(safety, /input\.program\.configuration\.languageDialect/u);
   assert.match(safety, /input\.program\.configuration\.memorySafetyRules/u);

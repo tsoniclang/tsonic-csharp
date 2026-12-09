@@ -1,4 +1,5 @@
 import type { CsharpRuntimeProjectInstance } from "../../backend/artifact-model/project/runtime.js";
+import { posix } from "node:path";
 import { escapeXml } from "./csharp-project.js";
 
 export function printCsharpRuntimeProject(project: CsharpRuntimeProjectInstance): string {
@@ -8,7 +9,8 @@ export function printCsharpRuntimeProject(project: CsharpRuntimeProjectInstance)
     `    <TargetFramework>${escapeXml(project.framework)}</TargetFramework>`,
     `    <DirectoryBuildPropsPath>${pathValue(project.sourceProperties)}</DirectoryBuildPropsPath>`,
     "    <TsonicRuntimeArtifactsPath>$(MSBuildThisFileDirectory)artifacts/</TsonicRuntimeArtifactsPath>",
-    ...Object.entries(project.dependencies).map(([name, path]) => `    <${name}>${pathValue(path)}</${name}>`),
+    ...Object.entries(project.dependencies).map(([name, path]) =>
+      `    <${name}>$(MSBuildThisFileDirectory)${pathValue(posix.relative(posix.dirname(project.path), path))}</${name}>`),
     "  </PropertyGroup>",
     `  <Import Project="${pathValue(project.sourceProject)}" />`,
     "</Project>",

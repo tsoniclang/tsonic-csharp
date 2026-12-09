@@ -9,10 +9,10 @@ import { isCsharpTargetOption, selectedCsharpTargetConfiguration } from "../opti
 import type { DotnetReflectionTypeDataProvider } from "../providers/native/reflection/provider.js";
 import { csharpSourceProfileContributions } from "../source/profiles/source-profile-declarations.js";
 import { csharpSourceSafetyProviders, csharpTargetId, csharpTargetProviderId } from "../target-model/identities/source.js";
-import { tryCsharpNamespace } from "../target-model/names/identifiers.js";
-import { csharpAssemblyName, csharpProjectProperties } from "../target-model/project/settings.js";
-import type { CsharpProjectFile } from "./artifact-model/project/model.js";
-import { materializeSelectedOutput } from "./emission/materialize.js";
+import { analyzeCsharpProject } from "../analysis/project/index.js";
+import { materializeCsharpOutputPlan } from "./emission/project.js";
+import { csharpCoreRuntimeSource, csharpJsRuntimeSource, csharpRuntimeSourceContributions } from "../providers/runtime/source-projects.js";
+import { planCsharpProject } from "./planner/project/project-artifacts.js";
 import { planScalarProgram } from "./planner/host-program/scalar-program.js";
 
 type SelectedSourceOrigin = Extract<ReturnType<typeof planScalarProgram>, { readonly kind: "unsupported" }>["origin"];
@@ -21,13 +21,18 @@ const unsupported = "CSHARP_UNSUPPORTED_SELECTED_OPERATION";
 const invalidNamespace = "CSHARP_PROJECT_NAMESPACE_INVALID";
 const invalidOption = "CSHARP_PROJECT_OPTION_INVALID";
 
-function refuseCsharp(code: string, message: string, origin: SelectedSourceOrigin): Extract<Result<never>, { readonly kind: "refused" }> {
-  return { kind: "refused", diagnostics: [{
+function csharpDiagnostic(code: string, message: string, origin: SelectedSourceOrigin,
+  evidence: readonly string[] = []): Result<never>["diagnostics"][number] {
+  return {
     code: { kind: "host", name: hostDiagnosticCode(code), rendered: code }, severity: "error",
     site: origin === null ? { kind: "none" } : { kind: "source", origin },
-    source: "tsonic-csharp", evidence: [], message,
+    source: "tsonic-csharp", evidence, message,
     arguments: [], related: [], fix: null,
-  }] };
+  };
+}
+
+function refuseCsharp(code: string, message: string, origin: SelectedSourceOrigin): Extract<Result<never>, { readonly kind: "refused" }> {
+  return { kind: "refused", diagnostics: [csharpDiagnostic(code, message, origin)] };
 }
 
 interface SelectedCsharpTarget {
@@ -59,14 +64,11 @@ function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, selection
   if (selection.providerId !== csharpTargetProviderId)
     return refuseCsharp(invalidOption, "The selected provider does not belong to the C# target.", null);
   const { options } = target;
-  let namespace: string | null = null;
   for (const [key, value] of options.fields) {
     if (!isCsharpTargetOption(key))
       return refuseCsharp(unsupported, `C# selected emission cannot bind target option '${key}'.`, null);
-    if (key !== "namespace") continue;
-    const name = typeof value === "string" ? tryCsharpNamespace(value) : undefined;
-    if (name === undefined) return refuseCsharp(invalidNamespace, "C# target namespace must be a dot-separated C# identifier path.", null);
-    namespace = name;
+    if (key === "namespace" && (typeof value !== "string" || value.length === 0))
+      return refuseCsharp(invalidNamespace, "C# target namespace must be a dot-separated C# identifier path.", null);
   }
   let projectDirectory: string;
   let configuration;
@@ -77,13 +79,24 @@ function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, selection
     if (!(error instanceof Error)) throw error;
     return refuseCsharp(invalidOption, error.message, null);
   }
-  const assemblyName = csharpAssemblyName(configuration.assemblyName ?? "TsonicGenerated");
-  if (assemblyName === undefined)
-    return refuseCsharp("CSHARP_PROJECT_ASSEMBLY_NAME_INVALID", "C# target assemblyName must be a file-safe .NET assembly name.", null);
-  const forbidden: string[] = [];
-  const properties = csharpProjectProperties(configuration, name => forbidden.push(name));
-  if (forbidden.length !== 0) return refuseCsharp("CSHARP_PROJECT_PROPERTY_OWNERSHIP_INVALID",
-    `C# target property '${forbidden[0]}' is target-owned and must use its dedicated target option.`, null);
+  let runtimeReferences;
+  try {
+    runtimeReferences = configuration.project.kind === "user-owned" ? []
+      : csharpRuntimeSourceContributions(selection.surfaceIds.includes("js") ? csharpJsRuntimeSource : csharpCoreRuntimeSource).references;
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return refuseCsharp("CSHARP_RUNTIME_REFERENCE_INVALID", error.message, null);
+  }
+  const classified = analyzeCsharpProject({ ...configuration, references: configuration.references.map(reference =>
+    reference.kind === "project" ? { ...reference, include: resolve(projectDirectory, reference.include) }
+      : reference.kind === "assembly" && reference.hintPath !== undefined
+        ? { ...reference, hintPath: resolve(projectDirectory, reference.hintPath) } : reference) }, runtimeReferences);
+  if (classified.kind === "rejected") {
+    const [first, ...rest] = classified.diagnostics;
+    return { kind: "refused", diagnostics: [csharpDiagnostic(first.code, first.message, null, first.evidence),
+      ...rest.map(issue => csharpDiagnostic(issue.code, issue.message, null, issue.evidence))] };
+  }
+  const namespace = configuration.namespace === undefined ? null : classified.value.namespace;
   let reflection: DotnetReflectionTypeDataProvider;
   try {
     ({ reflection } = openCsharpReflectionInputs(configuration, projectDirectory, paths.cacheRoot));
@@ -110,15 +123,9 @@ function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, selection
     }
     const startupObject = plan.startupType === null ? null : configuration.namespace === undefined
       ? plan.startupType : `${configuration.namespace}.${plan.startupType}`;
-    const project: CsharpProjectFile | null = configuration.project.kind === "user-owned" ? null : {
-      sdk: "Microsoft.NET.Sdk", path: `${assemblyName}.csproj`, runtimeProjects: [],
-      properties: startupObject === null ? properties : [...properties, { name: "StartupObject", value: startupObject }],
-      references: configuration.references.map(reference => reference.kind === "project"
-        ? { ...reference, include: resolve(projectDirectory, reference.include) }
-        : reference.kind === "assembly" && reference.hintPath !== undefined
-          ? { ...reference, hintPath: resolve(projectDirectory, reference.hintPath) } : reference),
-    };
-    return { kind: "ok", value: materializeSelectedOutput({ path: "Module.cs", unit: plan.syntax }, project), diagnostics: [] };
+    const sources = [{ path: "Module.cs", unit: plan.syntax }];
+    const project = planCsharpProject({ configuration, project: classified.value }, startupObject === null ? {} : { startupObject });
+    return { kind: "ok", value: materializeCsharpOutputPlan({ sources, project }), diagnostics: [] };
   };
   try {
     const checker = csharpCheckerInputs(modules, reflection, configuration.targetFramework);

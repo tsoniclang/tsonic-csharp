@@ -1,13 +1,4 @@
 import type {
-  TargetDiagnostic,
-  TargetRuntimeReference,
-  TargetStageResult,
-} from "@tsonic/target-api/artifacts";
-import {
-  rejectedTargetStage,
-  resolvedTargetStage,
-} from "@tsonic/target-api/artifacts";
-import type {
   CsharpTargetConfiguration,
 } from "../../target-model/configuration/model.js";
 import {
@@ -20,14 +11,26 @@ import type {
 import type {
   CsharpProjectClassifications,
 } from "./model.js";
-import type { CsharpRuntimeSourceProject } from "../../target-model/project/runtime.js";
+import type { CsharpRuntimeReference, CsharpRuntimeSourceProject } from "../../target-model/project/runtime.js";
 import { classifyCsharpRuntimeSource, validateCsharpRuntimeSources } from "./runtime-sources.js";
+
+interface CsharpProjectIssue {
+  readonly code: string;
+  readonly category: "error";
+  readonly source: "tsonic-csharp";
+  readonly message: string;
+  readonly evidence: readonly string[];
+}
+
+type CsharpProjectResult =
+  | { readonly kind: "resolved"; readonly value: CsharpProjectClassifications }
+  | { readonly kind: "rejected"; readonly diagnostics: readonly [CsharpProjectIssue, ...CsharpProjectIssue[]] };
 
 export function analyzeCsharpProject(
   configuration: CsharpTargetConfiguration,
-  runtimeReferences: readonly TargetRuntimeReference[],
-): TargetStageResult<CsharpProjectClassifications> {
-  const diagnostics: TargetDiagnostic[] = [];
+  runtimeReferences: readonly CsharpRuntimeReference[],
+): CsharpProjectResult {
+  const diagnostics: CsharpProjectIssue[] = [];
   const requestedAssembly = configuration.assemblyName ?? "TsonicGenerated";
   const assemblyName = csharpAssemblyName(requestedAssembly);
   if (assemblyName === undefined) diagnostics.push(projectDiagnostic(
@@ -81,26 +84,22 @@ export function analyzeCsharpProject(
     `C# target property '${name}' is target-owned and must use its dedicated target option.`,
     [`target.project.property=${name}`],
   )));
-  if (
-    diagnostics.length > 0 ||
-    assemblyName === undefined ||
-    namespace === undefined
-  ) {
-    return rejectedTargetStage(diagnostics);
-  }
-  return resolvedTargetStage(Object.freeze({
+  const [first, ...rest] = diagnostics;
+  if (first !== undefined) return { kind: "rejected", diagnostics: [first, ...rest] };
+  if (assemblyName === undefined || namespace === undefined) throw new Error("An invalid C# project name requires a diagnostic.");
+  return { kind: "resolved", value: Object.freeze({
     assemblyName,
     namespace,
     project: configuration.project,
     properties,
     references,
     runtimeSources,
-  }));
+  }) };
 }
 
 function csharpNamespace(
   value: string,
-  diagnostics: TargetDiagnostic[],
+  diagnostics: CsharpProjectIssue[],
 ): string | undefined {
   const name = tryCsharpNamespace(value);
   if (name === undefined) {
@@ -116,20 +115,19 @@ function csharpNamespace(
 
 type RuntimeReferenceResult =
   | { readonly kind: "resolved"; readonly reference: CsharpProjectReference }
-  | { readonly kind: "rejected"; readonly diagnostic: TargetDiagnostic };
+  | { readonly kind: "rejected"; readonly diagnostic: CsharpProjectIssue };
 
 function csharpRuntimeProjectReference(
-  value: unknown,
+  reference: CsharpRuntimeReference | undefined,
   index: number,
 ): RuntimeReferenceResult {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (typeof reference !== "object" || reference === null || Array.isArray(reference)) {
     return rejectedRuntimeReference(
       index,
       "reference must be an object.",
-      value,
+      reference,
     );
   }
-  const reference = value as Partial<TargetRuntimeReference>;
   if (typeof reference.include !== "string" || reference.include.length === 0) {
     return rejectedRuntimeReference(
       index,
@@ -194,7 +192,7 @@ function csharpRuntimeProjectReference(
 }
 
 function referenceShapeIssue(
-  reference: Partial<TargetRuntimeReference>,
+  reference: CsharpRuntimeReference,
   allowedAttributes: readonly string[],
   versionAllowed: boolean,
 ): string | undefined {
@@ -254,7 +252,7 @@ function rejectedRuntimeReference(
 
 function canonicalProjectReferences(
   references: readonly CsharpProjectReference[],
-  diagnostics: TargetDiagnostic[],
+  diagnostics: CsharpProjectIssue[],
 ): readonly CsharpProjectReference[] {
   const byIdentity = new Map<string, CsharpProjectReference>();
   for (const reference of references) {
@@ -306,7 +304,7 @@ function projectDiagnostic(
   code: string,
   message: string,
   evidence: readonly string[],
-): TargetDiagnostic {
+): CsharpProjectIssue {
   return {
     code,
     category: "error",

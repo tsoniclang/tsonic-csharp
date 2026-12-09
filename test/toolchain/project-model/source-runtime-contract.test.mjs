@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync, statSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
 import test from "node:test";
 import { csharpCoreRuntimeSource, csharpJsRuntimeSource, csharpRuntimeSourceContributions } from "../../../dist/public/provider.js";
 import { readCsharpTargetFramework } from "../../../dist/options/csharp-target-options.js";
@@ -20,9 +19,12 @@ function csharpRuntimeProjectReference(selected, source) {
   const configuration = createCsharpTargetConfiguration(selected.target, process.cwd(), resolve(".temp/source-runtime-contract/out"));
   const classified = analyzeCsharpProject(configuration, contributions.references);
   assert.equal(classified.kind, "resolved", JSON.stringify(classified));
-  const project = planCsharpProjectFile({ program: { configuration, project: classified.value }, host: { paths: selected.paths } });
-  materializeCsharpOutputPlan({ sources: [], project: { kind: "generated", project } });
-  return project.references.find(reference => reference.include.endsWith("/" + source.projectPath.split("/").at(-1)));
+  const project = planCsharpProjectFile({ configuration, project: classified.value });
+  const result = materializeCsharpOutputPlan({ sources: [], project: { kind: "generated", project } });
+  const reference = project.references.find(row => row.include.endsWith("/" + source.projectPath.split("/").at(-1)));
+  const artifact = result.artifacts.find(row => row.path === reference.include);
+  assert.equal(artifact?.kind, "project");
+  return { reference, artifact };
 }
 
 function context(framework) {
@@ -87,20 +89,18 @@ test("runtime source projects give restore and build one immutable framework-spe
   const projects = new Set();
   for (const framework of ["net10.0", "net11.0", "net12.0", "net42.0"]) {
     const selected = context(framework);
-    const reference = csharpRuntimeProjectReference(selected, csharpJsRuntimeSource);
-    const core = csharpRuntimeProjectReference(selected, csharpCoreRuntimeSource);
+    const { reference, artifact } = csharpRuntimeProjectReference(selected, csharpJsRuntimeSource);
+    const { reference: core } = csharpRuntimeProjectReference(selected, csharpCoreRuntimeSource);
     assert.equal(reference.kind, "project");
     assert.equal(reference.attributes, undefined);
     assert.equal(Object.isFrozen(reference), true);
-    const output = readFileSync(reference.include, "utf8");
+    const output = artifact.text;
     assert.ok(output.includes(`<TargetFramework>${framework}</TargetFramework>`));
-    assert.ok(output.includes(core.include));
+    assert.ok(output.includes(`$(MSBuildThisFileDirectory)${posix.relative(posix.dirname(artifact.path), core.include)}`));
     assert.ok(output.includes(csharpJsRuntimeSource.projectPath));
     assert.ok(output.includes(csharpJsRuntimeSource.propertiesPath));
     assert.doesNotMatch(output, /HintPath|AdditionalProperties|<Compile/u);
-    const before = statSync(reference.include, { bigint: true }).mtimeNs;
-    assert.deepEqual(csharpRuntimeProjectReference(selected, csharpJsRuntimeSource), reference);
-    assert.equal(statSync(reference.include, { bigint: true }).mtimeNs, before);
+    assert.deepEqual(csharpRuntimeProjectReference(selected, csharpJsRuntimeSource), { reference, artifact });
     projects.add(reference.include);
   }
   assert.equal(projects.size, 4);
@@ -163,6 +163,6 @@ test("runtime project instances reject malformed paths, dependency injection and
   const cycle = { ...valid, dependencies: {} };
   cycle.dependencies.TsonicSelfProject = cycle;
   assert.throws(() => csharpRuntimeProjectReference(selected, cycle), /cycle/u);
-  const reference = csharpRuntimeProjectReference(selected, { ...valid, projectPath: resolve("directory;$(Other)/native.csproj") });
-  assert.match(readFileSync(reference.include, "utf8"), /directory%3B%24%28Other%29/u);
+  const { artifact } = csharpRuntimeProjectReference(selected, { ...valid, projectPath: resolve("directory;$(Other)/native.csproj") });
+  assert.match(artifact.text, /directory%3B%24%28Other%29/u);
 });

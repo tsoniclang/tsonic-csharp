@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { compileCsharpInput, compileCsharpSession, csharpPackageInput, csharpPackageRoot, withSelectedCsharpTarget } from "../helpers/native-source-package.mjs";
@@ -17,6 +17,16 @@ const nativeSelection = options => ({ providerId: "csharp-provider", capabilityI
 const selectedPaths = { projectDirectory: repoRoot, targetOutputRoot: resolve(repoRoot, ".temp", "selected-output"),
   cacheRoot: resolve(repoRoot, ".temp", "selected-cache") };
 const emitScalarTarget = (program, options, target) => target.handoff(program, options);
+
+function writeReturnedArtifacts(directory, artifacts) {
+  for (const artifact of artifacts) {
+    assert.equal(isAbsolute(artifact.path), false);
+    const path = resolve(directory, artifact.path);
+    assert.equal(relative(directory, path).startsWith(".."), false);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, artifact.text);
+  }
+}
 
 async function compileReflectedSource(source, names, handoff, references = [], {
   options = defaultOptions, sources = {}, paths = selectedPaths, packages = {}, library = "native",
@@ -413,7 +423,7 @@ export function chosen(value: string): number { return Api.Choose<${type}>(value
   assert.equal(linked.value.artifacts[0].text, validArtifact.text);
   function buildEmitted(result) {
     const directory = mkdtempSync(resolve(parent, "selected-provider-link-"));
-    for (const artifact of result.value.artifacts) writeFileSync(resolve(directory, artifact.path), artifact.text);
+    writeReturnedArtifacts(directory, result.value.artifacts);
     execFileSync("dotnet", ["build", result.value.artifacts[1].path, "--nologo", "--disable-build-servers"],
       { cwd: directory, encoding: "utf8" });
   }
@@ -1884,7 +1894,7 @@ export function count(limit: int): int {
 export function readAnswer() { return answer; }`, ["total", "count", "add", "readAnswer"], emitScalarTarget);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.equal(result.value.artifacts.length, 2);
+  assert.equal(result.value.artifacts.length, 3);
   assert.equal(artifact.kind, "source");
   assert.equal(result.value.roots[0], result.value.contracts[0].owner);
   assert.equal(artifact === result.value.contracts[0].artifact, true);
@@ -2593,7 +2603,10 @@ test("selected C# project output keeps admitted options and never writes the use
     ["references", { kind: "record", fields: [["projects", [relative(repoRoot, dependency)]]] }],
   ] };
   const source = "export function add(left: int, right: int): int { return left + right; }";
-  const result = await compileSource(source, ["add"], emitScalarTarget, options);
+  const emitted = resolve(root, "emitted");
+  const result = await compileSource(source, ["add"], emitScalarTarget, options, {
+    paths: { ...selectedPaths, targetOutputRoot: emitted },
+  });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [sourceFile, projectFile] = result.value.artifacts;
   assert.equal(projectFile.kind, "project");
@@ -2602,12 +2615,16 @@ test("selected C# project output keeps admitted options and never writes the use
   assert.match(projectFile.text, /<CheckForOverflowUnderflow>true<\/CheckForOverflowUnderflow>/u);
   assert.equal(projectFile.text.includes(`<ProjectReference Include="${dependency}" />`), true);
   assert.match(sourceFile.text, /namespace Selected\.Native/u);
-  assert.deepEqual(result.value.roots, [sourceFile.path, projectFile.path]);
+  const runtime = result.value.artifacts.find(row => row.path.endsWith("/Tsonic.CSharp.Runtime.csproj"));
+  assert.ok(runtime, "The generated project must return the selected core runtime project.");
+  assert.equal(runtime.kind, "project");
+  assert.ok(runtime.text.includes(fileURLToPath(import.meta.resolve("@tsonic/csharp-runtime/runtime.csproj"))));
+  assert.ok(projectFile.text.includes(`<ProjectReference Include="${runtime.path}" />`));
+  assert.deepEqual(result.value.roots, [sourceFile.path, projectFile.path, runtime.path]);
+  assert.equal(result.value.contracts[2].artifact === runtime, true);
   assert.equal(result.value.contracts[1].artifact, projectFile);
-
-  const emitted = resolve(root, "emitted");
-  mkdirSync(emitted);
-  for (const artifact of result.value.artifacts) writeFileSync(resolve(emitted, artifact.path), artifact.text);
+  assert.equal(existsSync(emitted), false, "Rendering must not publish any output.");
+  writeReturnedArtifacts(emitted, result.value.artifacts);
   execFileSync("dotnet", ["build", projectFile.path, "--nologo", "--disable-build-servers"], {
     cwd: emitted, encoding: "utf8",
   });
@@ -2625,6 +2642,38 @@ test("selected C# project output keeps admitted options and never writes the use
   });
   assert.deepEqual(reserved.diagnostics.map(row => row.code.rendered), ["CSHARP_PROJECT_PROPERTY_OWNERSHIP_INVALID"]);
   assert.equal(Object.hasOwn(reserved, "value"), false);
+  const invalid = withSelectedCsharpTarget(nativeSelection({ kind: "record", fields: [
+    ["assemblyName", "invalid/name"], ["namespace", "A..B"],
+    ["properties", { kind: "record", fields: [["TargetFramework", "net9.0"]] }],
+  ] }), { ...selectedPaths, get cacheRoot() { assert.fail("An invalid project opened reflection."); } },
+  () => assert.fail("An invalid project reached checking."));
+  assert.deepEqual(invalid.diagnostics.map(row => row.code.rendered), ["CSHARP_PROJECT_ASSEMBLY_NAME_INVALID",
+    "CSHARP_PROJECT_NAMESPACE_INVALID", "CSHARP_PROJECT_PROPERTY_OWNERSHIP_INVALID"]);
+  assert.ok(invalid.diagnostics.every(row => row.evidence.includes("target.capability=csharp.project-model")));
+  assert.equal(Object.hasOwn(invalid, "value"), false);
+});
+
+test("the selected JS surface returns a relocatable native runtime dependency graph", async () => {
+  const result = await compileReflectedSource("export function retained(value:boolean):boolean { return value; }",
+    ["retained"], emitScalarTarget, [], { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [source, project, core, js] = result.value.artifacts;
+  assert.equal(result.value.artifacts.length, 4);
+  assert.equal(source.kind, "source");
+  assert.ok(core.path.endsWith("/Tsonic.CSharp.Runtime.csproj"));
+  assert.ok(js.path.endsWith("/Tsonic.CSharp.Js.csproj"));
+  for (const runtime of [core, js]) assert.ok(project.text.includes(`<ProjectReference Include="${runtime.path}" />`));
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const emitted = mkdtempSync(resolve(parent, "selected-js-runtime-"));
+  writeReturnedArtifacts(emitted, result.value.artifacts);
+  const build = () => execFileSync("dotnet", ["build", project.path, "--nologo", "--disable-build-servers"], {
+    cwd: emitted, encoding: "utf8",
+  });
+  build();
+  build();
+  for (const assembly of ["Tsonic.CSharp.Runtime", "Tsonic.CSharp.Js"])
+    assert.equal(existsSync(resolve(emitted, "bin/Debug/net10.0", assembly + ".dll")), true);
 });
 
 test("a generated executable starts the selected module schedule, not an authored Main", async () => {
@@ -2659,7 +2708,7 @@ export function step(): void { Console.WriteLine("step"); }` };
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "selected-executable-"));
-  for (const artifact of result.value.artifacts) writeFileSync(resolve(project, artifact.path), artifact.text);
+  writeReturnedArtifacts(project, result.value.artifacts);
   const output = execFileSync("dotnet", ["run", "--project", projectFile.path, "--configuration", "Release", "--disable-build-servers"],
     { cwd: project, encoding: "utf8", env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" } }).trim();
   assert.equal(output, "dependency\nstep\nentry");

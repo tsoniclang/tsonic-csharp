@@ -308,7 +308,7 @@ function fakeInput(options = {}, runtimeReferences = []) {
     throw new Error(project.diagnostics.map((diagnostic) =>
       diagnostic.message).join("\n"));
   }
-  return { program: { configuration, project: project.value }, host: { paths } };
+  return { configuration, project: project.value };
 }
 
 function ensureUserProjectFile(relativePath) {

@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { CsharpRuntimeContributions, CsharpRuntimeProjectSource, CsharpRuntimeReference } from "../../target-model/project/runtime.js";
+import type { CsharpRuntimeProjectSource, CsharpRuntimeReference } from "../../target-model/project/runtime.js";
 
 function runtimeSource(project: string, properties: string,
   dependencies: CsharpRuntimeProjectSource["dependencies"] = undefined): CsharpRuntimeProjectSource {
@@ -20,7 +20,7 @@ export const csharpJsRuntimeSource = runtimeSource(
   "@tsonic/csharp-js/runtime.csproj", "@tsonic/csharp-js/runtime.props",
   Object.freeze({ TsonicCsharpRuntimeProject: csharpCoreRuntimeSource }));
 
-export function csharpRuntimeSourceContributions(source: CsharpRuntimeProjectSource): CsharpRuntimeContributions {
+export function csharpRuntimeSourceContributions(source: CsharpRuntimeProjectSource): { readonly references: readonly CsharpRuntimeReference[] } {
   const active = new Set<CsharpRuntimeProjectSource>();
   const visited = new Set<CsharpRuntimeProjectSource>();
   const references: CsharpRuntimeReference[] = [];
