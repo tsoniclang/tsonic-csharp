@@ -289,6 +289,54 @@ catch (System.Exception error) { System.Console.Write(object.ReferenceEquals(ori
   "True:True:selected");
 });
 
+test("a selected native Promise awaits the supplied Task without an adapter", async () => {
+  const source = `
+export async function receive(task:Promise<boolean>):Promise<boolean> { return await task; }
+export async function drain(task:Promise<void>):Promise<void> { await task; }`;
+  const names = ["receive", "drain"];
+  const result = await compileReflectedSource(source, names, (program, options, target) => {
+    for (const name of names) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies)
+        .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const end = body.mir.blocks.find(block => block.terminator.kind === "await").terminator;
+      assert.equal(end.route, "native-promise");
+      assert.equal(end.unwind.kind, "escape");
+      const signature = program.index.types.signatures[body.tir.signature];
+      const outward = program.index.types.terms[signature.result];
+      assert.equal(outward.arguments?.length, 1, outward.kind);
+      assert.equal(outward.arguments[0], body.tir.completion);
+      assert.equal(body.mir.places[end.operand.place].storage, signature.result);
+      if (name === "drain") assert.equal(end.destination, null);
+      else assert.equal(body.mir.places[end.destination].storage, body.tir.completion);
+    }
+    return target.handoff(program, options);
+  }, [], { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /public static async global::System\.Threading\.Tasks\.Task<bool> receive\(global::System\.Threading\.Tasks\.Task<bool> local\d+\)/u);
+  assert.match(artifact.text, /public static async global::System\.Threading\.Tasks\.Task drain\(global::System\.Threading\.Tasks\.Task local\d+\)/u);
+  assert.equal((artifact.text.match(/\bawait local\d+\b/gu) ?? []).length, 2);
+  assert.doesNotMatch(artifact.text, /Task\.Run|TaskCompletionSource|ConfigureAwait/u);
+  assert.equal(runNative(artifact, `using System.Threading.Tasks;
+var input = new TaskCompletionSource<bool>();
+var output = Module.receive(input.Task);
+System.Console.Write(output.IsCompleted + ":");
+input.SetResult(true);
+System.Console.Write(await output);
+System.Console.Write(":" + await Module.receive(Task.FromResult(false)));
+var original = new System.InvalidOperationException("selected");
+try { await Module.receive(Task.FromException<bool>(original)); }
+catch (System.Exception error) { System.Console.Write(":" + object.ReferenceEquals(original, error)); }
+var signal = new TaskCompletionSource();
+var drained = Module.drain(signal.Task);
+System.Console.Write(":" + drained.IsCompleted);
+signal.SetResult();
+await drained;
+System.Console.Write(":" + drained.IsCompletedSuccessfully);`),
+  "False:True:False:True:False:True");
+});
+
 test("a reflected derived class retains its imported canonical base without an executable body", async () => {
   const source = `import { Thread } from "@tsonic/dotnet/System.Threading.js";
 export function barrier(value: number): number { Thread.MemoryBarrier(); return value; }`;

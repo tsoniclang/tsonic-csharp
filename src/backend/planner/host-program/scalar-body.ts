@@ -29,7 +29,8 @@ type Signature = Types["signatures"][number];
 type Origin = MirBlock["origin"];
 
 export interface ScalarBodyNames {
-  readonly nominal: SelectedNominalOf;
+  readonly type: (type: Type) => CsharpTypeNode | null;
+  readonly taskCompletion: (type: Type) => Type | undefined;
   readonly field: (projection: Extract<Extract<MirPlace["base"], { readonly kind: "place" }>["projection"],
     { readonly kind: "field" }>, receiver: Type, storage: Type) => string | null;
   readonly staticField: (definition: Extract<MirPlace["base"], { readonly kind: "static" }>["definition"]) => CsharpExpression | null;
@@ -446,7 +447,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
         return refuse(end.origin, "array construction failure transfer or extent");
       const place = body.places[end.place];
       const carrier = place === undefined ? undefined : types.terms[place.storage];
-      const element = carrier?.kind === "array" ? scalarType(types, carrier.element, names.nominal) : null;
+      const element = carrier?.kind === "array" ? names.type(carrier.element) : null;
       const destination = placeOf(body, types, names, end.place, "location");
       if (element === null || destination === null) return refuse(end.origin, "array construction carrier");
       const begin: CsharpStatement[] = [];
@@ -466,6 +467,22 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
       const operand = operandOf(body, types, names, end.value);
       return operand === null ? refuse(end.origin, "return operand")
         : { statements: [{ kind: "ReturnStatement", expression: operand }], successors: [] };
+    }
+    case "await": {
+      if (end.route !== "native-promise" || end.unwind.kind !== "escape") return refuse(end.origin, "native task await transfer");
+      const storage = end.operand.kind === "place" ? body.places[end.operand.place]?.storage : body.constants[end.operand.constant]?.type;
+      const completion = storage === undefined ? undefined : names.taskCompletion(storage);
+      const operand = operandOf(body, types, names, end.operand);
+      if (completion === undefined || operand === null) return refuse(end.origin, "native task await operand");
+      const expression: CsharpExpression = { kind: "AwaitExpression", expression: operand };
+      if (end.destination === null) {
+        const type = types.terms[completion];
+        return type?.kind === "intrinsic" && type.intrinsic === "void"
+          ? transfer(end.resume, [{ kind: "ExpressionStatement", expression }]) : refuse(end.origin, "native task completion");
+      }
+      const destination = placeOf(body, types, names, end.destination, "location");
+      return destination !== null && body.places[end.destination]?.storage === completion
+        ? transfer(end.resume, [assignment(destination, expression)]) : refuse(end.origin, "native task completion storage");
     }
     case "throw": {
       if (end.unwind.kind !== "escape") return refuse(end.origin, "structured throw transfer");
@@ -575,7 +592,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
       if (end.destination !== null && destination === null) return refuse(end.origin, "scalar result location");
       const location = returnedLocationLocal(body, end.destination);
       if (location !== null) {
-        const type = scalarType(types, location.storage, names.nominal);
+        const type = names.type(location.storage);
         if (end.callee.kind !== "direct" || end.callee.resolution.activation !== null || type === null)
           return refuse(end.origin, "managed result location carrier");
         return transfer(end.next, [{ kind: "LocalDeclarationStatement", name: localName(location.id), type,
@@ -591,7 +608,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
           return refuse(end.origin, "managed delegate formation");
         const destination = placeOf(body, types, names, end.destination, "location");
         const entry = names.entry(operation.instance, operation.provided);
-        const type = scalarType(types, result, names.nominal);
+        const type = names.type(result);
         if (destination === null || entry === null || type === null) return refuse(end.origin, "managed delegate entry or type");
         return transfer(end.next, [assignment(destination, { kind: "ObjectCreationExpression", type,
           arguments: [{ kind: "Argument", expression: entry }] })]);
@@ -649,21 +666,23 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
   }
 }
 
-export function planScalarBody(body: MirBody, entry: Entry, signature: Signature, types: Types, names: ScalarBodyNames): ScalarBodyPlan {
+export function planScalarBody(body: MirBody, entry: Entry, signature: Signature, types: Types,
+  asynchronous: boolean, names: ScalarBodyNames): ScalarBodyPlan {
   const header = body.blocks[0];
   if (header === undefined) throw new Error("A selected body must carry its entry.");
   const fixed = fixedFormalCount(signature);
   if (entry.provided > fixed ||
     signature.typeParameters.length !== 0 || signature.kind !== "call" || signature.receiver !== null)
     return refuse(header.origin, "scalar call signature");
-  const result = scalarType(types, signature.result, names.nominal);
-  if (result === null || signature.result !== body.result) return refuse(header.origin, "scalar return type");
+  const result = names.type(signature.result);
+  if (result === null || (asynchronous ? names.taskCompletion(signature.result) : signature.result) !== body.result)
+    return refuse(header.origin, "scalar return type");
   const formals = new Map<number, CsharpParameter>();
   const captures: (CsharpParameter | undefined)[] = [];
   const variables: CsharpStatement[] = [];
   let unsafe = csharpTypeRequiresUnsafe(result);
   for (const local of body.locals) {
-    const type = scalarType(types, local.storage, names.nominal);
+    const type = names.type(local.storage);
     if (type === null || type.kind === "PredefinedType" && type.name === "void") return refuse(local.origin, "scalar local carrier");
     unsafe ||= csharpTypeRequiresUnsafe(type);
     if (local.role.kind === "parameter" && local.mode === "by-value") {
@@ -701,6 +720,7 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
     parameters.push(rest);
   }
   const targets = new Set<string>();
+  let awaiting = false;
   const statements = new Map<MirBlock["id"], { readonly incomingIndex: MirPlace["id"] | null; readonly emitted: readonly CsharpStatement[] }>();
   const pending: { readonly id: MirBlock["id"]; readonly indexed: IndexedAccess | null }[] = [{ id: entry.block, indexed: null }];
   for (let work = pending.pop(); work !== undefined; work = pending.pop()) {
@@ -725,6 +745,7 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
     }
     const end = scalarEnd(block, body, types, names, body.blocks[id + 1]?.id, indexed);
     if ("kind" in end) return end;
+    if (block.terminator.kind === "await") awaiting = true;
     if (block.terminator.kind === "invoke") {
       const { kind } = block.terminator.operation.decision.operation;
       unsafe ||= kind === "pointer-read" || kind === "pointer-write";
@@ -741,6 +762,7 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
     statements.set(id, { incomingIndex, emitted });
     for (const successor of end.successors) pending.push({ id: successor, indexed: end.indexed ?? null });
   }
+  if (asynchronous !== awaiting) return refuse(header.origin, "selected native async body without its await");
   const first = body.blocks.find(block => statements.has(block.id));
   if (entry.block !== first?.id) { targets.add(label(entry.block)); variables.push(jump(entry.block)); }
   for (const { id } of body.blocks) {

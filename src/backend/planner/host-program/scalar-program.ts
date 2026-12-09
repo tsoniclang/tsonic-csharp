@@ -2,7 +2,7 @@ import type { HostProgram } from "@tsonic/host";
 import type { ReflectionOf } from "../../../compilation/reflection-inputs.js";
 import { instanceKey } from "@tsonic/host";
 import type { ExtensionDiagnostic } from "@tsonic/tsts";
-import type { CsharpClassDeclaration, CsharpCompilationUnit, CsharpExpression, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import type { CsharpClassDeclaration, CsharpCompilationUnit, CsharpExpression, CsharpModifier, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
 import type { CsharpTargetBinaryExecutionDriver } from "../../../target-model/types/model.js";
 import type { SelectedSignaturePolicyOf } from "../../../providers/relations/selected-signatures.js";
@@ -16,6 +16,7 @@ import { planScalarBody, scalarType } from "./scalar-body.js";
 import type { ScalarBodyPlan } from "./scalar-body.js";
 import { selectedNativeMembers } from "./native-call.js";
 import { selectedNativeNominals } from "./native-nominal.js";
+import { selectedNativeTasks } from "./native-task.js";
 
 type Body = Extract<HostProgram["modules"][number]["bodies"][number], { readonly kind: "selected" }>;
 type Origin = Body["mir"]["blocks"][number]["origin"];
@@ -114,6 +115,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const rejected = (failure: Rejected): ScalarProgramPlan => referenceFailure === undefined
     ? failure : { kind: "provider-refused", origin: failure.origin, diagnostic: referenceFailure };
   const nominal = selectedNativeNominals(index, reflectionOf, admitReferences, (type, selected) => scalarType(index.types, type, selected));
+  const tasks = selectedNativeTasks(index.types, ready.values(), type => scalarType(index.types, type, nominal));
   const native = selectedNativeMembers(index, reflectionOf, directSignatureOf, nominal, {
     newName: () => available("native", used), qualify: member,
   }, admitReferences, diagnostic => { referenceFailure ??= diagnostic; });
@@ -143,7 +145,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         if (prior.storage !== place.storage) return declined("conflicting scalar static storage", place.origin);
         continue;
       }
-      const type = scalarType(index.types, place.storage, nominal);
+      const type = tasks.type(place.storage);
       if (type === null || type.kind === "PredefinedType" && type.name === "void")
         return rejected({ kind: "unsupported", operation: "scalar static storage", origin: place.origin });
       definitions.set(declaration, { name: available("field", used), storage: place.storage, type });
@@ -157,8 +159,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       const target = candidates.get(instanceKey(instance))?.get(provided);
       return target === undefined ? null : member(target.name);
     };
-    return planScalarBody(body.mir, entry, signature, index.types, {
-      nominal,
+    return planScalarBody(body.mir, entry, signature, index.types, body.tir.asynchronous, {
+      type: tasks.type,
+      taskCompletion: tasks.completion,
       field: native.field,
       staticField(definition) {
         const field = definitions.get(definition);
@@ -280,7 +283,10 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
 }
 
 function method(candidate: Candidate, plan: LocalPlan, access: "public" | "internal" | "private"): CsharpTypeMember {
+  const modifiers: CsharpModifier[] = [access, "static"];
+  if (plan.unsafe) modifiers.push("unsafe");
+  if (candidate.body.tir.asynchronous) modifiers.push("async");
   return { kind: "MethodDeclaration", name: candidate.name,
-    modifiers: plan.unsafe ? [access, "static", "unsafe"] : [access, "static"],
+    modifiers,
     returnType: plan.returnType, parameters: plan.parameters, body: plan.block };
 }
