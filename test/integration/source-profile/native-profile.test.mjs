@@ -42,7 +42,7 @@ test("Host checks with the selected pack's contributed native declarations, not 
     const limits = analysisLimits();
     const selection = { target: { id: "csharp", surfaces: surfaceIds, options: { kind: "record", fields: [] } },
       providerId: "csharp-provider", surfaceIds, capabilityIds: [] };
-    return compileCsharpSession({ limits, selection, targetModule: owner }, paths, target => {
+    return compileCsharpSession({ limits, selection, targetModule: owner, capabilityModules: [] }, paths, target => {
       const native = surfaceIds.length === 0;
       assert.deepEqual(target.declarations.map(row => row.fileName), native ? profile.map(row => row.fileName) : []);
       const { extensions, declarationProviders, semanticModules, requiredProviderModules } = target.checker;
@@ -90,7 +90,7 @@ test("a package reference cannot borrow an equal primitive registration from ano
     + ' export function narrow(value: int): int { return value; } export function wide(value: Ordinary): Ordinary { return value; }';
   const selection = { target: { id: "csharp", surfaces: [], options: { kind: "record", fields: [] } },
     providerId: "csharp-provider", surfaceIds: [], capabilityIds: [] };
-  const run = (cross, emit) => compileCsharpSession({ limits: analysisLimits(), selection, targetModule: loaded.value.package }, paths, target => {
+  const run = (cross, emit) => compileCsharpSession({ limits: analysisLimits(), selection, targetModule: loaded.value.package, capabilityModules: [] }, paths, target => {
     const { declarationProviders, semanticModules, requiredProviderModules, extensions } = target.checker;
     assert.deepEqual(semanticModules.find(row => row.exportId === "createCsharpPrimitiveSemantics"), issued.value.reference);
     const expected = semanticModules.map(row => cross && row.exportId === "createCsharpPrimitiveSemantics"

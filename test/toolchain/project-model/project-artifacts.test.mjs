@@ -77,6 +77,7 @@ test("user-owned project mode plans source-only output and never emits a generat
 
   const artifacts = materializeCsharpOutputPlan({
     project,
+    runtimeArtifacts: [],
     sources: [{
       path: "src/Index.cs",
       unit: { kind: "CompilationUnit", usings: [], members: [] },

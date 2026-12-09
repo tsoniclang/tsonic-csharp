@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import test from "node:test";
+import { TstsSourceProviderContractVersion } from "@tsonic/tsts";
+import { loadSelectedCsharpTarget } from "../../dist/backend/selected-program.js";
+import { compileCsharpSession, csharpPackageInput, csharpPackageRoot } from "../helpers/native-source-package.mjs";
+
+const repo = fileURLToPath(new URL("../../", import.meta.url));
+const host = resolve(repo, process.env.TSONIC_ROOT ?? "../tsonic");
+
+test("a selected installed capability owns its source declaration and runtime contribution", async () => {
+  const { loadFrontFixture } = await import(pathToFileURL(resolve(host, "test/host-units/fixtures/front/checked-module.mjs")));
+  const { analysisLimits } = await import(pathToFileURL(resolve(host, "test/host-units/fixtures/front/analysis-input.mjs")));
+  const fixture = await loadFrontFixture();
+  mkdirSync(resolve(repo, ".temp"), { recursive: true });
+  const directory = mkdtempSync(resolve(repo, ".temp/selected-capability-"));
+  const id = "measurement-units";
+  const moduleSpecifier = "measure/units";
+  function install(name, kind) {
+    const packageRoot = resolve(directory, name);
+    mkdirSync(packageRoot);
+    writeFileSync(resolve(packageRoot, "package.json"), JSON.stringify({ name, type: "module", version: "2.0.0",
+      exports: "./index.js", tsonic: { kind: "plugin", contractVersion: 1, entry: "." } }));
+    const entry = resolve(packageRoot, "index.js");
+    writeFileSync(entry, `import { createCsharpProviderPackage, csharpProviderPolicyContribution } from ${JSON.stringify(import.meta.resolve("@tsonic/target-csharp/provider"))};
+      export function createTsonicPlugin() {
+        const owner = ${JSON.stringify(name)};
+        return createCsharpProviderPackage({ id: "measurement-units", displayName: owner,
+          providerIdentity: { id: owner, version: "2.0.0", extensionContractVersion: ${JSON.stringify(TstsSourceProviderContractVersion)} },
+          modules: [{ moduleSpecifier: "measure/units", providerModuleId: "units", getExports: () =>
+            [{ kind: "type", id: "flag", name: "Flag", type: { kind: ${JSON.stringify(kind)} } }] }],
+          moduleSpecifiers: [{ moduleSpecifier: "measure/units", canonicalModuleSpecifier: "measure/units" }],
+          virtualDeclarationFileName: () => "tsts-provider://measure/units.d.ts",
+          moduleDiagnostic: kind => ({ extensionId: owner, extensionCode: kind, numericCode: 9380001, category: "error", message: kind }),
+          createPolicy: () => csharpProviderPolicyContribution(owner, "2.0.0", [], []),
+          runtime: { artifacts: [{ kind: "asset", path: "measure.txt", text: owner }] }
+        });
+      }`);
+    return { packageRoot, entry, packageName: name, package: fixture.packageOf(packageRoot) };
+  }
+  try {
+    const first = install("boolean-measures", "boolean");
+    const second = install("string-measures", "string");
+    const paths = { projectDirectory: repo, targetOutputRoot: resolve(directory, "out"), cacheRoot: resolve(repo, ".temp/selected-cache") };
+    let preparations = 0;
+    const compile = (pack, requested, ids, fields = []) => compileCsharpSession({ limits: analysisLimits(), targetModule: fixture.packageOf(csharpPackageRoot),
+      capabilityModules: requested.map(row => row.package), selection: { providerId: "csharp-provider", capabilityIds: ids,
+        surfaceIds: [], target: { id: "csharp", surfaces: [], options: { kind: "record", fields } } } }, paths, target => {
+      preparations++;
+      const { declarationProviders, semanticModules, requiredProviderModules, extensions } = target.checker;
+      const snapshot = fixture.projectSnapshot({ libraries: [], sourceFiles: { "main.ts":
+        `import type { Flag } from "${moduleSpecifier}"; export function keep(value: Flag): Flag { return value; }` },
+        providerPackages: [csharpPackageInput(target.declarations), ...requested.map(row => ({
+          root: row.packageRoot, name: row.packageName, version: "2.0.0", pluginEntry: row.entry,
+        }))], declarationProviders, semanticModules, requiredProviderModules, safetyProviders: target.safetyProviders,
+        externalEntries: [{ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name: "keep" }] });
+      return { snapshot: { ...snapshot, nativeFacts: target.nativeFacts }, extensions };
+    }, (program, options, target) => target.handoff(program, options), pack);
+    const native = await loadSelectedCsharpTarget([]);
+    assert.equal(native.kind, "ok");
+    const missing = compile(native.value, [], [id]);
+    assert.equal(missing.kind, "refused");
+    assert.equal(missing.diagnostics[0].code.rendered, "TSONIC_CAPABILITY_PACKAGE_MISMATCH");
+    assert.equal(preparations, 0);
+    const unprovided = compile(native.value, [], []);
+    assert.equal(unprovided.kind, "refused");
+    assert.deepEqual(unprovided.diagnostics.map(issue => issue.code.rendered), ["TS2307"]);
+    assert.equal(Object.hasOwn(unprovided, "value"), false);
+    const duplicated = await loadSelectedCsharpTarget([first, second]);
+    assert.equal(duplicated.kind, "refused");
+    assert.match(duplicated.diagnostics[0].message, /Multiple installed packages supply/u);
+    for (const [owner, peer, expected] of [[first, second, "bool"], [second, first, "string"]]) {
+      const loaded = await loadSelectedCsharpTarget([owner]);
+      assert.equal(loaded.kind, "ok", loaded.diagnostics[0]?.message);
+      const before = preparations;
+      for (const [requested, ids, code] of [
+        [[peer], [id], "TSONIC_CAPABILITY_PACKAGE_MISMATCH"],
+        [[], [id], "TSONIC_CAPABILITY_PACKAGE_MISMATCH"],
+        [[owner], ["different-capability"], "CSHARP_CAPABILITY_INPUT_INVALID"],
+      ]) {
+        const denied = compile(loaded.value, requested, ids);
+        assert.equal(denied.kind, "refused");
+        assert.equal(denied.diagnostics[0].code.rendered, code);
+        assert.equal(preparations, before);
+      }
+      const result = compile(loaded.value, [owner], [id]);
+      assert.equal(result.kind, "ok", result.diagnostics.map(row => row.message).join("; "));
+      assert.ok(result.value.artifacts.find(row => row.kind === "source").text.includes(`${expected} keep(${expected} `));
+      assert.equal(result.value.artifacts.find(row => row.path === "measure.txt")?.text, owner.packageName);
+      assert.equal(result.value.contracts.find(row => row.owner === "measure.txt")?.artifact.text, owner.packageName);
+      const userProject = resolve(owner.packageRoot, "Owned.csproj");
+      const original = '<Project Sdk="Microsoft.NET.Sdk" />';
+      writeFileSync(userProject, original);
+      const user = compile(loaded.value, [owner], [id], [["projectFile", userProject]]);
+      assert.equal(user.kind, "ok", user.diagnostics[0]?.message);
+      assert.deepEqual(user.value.artifacts.map(row => row.kind), ["source"]);
+      assert.ok(user.value.artifacts[0].text.includes(`${expected} keep(${expected} `));
+      assert.equal(readFileSync(userProject, "utf8"), original);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

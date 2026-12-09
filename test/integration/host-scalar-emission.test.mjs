@@ -42,7 +42,7 @@ async function compileReflectedSource(source, names, handoff, references = [], {
   const selection = { providerId: "csharp-provider", capabilityIds: [], surfaceIds,
     target: { id: "csharp", surfaces: surfaceIds, options: { kind: "record", fields } } };
   let snapshot;
-  return compileCsharpSession({ limits, selection, targetModule: providerPackage }, paths, target => {
+  return compileCsharpSession({ limits, selection, targetModule: providerPackage, capabilityModules: [] }, paths, target => {
     const { extensions, declarationProviders, semanticModules, requiredProviderModules } = target.checker;
     snapshot = fixture.projectSnapshot({
       sourceFiles: { "main.ts": source, ...sources }, libraries: library === "es5" ? fixture.sdk.getBundledLibraryClosure(["lib.es5.d.ts"]) : [],
@@ -445,7 +445,7 @@ test("invalid reflection settings refuse at their configured source path before 
       target: { id: "csharp", surfaces: [], options: { kind: "record", fields: [
         ["providerReferences", { kind: "record", fields: [[field, values]] }],
       ] } } };
-    const result = compileCsharpSession({ limits: analysisLimits(), targetModule: fixture.packageOf(csharpPackageRoot), selection },
+    const result = compileCsharpSession({ limits: analysisLimits(), targetModule: fixture.packageOf(csharpPackageRoot), selection, capabilityModules: [] },
       selectedPaths, () => assert.fail("Invalid configuration reached source preparation."), () => assert.fail("No program was checked."));
     assert.equal(result.kind, "refused");
     assert.deepEqual(result.diagnostics.map(row => row.code.rendered), ["CSHARP_PROJECT_OPTION_INVALID"]);

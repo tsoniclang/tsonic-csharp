@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createDotnetSourceDeclarationProvider } from "../public/provider-dotnet.js";
 import { createCsharpLanguageSemantics, createCsharpPrimitiveSemantics, createCsharpSourceVirtualModulesProvider } from "../public/source.js";
 import type { DotnetReflectionTypeDataProvider } from "../providers/native/reflection/provider.js";
+import type { CapabilityDeclaration } from "./capability-inputs.js";
 
 export interface CsharpSourceModules {
   readonly language: PackageSourceModule;
@@ -24,7 +25,8 @@ export async function loadCsharpSourceModules(): Promise<Result<CsharpSourceModu
 }
 
 export function csharpCheckerInputs(modules: CsharpSourceModules, reflection: DotnetReflectionTypeDataProvider,
-  targetFramework: string): Result<CsharpCheckerInputs> {
+  targetFramework: string, declarations: readonly CapabilityDeclaration[],
+  required: CsharpCheckerInputs["requiredProviderModules"]): Result<CsharpCheckerInputs> {
   const language = modules.language.instantiate("declaration-provider", "createCsharpSourceVirtualModulesProvider", createCsharpSourceVirtualModulesProvider);
   if (language.kind === "refused") return language;
   const dotnet = modules.dotnet.instantiate("declaration-provider", "createDotnetSourceDeclarationProvider", createDotnetSourceDeclarationProvider,
@@ -36,11 +38,12 @@ export function csharpCheckerInputs(modules: CsharpSourceModules, reflection: Do
   if (markers.kind === "refused") return markers;
   return { kind: "ok", diagnostics: [], value: {
     requiredProviderModules: [{ specifierPrefix: primitives.value.value.value.moduleSpecifier,
-      providerId: language.value.value.value.identity.id, message: "C# primitive declarations require the selected C# source provider." }],
-    declarationProviders: [language.value.reference, dotnet.value.reference],
+      providerId: language.value.value.value.identity.id, message: "C# primitive declarations require the selected C# source provider." }, ...required],
+    declarationProviders: [language.value.reference, dotnet.value.reference, ...declarations.map(row => row.reference)],
     semanticModules: [primitives.value.reference, markers.value.reference],
     extensions: createCheckerExtensions([
       language.value, { ...dotnet.value, nominalHoldingOf: reflection.nominalHoldingOf, resultLocationOf: reflection.resultLocationOf },
+      ...declarations.map(({ reference, provider }) => ({ reference, value: { kind: "declaration-provider" as const, value: provider } })),
       primitives.value, markers.value,
     ]),
   } };

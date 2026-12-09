@@ -20,7 +20,7 @@ function csharpRuntimeProjectReference(selected, source) {
   const classified = analyzeCsharpProject(configuration, contributions.references);
   assert.equal(classified.kind, "resolved", JSON.stringify(classified));
   const project = planCsharpProjectFile({ configuration, project: classified.value });
-  const result = materializeCsharpOutputPlan({ sources: [], project: { kind: "generated", project } });
+  const result = materializeCsharpOutputPlan({ sources: [], project: { kind: "generated", project }, runtimeArtifacts: [] });
   const reference = project.references.find(row => row.include.endsWith("/" + source.projectPath.split("/").at(-1)));
   const artifact = result.artifacts.find(row => row.path === reference.include);
   assert.equal(artifact?.kind, "project");

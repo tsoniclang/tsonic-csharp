@@ -82,6 +82,7 @@ export function planCsharpOutput(input: CsharpPlanningContext): CsharpPlanningRe
   );
   const plan: CsharpOutputPlan = Object.freeze({
     project,
+    runtimeArtifacts: [],
     sources: Object.freeze(sources.map((source, index) => Object.freeze({
       ...source,
       unit: preserveCsharpAuthoredNames(normalizedUnits[index]!),

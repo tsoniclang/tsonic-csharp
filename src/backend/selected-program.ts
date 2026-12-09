@@ -1,5 +1,7 @@
 import { hostDiagnosticCode } from "@tsonic/host";
-import type { PreparedTargetPack, Result, SelectedTarget, TargetHandoff } from "@tsonic/host";
+import type { PluginLoadRequest, PreparedTargetPack, Result, SelectedTarget, TargetHandoff } from "@tsonic/host";
+import { loadCsharpProviderPackages, selectedProviderInputs } from "../compilation/capability-inputs.js";
+import type { SelectedProviderPackage } from "../compilation/capability-inputs.js";
 import { resolve } from "node:path";
 import { openCsharpReflectionInputs } from "../compilation/reflection-inputs.js";
 import { csharpNativeFacts } from "../compilation/native-facts.js";
@@ -49,14 +51,18 @@ type WithSelectedCsharpTarget = <Value>(selection: SelectedTarget,
   paths: { readonly projectDirectory: string; readonly targetOutputRoot: string; readonly cacheRoot: string },
   use: (target: SelectedCsharpTarget) => Result<Value>) => Result<Value>;
 
-export async function loadSelectedCsharpTarget(): Promise<Result<{ readonly package: PreparedTargetPack["package"]; readonly open: WithSelectedCsharpTarget }>> {
+export async function loadSelectedCsharpTarget(requests: readonly PluginLoadRequest[]): Promise<Result<
+  Pick<PreparedTargetPack, "package" | "capabilityModules"> & { readonly open: WithSelectedCsharpTarget }>> {
   const modules = await loadCsharpSourceModules();
   if (modules.kind === "refused") return modules;
-  return { kind: "ok", diagnostics: [], value: { package: modules.value.language.package, open: (selection, paths, use) =>
-    withSelectedCsharpTarget(modules.value, selection, paths, use) } };
+  const capabilities = await loadCsharpProviderPackages(requests);
+  if (capabilities.kind === "refused") return capabilities;
+  return { kind: "ok", diagnostics: [], value: { package: modules.value.language.package,
+    capabilityModules: Object.freeze(capabilities.value.map(row => row.reference.package)), open: (selection, paths, use) =>
+      withSelectedCsharpTarget(modules.value, capabilities.value, selection, paths, use) } };
 }
 
-function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, selection: SelectedTarget,
+function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, packages: readonly SelectedProviderPackage[], selection: SelectedTarget,
   paths: Parameters<WithSelectedCsharpTarget>[1], use: (target: SelectedCsharpTarget) => Result<Value>): Result<Value> {
   const { target } = selection;
   if (target.id !== csharpTargetId)
@@ -79,10 +85,13 @@ function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, selection
     if (!(error instanceof Error)) throw error;
     return refuseCsharp(invalidOption, error.message, null);
   }
+  const inputs = selectedProviderInputs(packages, selection, configuration.project.kind === "generated");
+  if (inputs.kind === "refused") return inputs;
   let runtimeReferences;
   try {
     runtimeReferences = configuration.project.kind === "user-owned" ? []
-      : csharpRuntimeSourceContributions(selection.surfaceIds.includes("js") ? csharpJsRuntimeSource : csharpCoreRuntimeSource).references;
+      : [...csharpRuntimeSourceContributions(selection.surfaceIds.includes("js") ? csharpJsRuntimeSource : csharpCoreRuntimeSource).references,
+        ...inputs.value.references];
   } catch (error) {
     if (!(error instanceof Error)) throw error;
     return refuseCsharp("CSHARP_RUNTIME_REFERENCE_INVALID", error.message, null);
@@ -125,10 +134,10 @@ function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, selection
       ? plan.startupType : `${configuration.namespace}.${plan.startupType}`;
     const sources = [{ path: "Module.cs", unit: plan.syntax }];
     const project = planCsharpProject({ configuration, project: classified.value }, startupObject === null ? {} : { startupObject });
-    return { kind: "ok", value: materializeCsharpOutputPlan({ sources, project }), diagnostics: [] };
+    return { kind: "ok", value: materializeCsharpOutputPlan({ sources, project, runtimeArtifacts: inputs.value.artifacts }), diagnostics: [] };
   };
   try {
-    const checker = csharpCheckerInputs(modules, reflection, configuration.targetFramework);
+    const checker = csharpCheckerInputs(modules, reflection, configuration.targetFramework, inputs.value.declarations, inputs.value.requiredProviderModules);
     if (checker.kind === "refused") return checker;
     return use({ reflection, handoff, checker: checker.value, targetFramework: configuration.targetFramework,
       declarations: csharpSourceProfileContributions(selection.surfaceIds).declarations,
