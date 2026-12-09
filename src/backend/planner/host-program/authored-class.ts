@@ -1,6 +1,6 @@
 import type { HostProgram } from "@tsonic/host";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
-import type { CsharpModifier, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import type { CsharpClassDeclaration, CsharpModifier, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 
 type Chapter = Extract<HostProgram["modules"][number]["tree"], { readonly kind: "ready-root" }>;
 type Statement = Extract<Chapter["root"]["statements"]["nodes"][number], { readonly kind: "ready-statement" }>["node"];
@@ -26,6 +26,9 @@ export type AuthoredClassMethod =
 type AllocateClassName = (stem: string, memberNames: ReadonlySet<string>) => string;
 
 export interface AuthoredClass {
+  readonly originalName: string;
+  readonly origin: Class["origin"];
+  readonly constructorFormals: ReadonlySet<string>;
   readonly name: string;
   readonly type: CsharpTypeNode;
   readonly base: Definition | null;
@@ -47,6 +50,7 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
   const fields = new Map<Definition, AuthoredClassField>();
   const methods = new Map<Definition, AuthoredClassMethod>();
   const memberNames = new Set<string>();
+  const constructorFormals = new Set<string>();
   let explicitConstructor = false;
   for (const member of declaration.members.nodes) {
     if (member.kind === "SemicolonClassElement") continue;
@@ -67,6 +71,7 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
       explicitConstructor = true;
       methods.set(member.tsonic.definition, { kind: "constructor", access: access(member) });
       for (const parameter of member.parameters.nodes) {
+        if (parameter.name.kind === "Identifier") constructorFormals.add(parameter.name.text);
         if (parameter.tsonic.receiverField === undefined) continue;
         const field = parameter.name.kind === "Identifier" ? tryCsharpIdentifier(parameter.name.text) : undefined;
         if (field === undefined) return null;
@@ -86,7 +91,7 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
   }
   if (base !== null && (!explicitConstructor || methods.size !== 1 || fields.size !== 0)) return null;
   const name = allocate(originalName, memberNames);
-  return { name, type: qualify(name), base, fields, methods, explicitConstructor };
+  return { name, originalName, origin: declaration.origin, type: qualify(name), base, fields, methods, explicitConstructor, constructorFormals };
 }
 
 export function prepareAuthoredClasses(program: HostProgram, allocate: AllocateClassName,
@@ -120,4 +125,42 @@ export function prepareAuthoredClasses(program: HostProgram, allocate: AllocateC
     }
   }
   return result;
+}
+
+export function exposedClasses(holders: readonly CsharpClassDeclaration[], classes: ReadonlyMap<AuthoredClass, CsharpClassDeclaration>) {
+  const byType = new Map<CsharpTypeNode, AuthoredClass>();
+  for (const owner of classes.keys()) byType.set(owner.type, owner);
+  const pending: CsharpTypeNode[] = [];
+  const exposed = new Set<AuthoredClass>();
+  function signature(member: CsharpTypeMember): void {
+    if (member.kind === "StaticConstructorDeclaration" || !member.modifiers.includes("public") && !member.modifiers.includes("protected")) return;
+    if (member.kind === "PropertyDeclaration" || member.kind === "FieldDeclaration") { pending.push(member.type); return; }
+    if (member.kind === "MethodDeclaration") pending.push(member.returnType);
+    for (const parameter of member.parameters) pending.push(parameter.type);
+  }
+  for (const holder of holders) for (const member of holder.members) signature(member);
+  for (let type = pending.pop(); type !== undefined; type = pending.pop()) {
+    const owner = byType.get(type);
+    if (owner !== undefined) {
+      if (exposed.has(owner)) continue;
+      exposed.add(owner);
+      const declaration = classes.get(owner);
+      if (declaration?.baseType !== undefined) pending.push(declaration.baseType);
+      for (const member of declaration?.members ?? []) signature(member);
+      continue;
+    }
+    switch (type.kind) {
+      case "ArrayType": pending.push(type.elementType); break;
+      case "PointerType": pending.push(type.pointee); break;
+      case "NullableType": pending.push(type.inner); break;
+      case "AliasQualifiedName": pending.push(type.name); break;
+      case "IdentifierName": case "QualifiedName":
+        if (type.kind === "QualifiedName") pending.push(type.left);
+        for (const argument of type.typeArguments ?? []) pending.push(argument);
+        break;
+      case "FunctionPointerType": pending.push(type.returnType, ...type.parameters); break;
+      case "TupleType": pending.push(...type.elements); break;
+    }
+  }
+  return exposed;
 }

@@ -55,8 +55,6 @@ const regionLabel = (block: BlockId): string => `protectedRegion${block}`;
 export const cleanupLabel = (region: BlockId): string => `cleanupEnd${region}`;
 export const jumpTo = (label: string): CsharpStatement => ({ kind: "GotoStatement", label });
 const labelAt = (name: string): CsharpStatement => ({ kind: "LabeledStatement", name, statement: { kind: "EmptyStatement" } });
-const pendingException = (cleanup: BlockId): string => `pendingException${cleanup}`;
-const pendingTarget = (cleanup: BlockId): string => `pendingTarget${cleanup}`;
 const variable = (name: string): CsharpExpression => ({ kind: "IdentifierName", name });
 const exceptionType: CsharpTypeNode = { kind: "AliasQualifiedName", alias: "global", name: qualifiedCsharpType("System", "Exception") };
 const dispatchType: CsharpTypeNode = { kind: "AliasQualifiedName", alias: "global",
@@ -91,7 +89,9 @@ function blockOf(statements: readonly CsharpStatement[]): CsharpBlock {
   return { kind: "Block", statements };
 }
 
-export function nativeProtectionOf(body: Body, localName: (local: LocalId) => string): NativeProtection {
+export function nativeProtectionOf(body: Body, localName: (local: LocalId) => string, generated: (stem: string) => string): NativeProtection {
+  const pendingException = (cleanup: BlockId): string => generated(`pendingException${cleanup}`);
+  const pendingTarget = (cleanup: BlockId): string => generated(`pendingTarget${cleanup}`);
   const root: Position[] = [];
   const regions = new Map<BlockId, NativeRegion>();
   const flattened = new Map<BlockId, Part | null>();
@@ -235,7 +235,7 @@ export function nativeProtectionOf(body: Body, localName: (local: LocalId) => st
       const failure = variable(exception);
       return { statements: [throwPending(failure), { kind: "ThrowStatement", expression: failure }], successors: [] };
     }
-    const caught = `resumingException${cleanup}`;
+    const caught = generated(`resumingException${cleanup}`);
     const statements: CsharpStatement[] = [{
       kind: "IfStatement", condition: { kind: "IsPatternExpression", expression: variable(exception), type: exceptionType, designation: caught },
       thenBody: blockOf([throwPending(variable(caught))]),
@@ -275,7 +275,7 @@ export function nativeProtectionOf(body: Body, localName: (local: LocalId) => st
         if (route !== undefined) {
           const outside: CsharpStatement[] = [];
           const exception = pendingException(cleanup);
-          const caught = `caughtException${cleanup}`;
+          const caught = generated(`caughtException${cleanup}`);
           if (route.resumes) outside.push({ kind: "LocalDeclarationStatement", name: exception, type: exceptionType,
             initializer: { kind: "DefaultExpression", type: exceptionType, nullForgiving: true } });
           if (route.resumes && route.continuations.size > 1)

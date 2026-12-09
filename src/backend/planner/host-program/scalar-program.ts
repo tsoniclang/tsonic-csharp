@@ -1,6 +1,6 @@
 import type { HostProgram, MirOperand } from "@tsonic/host";
 import type { ReflectionOf } from "../../../compilation/reflection-inputs.js";
-import { instanceKey } from "@tsonic/host";
+import { decodeModuleId, instanceKey } from "@tsonic/host";
 import type { ExtensionDiagnostic } from "@tsonic/tsts";
 import type { CsharpClassDeclaration, CsharpCompilationUnit, CsharpExpression, CsharpModifier, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
@@ -14,7 +14,8 @@ import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
 import { planScalarBody, scalarType } from "./scalar-body.js";
 import type { ScalarBodyPlan, ScalarClassAllocation } from "./scalar-body.js";
-import { prepareAuthoredClasses } from "./authored-class.js";
+import { exposedClasses, prepareAuthoredClasses } from "./authored-class.js";
+import { sourceFileModuleClassName } from "../names/module-holder.js";
 import type { AuthoredClass, AuthoredClassField, AuthoredClassMethod } from "./authored-class.js";
 import { selectedNativeMembers } from "./native-call.js";
 import { selectedNativeNominals } from "./native-nominal.js";
@@ -23,6 +24,7 @@ import { selectedNativeTasks } from "./native-task.js";
 type Body = Extract<HostProgram["modules"][number]["bodies"][number], { readonly kind: "selected" }>;
 type Origin = Body["mir"]["blocks"][number]["origin"];
 type Definition = Body["tir"]["owner"];
+type Module = HostProgram["modules"][number]["module"];
 type MirBlock = Body["mir"]["blocks"][number];
 type Storage = Body["mir"]["result"];
 type Term = HostProgram["index"]["types"]["terms"][number];
@@ -35,7 +37,7 @@ interface ClassRender {
   readonly members: CsharpTypeMember[];
   initializers: Map<AuthoredClassField, LocalPlan> | null;
 }
-type Candidate = { readonly name: string; readonly body: Body; readonly entry: Body["mir"]["entries"][number]; readonly exposed: boolean;
+type Candidate = { readonly name: string; readonly body: Body; readonly entry: Body["mir"]["entries"][number]; readonly exterior: Module | null;
   readonly placement: ClassEntry | null };
 type EntryMode = { readonly kind: "user-owned" | "generated-library" }
   | { readonly kind: "generated-executable"; readonly driver: CsharpTargetBinaryExecutionDriver | undefined };
@@ -73,9 +75,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   for (const module of index.modules) if (selectedModules.has(module.module)) {
     for (const item of module.items) ownedDefinitions.add(item.definition);
   }
-  const used = new Set<string>();
-  const exposed = new Map<string, { readonly name: string; readonly provided: ReadonlySet<number> }>();
-  const exposedStorage = new Map<string, Definition>();
+  const reserved = new Map<Module, Set<string>>();
+  const exposed = new Map<string, { readonly module: Module; readonly name: string; readonly provided: ReadonlySet<number> }>();
+  const exposedStorage: { module: Module; name: string; definition: Definition }[] = [];
   const byDefinition = new Map<Definition, { readonly identity: string; readonly provided: Set<number> } | null>();
   for (const execution of index.initialization.entries) {
     const identity = instanceKey(execution.instance);
@@ -96,26 +98,47 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const origin = execution == null ? undefined : ready.get(execution.identity)?.mir.blocks[0]?.origin;
     const name = tryCsharpIdentifier(entry.name);
     if (name === undefined) return declined(`native spelling for export '${entry.name}'`, origin);
-    if (used.has(name)) return declined("unambiguous scalar entry", origin);
-    used.add(name);
+    let names = reserved.get(entry.module);
+    if (names === undefined) reserved.set(entry.module, names = new Set());
+    if (names.has(name)) return declined("unambiguous scalar entry", origin);
+    names.add(name);
     if (execution == null) {
       if (entry.storage.length !== 1 || entry.storage[0]?.definition !== definition || entry.storage[0].bindings.kind !== "instantiated")
         return declined("selected scalar external storage");
-      exposedStorage.set(name, definition);
+      exposedStorage.push({ module: entry.module, name, definition });
       continue;
     }
     if (exposed.has(execution.identity)) return declined("unambiguous scalar entry", origin);
-    exposed.set(execution.identity, { name, provided: execution.provided });
+    exposed.set(execution.identity, { module: entry.module, name, provided: execution.provided });
   }
 
-  const moduleClass = available("Module", used);
-  const startupType = entryMode.kind === "generated-executable" ? available("TsonicEntrypoint", used) : null;
   const qualify = (name: string): CsharpTypeNode => ({ kind: "AliasQualifiedName", alias: "global",
     name: namespace === null ? identifier(name) : qualifiedCsharpType(namespace, name) });
-  const moduleOwner = qualify(moduleClass);
-  const member = (name: string): Extract<CsharpExpression, { readonly kind: "SimpleMemberAccessExpression" }> => ({
+  const typeNames = new Set<string>();
+  const classes = prepareAuthoredClasses(program, (name, members) => available(name, typeNames, members), qualify);
+  const home = index.initialization.entry;
+  const used = reserved.get(home) ?? new Set<string>();
+  const moduleClass = available("Module", typeNames, used);
+  used.add(moduleClass);
+  const holders = new Map<Module, { name: string; type: CsharpTypeNode; members: CsharpTypeMember[] }>();
+  const members: CsharpTypeMember[] = [];
+  holders.set(home, { name: moduleClass, type: qualify(moduleClass), members });
+  for (const [module, members] of reserved) {
+    if (module === home) continue;
+    const decoded = decodeModuleId(module);
+    if (decoded.kind !== "decoded") return declined("qualified native module declaration");
+    const name = available(sourceFileModuleClassName(decoded.value.path), typeNames, members);
+    holders.set(module, { name, type: qualify(name), members: [] });
+  }
+  const startupType = entryMode.kind === "generated-executable" ? available("TsonicEntrypoint", typeNames) : null;
+  const holderOf = (module: Module) => {
+    const holder = holders.get(module);
+    if (holder === undefined) throw new Error("A selected public entry requires its declaring module.");
+    return holder;
+  };
+  const member = (name: string, module = home): Extract<CsharpExpression, { readonly kind: "SimpleMemberAccessExpression" }> => ({
     kind: "SimpleMemberAccessExpression",
-    receiver: moduleOwner,
+    receiver: holderOf(module).type,
     name,
   });
   const checkedReferences = new Set<DotnetReflectionTypeDataProvider>();
@@ -129,7 +152,6 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   };
   const rejected = (failure: Rejected): ScalarProgramPlan => referenceFailure === undefined
     ? failure : { kind: "provider-refused", origin: failure.origin, diagnostic: referenceFailure };
-  const classes = prepareAuthoredClasses(program, (name, members) => available(name, used, members), qualify);
   const emittedClasses = new Map<AuthoredClass, ClassRender>();
   const emitClass = (owner: AuthoredClass): ClassRender => {
     const existing = emittedClasses.get(owner);
@@ -179,7 +201,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         : placement.member.kind === "constructor" ? placement.owner.name
           : placement.member.kind === "initializer" ? placement.member.field.name : placement.member.name;
       entries.set(entry.provided, { name, body, entry,
-        exposed: publicName !== undefined, placement });
+        exterior: publicName === undefined || exterior === undefined ? null : exterior.module, placement });
     }
     if (exterior !== undefined) for (const provided of exterior.provided) {
       if (!entries.has(provided)) return declined("selected scalar external execution", body.mir.blocks[0]?.origin);
@@ -238,9 +260,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     }
     const entryOf = (instance: Body["instance"], provided: number): CsharpExpression | null => {
       const target = candidateOf(instance, provided);
-      return target === undefined || target.placement !== null ? null : member(target.name);
+      return target === undefined || target.placement !== null ? null : member(target.name, target.exterior ?? home);
     };
-    return planScalarBody(body.mir, entry, signature, index.types, body.tir.asynchronous, {
+    return planScalarBody(body, entry, signature, index.types, {
       type: tasks.type,
       receiver: body.tir.classReceiver?.storage ?? null,
       addressWidth,
@@ -299,27 +321,27 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         return selected === null ? null : { kind: "invoke", member: selected };
       },
       entry: entryOf,
-    }, placement?.member.kind === "initializer" ? placement.member.field.name : null, baseCall);
+    }, placement?.member.kind === "initializer" ? placement.member.field.name : null, baseCall,
+    placement?.member.kind === "initializer" ? placement.owner.constructorFormals : null);
   }
 
   const initializers = new Map<Candidate, boolean>();
   let startsEntry = false;
   for (const execution of index.initialization.modules) {
     const entry = candidates.get(instanceKey(execution.instance))?.get(execution.provided);
-    if (entry === undefined || entry.exposed || execution.provided !== 0 || initializers.has(entry) || entry.body.tir.root.kind !== "SourceFile")
+    if (entry === undefined || entry.exterior !== null || execution.provided !== 0 || initializers.has(entry) || entry.body.tir.root.kind !== "SourceFile")
       return declined("selected scalar module initializer", entry?.body.mir.blocks[0]?.origin);
     if (entry.body.tir.root.origin.module === index.initialization.entry) startsEntry = true;
     initializers.set(entry, false);
   }
   if (!startsEntry) return declined("selected scalar entry-module initialization");
-  const members: CsharpTypeMember[] = [];
   for (const field of definitions.values()) members.push({
     kind: "FieldDeclaration", name: field.name,
     modifiers: csharpTypeRequiresUnsafe(field.type) ? ["internal", "static", "unsafe"] : ["internal", "static"],
     type: field.type,
   });
-  if (exposedStorage.size !== 0) {
-    const requested = new Set(exposedStorage.values());
+  if (exposedStorage.length !== 0) {
+    const requested = new Set(exposedStorage.map(entry => entry.definition));
     const headers = new Map<Definition, { readonly reassignable: boolean; readonly storage: Body["mir"]["result"]; readonly origin: Origin }>();
     for (const module of program.modules) {
       if (module.tree.kind !== "ready-root") continue;
@@ -334,13 +356,13 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         }
       }
     }
-    for (const [name, definition] of exposedStorage) {
+    for (const { module, name, definition } of exposedStorage) {
       const field = definitions.get(definition);
       const header = headers.get(definition);
       if (field === undefined || header === undefined || field.storage !== header.storage)
         return declined("original selected static export cell", header?.origin);
       const location = member(field.name);
-      members.push({
+      holderOf(module).members.push({
         kind: "PropertyDeclaration", name, type: field.type,
         modifiers: csharpTypeRequiresUnsafe(field.type) ? ["public", "static", "unsafe"] : ["public", "static"],
         getter: { kind: "Block", statements: [{ kind: "ReturnStatement", expression: location }] },
@@ -363,7 +385,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       initializers.set(row, true);
     }
     if (row.placement === null)
-      members.push(method(row, plan, row.exposed ? "public" : "internal"));
+      holderOf(row.exterior ?? home).members.push(method(row, plan, row.exterior === null ? "internal" : "public"));
     else {
       const rendered = emitClass(row.placement.owner);
       const member = row.placement.member;
@@ -381,14 +403,25 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   } });
   if (startup.length !== 0) {
     if (entryMode.kind === "generated-library") members.push(moduleInitializerMethod(available("initializeModule", used), startup));
-    else if (entryMode.kind === "user-owned")
+    else if (entryMode.kind === "user-owned") {
       members.push({ kind: "StaticConstructorDeclaration", name: moduleClass, body: { kind: "Block", statements: startup } });
+      if (holders.size > 1) {
+        const ensure = available("ensureInitialized", used);
+        members.push({ kind: "MethodDeclaration", name: ensure, modifiers: ["internal", "static"],
+          returnType: { kind: "PredefinedType", name: "void" }, parameters: [], body: { kind: "Block", statements: [] } });
+        for (const [module, holder] of holders) if (module !== home) holder.members.push({
+          kind: "StaticConstructorDeclaration", name: holder.name, body: { kind: "Block", statements: [{
+            kind: "ExpressionStatement", expression: { kind: "InvocationExpression", callee: member(ensure), arguments: [] },
+          }] },
+        });
+      }
+    }
   }
   for (const forwarder of native.forwarders()) members.push(forwarder);
-  const holder: CsharpClassDeclaration = {
-    kind: "ClassDeclaration", name: moduleClass, modifiers: ["public", "static"], members,
-  };
-  const declarations: CsharpClassDeclaration[] = [holder];
+  const declarations: CsharpClassDeclaration[] = Array.from(holders.values(), holder => ({
+    kind: "ClassDeclaration", name: holder.name, modifiers: ["public", "static"], members: holder.members,
+  }));
+  const classDeclarations = new Map<AuthoredClass, CsharpClassDeclaration>();
   for (const [owner, render] of emittedClasses) {
     const entries = render.members;
     if (owner.explicitConstructor && !entries.some(entry => entry.kind === "ConstructorDeclaration"))
@@ -419,8 +452,14 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const base = owner.base === null ? null : classes.get(owner.base);
     if (owner.base !== null && (base == null || !emittedClasses.has(base)))
       return declined("authored native base declaration");
-    declarations.push({ kind: "ClassDeclaration", name: owner.name, modifiers: ["internal"],
+    classDeclarations.set(owner, { kind: "ClassDeclaration", name: owner.name, modifiers: ["internal"],
       ...(base == null ? null : { baseType: base.type }), members: [...fields, ...placed] });
+  }
+  const exposedTypes = exposedClasses(declarations, classDeclarations);
+  for (const [owner, declaration] of classDeclarations) {
+    if (exposedTypes.has(owner) && owner.name !== owner.originalName)
+      return declined("authored public class name in its native declaring scope", owner.origin);
+    declarations.push(exposedTypes.has(owner) ? { ...declaration, modifiers: ["public"] } : declaration);
   }
   if (entryMode.kind === "generated-executable" && entryMode.driver !== undefined) {
     const { driver } = entryMode;

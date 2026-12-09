@@ -13,10 +13,10 @@ export function selectedReflectionOf(providers: readonly DotnetReflectionTypeDat
 
 export function openCsharpReflectionInputs(configuration: CsharpTargetConfiguration, projectDirectory: string, cacheRoot: string) {
   const toolchain = resolveDotnetProviderToolchain(projectDirectory, configuration.targetFramework);
-  const storage = Object.freeze({
+  const storage = {
     toolBuildRoot: resolve(cacheRoot, "csharp/dotnet-type-provider-tool"),
     cacheRoot: resolve(cacheRoot, "csharp/dotnet-reflection"),
-  });
+  };
   const reflection = createDotnetReflectionTypeDataProvider({
     references: configuration.reflectionReferencePaths, targetFramework: configuration.targetFramework, toolchain, storage,
   });

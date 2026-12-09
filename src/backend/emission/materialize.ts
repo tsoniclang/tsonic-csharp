@@ -6,7 +6,7 @@ import { printCsharpProjectFile } from "../../print/project/csharp-project.js";
 import { printCsharpRuntimeProject } from "../../print/project/csharp-runtime-project.js";
 
 export function renderCsharpSource(unit: CsharpOutputSourceFile["unit"]): string {
-  return printCsharpCompilationUnit(unit);
+  return "#nullable enable annotations\n" + printCsharpCompilationUnit(unit);
 }
 
 export function renderCsharpProject(project: CsharpProjectFile): string {

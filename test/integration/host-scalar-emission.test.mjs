@@ -6,6 +6,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { compileCsharpInput, compileCsharpSession, csharpPackageInput, csharpPackageRoot, withSelectedCsharpTarget } from "../helpers/native-source-package.mjs";
 import { createCsharpSourceVirtualModulesProvider } from "@tsonic/target-csharp/source";
+import { createDotnetSourceDeclarationProvider } from "@tsonic/target-csharp/provider/dotnet";
+import { createDotnetReflectionTypeDataProvider } from "../helpers/dotnet-reflection-provider.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const hostRoot = resolve(repoRoot, process.env.TSONIC_ROOT ?? "../tsonic");
@@ -17,6 +19,18 @@ const nativeSelection = options => ({ providerId: "csharp-provider", capabilityI
 const selectedPaths = { projectDirectory: repoRoot, targetOutputRoot: resolve(repoRoot, ".temp", "selected-output"),
   cacheRoot: resolve(repoRoot, ".temp", "selected-cache") };
 const emitScalarTarget = (program, options, target) => target.handoff(program, options);
+
+function reflectedOwner(moduleSpecifier, exportedNames, references = []) {
+  const reflection = createDotnetReflectionTypeDataProvider({ references });
+  const declarations = createDotnetSourceDeclarationProvider({ provider: reflection });
+  const context = { resolutionMode: "import", importSlice: { kind: "named",
+    requestedExports: exportedNames.map(exportedName => ({ exportedName })) } };
+  const resolution = declarations.resolveModule(moduleSpecifier, context);
+  assert.equal(resolution.kind, "virtual", resolution.message);
+  const model = declarations.getDeclarationModel(resolution, { context, materialization: { kind: "complete" } });
+  assert.ok(Array.isArray(model.exports), model.message);
+  return reflection;
+}
 
 function writeReturnedArtifacts(directory, artifacts) {
   for (const artifact of artifacts) {
@@ -51,7 +65,10 @@ async function compileReflectedSource(source, names, handoff, references = [], {
       extraFiles: Object.fromEntries(Object.keys(packages).map(name => [
         `/project/node_modules/${name}/package.json`, JSON.stringify({ name, version: "1.0.0", types: "index.ts" }),
       ])),
-      externalEntries: names.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })),
+      externalEntries: names.map(entry => ({
+        module: fixture.moduleOf(fixture.packageOf("/project"), typeof entry === "string" ? "src/main.ts" : entry.path),
+        name: typeof entry === "string" ? entry : entry.name,
+      })),
     }), (program, options, target) => handoff(program, options, target, providerPackage, fixture.ids.decodeModuleId), undefined,
   selectNativeFacts === null ? undefined : target => {
     const supplied = target.supplySource();
@@ -80,6 +97,7 @@ export function operand(flag: boolean): boolean { return permit(!flag); }`;
 });
 
 test("a reflected Math method emits and runs from the selected bodyless Host endpoint", async () => {
+  const reflection = reflectedOwner("@tsonic/dotnet/System.js", ["Math"]);
   const source = `import { Math } from "@tsonic/dotnet/System.js";
 export function pick(value: number): number { return Math.BitIncrement(value); }
 export function natural(value: number): number { return Math.Log(value); }
@@ -119,7 +137,7 @@ export function logarithm(value: number, radix: number): number { return Math.Lo
     assert.equal(member.name.text, "BitIncrement");
     assert.equal(member.body, null);
     assert.deepEqual(member.tsonic.core.provider, { kind: "available", value: api.declaration });
-    assert.equal(identity.module.providerId, target.reflection.identity.id);
+    assert.equal(identity.module.providerId, reflection.identity.id);
     assert.equal(identity.module.moduleSpecifier, "@tsonic/dotnet/System.js");
     assert.match(identity.exportId, /::System\.Math$/u);
     assert.match(identity.memberId, /#static#BitIncrement$/u);
@@ -127,15 +145,15 @@ export function logarithm(value: number, radix: number): number { return Math.Lo
     const declined = withSelectedCsharpTarget(nativeSelection(options), selectedPaths, cold => cold.handoff(program, options));
     assert.equal(declined.kind, "refused");
     assert.match(declined.diagnostics[0].message, /scalar direct callee/u);
-    assert.equal(target.reflection.qualifiedMemberSignatures("@tsonic/dotnet/System.Collections.js", identity.module.providerModuleId,
+    assert.equal(reflection.qualifiedMemberSignatures("@tsonic/dotnet/System.Collections.js", identity.module.providerModuleId,
       identity.exportId, identity.memberId, identity.signatureId).length, 0);
-    assert.equal(target.reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
+    assert.equal(reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
       identity.exportId, identity.signatureId, identity.memberId).length, 0);
     const unary = selected("natural", 1).identity;
     const binary = selected("logarithm", 2).identity;
     assert.equal(unary.memberId, binary.memberId);
     assert.notEqual(unary.signatureId, binary.signatureId);
-    assert.equal(target.reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
+    assert.equal(reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
       identity.exportId, identity.memberId, unary.signatureId).length, 0);
     return target.handoff(program, options);
   });
@@ -149,6 +167,7 @@ System.Console.Write($":{Module.natural(1.0)}:{Module.logarithm(64.0, 2.0)}");`;
 });
 
 test("a reflected scalar ref call mutates the original caller cell", async () => {
+  const reflection = reflectedOwner("@tsonic/dotnet/System.Threading.js", ["Interlocked"]);
   const source = `import { Interlocked } from "@tsonic/dotnet/System.Threading.js";
 export function replace(value: number, next: number): number {
   let current: number = value;
@@ -183,7 +202,7 @@ export function afterBarrier(value: number): number {
       const { provider } = program.index.signatures.find(row => row.kind === "api-signature" &&
         row.definition === api.declaration && row.signature === api.signature);
       const { module, exportId, memberId, signatureId } = provider;
-      const group = target.reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
+      const group = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
       assert.equal(group.some(row => row.targetMember.parameters[0].type.name === "float32"), true);
       assert.equal(group.filter(row => row.targetMember.parameters[0].type.name === "float64").length, 1);
     }
@@ -191,7 +210,7 @@ export function afterBarrier(value: number): number {
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.equal((artifact.text.match(/global::System\.Threading\.Interlocked\.Exchange\(ref local\d+, local\d+\)/gu) ?? []).length, 2);
+  assert.equal((artifact.text.match(/global::System\.Threading\.Interlocked\.Exchange\(ref local\d+, next\)/gu) ?? []).length, 2);
   assert.match(artifact.text, /global::System\.Threading\.Interlocked\.MemoryBarrier\(\);/u);
   assert.equal(runNative(artifact, 'System.Console.Write($"{Module.replace(1.25, 2.5)}:{Module.previous(1.25, 2.5)}:{Module.afterBarrier(4.0)}");'),
     "2.5:1.25:4");
@@ -281,7 +300,7 @@ export function keep(error: Exception): Exception { return error; }`;
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /throw local\d+;/u);
+  assert.match(artifact.text, /throw error;/u);
   assert.equal(runNative(artifact, `var original = new System.InvalidOperationException("selected");
 System.Console.Write(object.ReferenceEquals(original, Module.keep(original)) + ":");
 try { Module.fail(original); }
@@ -551,9 +570,9 @@ export async function drain(task:Promise<void>):Promise<void> { await task; }`;
   }, [], { library: "es5" });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /public static async global::System\.Threading\.Tasks\.Task<bool> receive\(global::System\.Threading\.Tasks\.Task<bool> local\d+\)/u);
-  assert.match(artifact.text, /public static async global::System\.Threading\.Tasks\.Task drain\(global::System\.Threading\.Tasks\.Task local\d+\)/u);
-  assert.equal((artifact.text.match(/\bawait local\d+\b/gu) ?? []).length, 2);
+  assert.match(artifact.text, /public static async global::System\.Threading\.Tasks\.Task<bool> receive\(global::System\.Threading\.Tasks\.Task<bool> task\)/u);
+  assert.match(artifact.text, /public static async global::System\.Threading\.Tasks\.Task drain\(global::System\.Threading\.Tasks\.Task task\)/u);
+  assert.equal((artifact.text.match(/\bawait task\b/gu) ?? []).length, 2);
   assert.doesNotMatch(artifact.text, /Task\.Run|TaskCompletionSource|ConfigureAwait/u);
   assert.equal(runNative(artifact, `using System.Threading.Tasks;
 var input = new TaskCompletionSource<bool>();
@@ -825,6 +844,7 @@ export function barrier(value: number): number { Thread.MemoryBarrier(); return 
 });
 
 test("a native nullable string overload is selected before an unconstrained object fallback", async () => {
+  const reflection = reflectedOwner("@tsonic/dotnet/System.js", ["Console"]);
   const source = `import { Console } from "@tsonic/dotnet/System.js";
 export function print(value: string): string {
   Console.WriteLine(value);
@@ -845,7 +865,7 @@ export function print(value: string): string {
       const { provider } = program.index.signatures.find(row => row.kind === "api-signature"
         && row.definition === api.declaration && row.signature === api.signature);
       const { module, exportId, memberId, signatureId } = provider;
-      const group = target.reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
+      const group = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
       const representations = group.map(row => row.targetMember.parameters.map(({ type }) =>
         type.kind === "target-named" ? type.id : type.kind === "source-primitive" ? type.name : type.kind));
       assert.equal(representations.some(types => types[0] === "System.Object" || types[0] === "object"), false);
@@ -921,13 +941,14 @@ public static class Api {
 export function chosen(value: string): number { return Api.Choose<${type}>(value); }`;
   let selected = 0;
   const handoff = (program, options, target) => {
+    const reflection = reflectedOwner("@tsonic/dotnet/ScopedProvider.js", ["Api"], [output]);
     const entry = program.index.initialization.external.find(row => row.name === "chosen");
     const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
     const [call] = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
     const { api, completion } = call.callee.resolution.decision;
     const { provider } = program.index.signatures.find(row => row.kind === "api-signature" &&
       row.definition === api.declaration && row.signature === completion.signature);
-    const targets = target.reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
+    const targets = reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
       provider.exportId, provider.memberId, provider.signatureId);
     assert.equal(targets.length, 1);
     assert.equal(targets[0].targetMember.typeParameters[0].constraints.some(constraint => constraint.kind === "value-type"), true);
@@ -940,14 +961,14 @@ export function chosen(value: string): number { return Api.Choose<${type}>(value
   const invocation = 'System.Console.Write(Module.chosen("value"));';
   const [validArtifact] = valid.value.artifacts;
   assert.equal((validArtifact.text.match(/where TNative0 : struct/gu) ?? []).length, 1);
-  assert.equal((validArtifact.text.match(/global::Module\.native_1<double>\(local\d+\)/gu) ?? []).length, 2);
+  assert.equal((validArtifact.text.match(/global::Module\.native_1<double>\(value\)/gu) ?? []).length, 2);
   assert.match(validArtifact.text, /global::ScopedProvider\.Api\.Choose<TNative0>\(argument0\)/u);
   assert.equal(runNative(validArtifact, invocation + 'System.Console.Write(":" + Module.native("other"));',
     { reference: output, nullable: true }), "7:7");
 
   const invalid = await compileReflectedSource(authored("string"), ["chosen"], handoff, [output]);
   assert.equal(invalid.kind, "ok", invalid.diagnostics[0]?.message);
-  assert.match(invalid.value.artifacts[0].text, /global::Module\.native<string>\(local\d+\)/u);
+  assert.match(invalid.value.artifacts[0].text, /global::Module\.native<string>\(value\)/u);
   assert.throws(() => runNative(invalid.value.artifacts[0], invocation, { reference: output, nullable: true }),
     error => error.status !== 0 && /\bCS0453\b/u.test(error.stdout));
   assert.equal(selected, 2);
@@ -1014,6 +1035,7 @@ test("only the open C# session can emit with its own admitted options", () => {
   const interrupted = new Error("source preparation interrupted");
   let handoff;
   assert.throws(() => withSelectedCsharpTarget(nativeSelection(defaultOptions), selectedPaths, target => {
+    assert.deepEqual(Object.keys(target).sort(), ["handoff", "supplySource"]);
     handoff = target.handoff;
     const crossed = handoff(poison, structuredClone(defaultOptions));
     assert.equal(crossed.kind, "refused");
@@ -1096,13 +1118,13 @@ export function read(${formal}): boolean { return ${adapter.sourceName}<${implem
       && row.signature === completion.signature);
     assert.equal(identity.exportId, adapter.targetId);
     assert.equal(identity.memberId, null);
-    const projections = target.reflection.qualifiedFunctionSignatures(moduleSpecifier, identity.module.providerModuleId, identity.exportId, identity.signatureId);
+    const projections = provider.qualifiedFunctionSignatures(moduleSpecifier, identity.module.providerModuleId, identity.exportId, identity.signatureId);
     assert.equal(projections.length, 1);
     const [projection] = projections;
     assert.equal(projection.targetMember.targetName, adapter.targetName);
     assert.deepEqual(projection.invocationTypeParameters, [{ sourceTypeParameterIndex: 0, targetTypeParameterIndex: 0 }]);
     assert.equal(projection.methodTypeParameters.length, typeArgument === "" ? 0 : 1);
-    assert.deepEqual(target.reflection.qualifiedFunctionSignatures(moduleSpecifier, peerModule, identity.exportId, identity.signatureId), []);
+    assert.deepEqual(provider.qualifiedFunctionSignatures(moduleSpecifier, peerModule, identity.exportId, identity.signatureId), []);
     return target.handoff(program, options);
   }, [assembly]);
 
@@ -1178,22 +1200,23 @@ export function peer(value: Peer, select: boolean): boolean { return value.Selec
         && row.signature === completion.signature).provider;
     };
     const exposed = providerOf("read");
+    const reflection = reflectedOwner("@tsonic/dotnet/InheritedFixture.js", ["Derived", "Peer"], [assembly]);
     const unrelated = providerOf("peer");
     const { module, exportId, memberId, signatureId } = exposed;
-    const inherited = target.reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
+    const inherited = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
     assert.equal(inherited.length, 1);
     const [selected] = inherited;
     assert.match(exportId, /::InheritedFixture\.Derived$/u);
     assert.equal(selected.inheritedReceiver, exportId);
     assert.match(selected.targetBinding.id, /::InheritedFixture\.Base$/u);
     assert.equal(selected.targetMember.declaringType.id, selected.targetBinding.id);
-    assert.deepEqual(target.reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId,
+    assert.deepEqual(reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId,
       unrelated.exportId, unrelated.memberId, signatureId), []);
     return target.handoff(program, options);
   }, [assembly]);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /\(\(global::InheritedFixture\.Base\)local\d+\)\.Select\(local\d+\)/u);
+  assert.match(artifact.text, /\(\(global::InheritedFixture\.Base\)local\d+\)\.Select\(select\)/u);
   assert.equal(runNative(artifact, `
     System.Console.Write($"{Module.read(new InheritedFixture.Derived(), true)}:");
     System.Console.Write($"{Module.read(new InheritedFixture.Override(), true)}:");
@@ -1379,7 +1402,7 @@ export function nested(present: boolean): boolean { return through(Api.Maybe(pre
   }, [assembly]);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /global::StaticOwnerFixture\.Slot<string>\.Field = local\d+;/u);
+  assert.match(artifact.text, /global::StaticOwnerFixture\.Slot<string>\.Field = text;/u);
   assert.match(artifact.text, /string ignoredNative\d+ = global::StaticOwnerFixture\.Slot<string>\.Observed;/u);
   assert.match(artifact.text, /global::StaticOwnerFixture\.Slot<TNative0>\.Echo<TNative1>\(argument0, argument1\)/u);
   assert.equal(runNative(artifact, `
@@ -1424,6 +1447,7 @@ public class Holder<T> {
   const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const provider = 'import { Trace, Token, Bit, Holder } from "@tsonic/dotnet/ConstructionFixture.js";';
+  const reflection = reflectedOwner("@tsonic/dotnet/ConstructionFixture.js", ["Token", "Bit", "Holder"], [assembly]);
   const result = await compileReflectedSource(`${provider}
 export function make(value: boolean): Token { return new Token(value); }
 export function defaulted(): Token { return new Token(); }
@@ -1449,7 +1473,7 @@ export function discard(): void { new Token(Trace.Argument()); }
       const { provider } = program.index.signatures.find(row => row.kind === "api-signature" && row.definition === api.declaration
         && row.signature === completion.signature);
       assert.ok(provider.memberId && provider.signatureId);
-      const members = target.reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
+      const members = reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
         provider.exportId, provider.memberId, provider.signatureId);
       assert.deepEqual(members.map(row => row.targetMember.kind), ["constructor"]);
     }
@@ -1499,11 +1523,12 @@ export function generic(value: boolean): Box<boolean> { return open<boolean>(val
 export function specific(value: boolean): Box<boolean> { return fixed<boolean>(value); }
 export function distinct(value: string): Box<string> { return open<string>(value); }
 `, ["generic", "specific", "distinct"], (program, options, target) => {
+    const reflection = reflectedOwner("@tsonic/dotnet/ConstructorChoiceFixture.js", ["Box"], [assembly]);
     const forms = program.index.signatures.flatMap(record => {
       if (record.kind !== "api-signature" || record.bindings.kind !== "instantiated" || record.provider === null
         || program.index.types.signatures[record.signature].kind !== "construct") return [];
       const { module, exportId, memberId, signatureId } = record.provider;
-      const candidates = target.reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
+      const candidates = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
       assert.equal(candidates.length, 1);
       return candidates.map(candidate => candidate.targetMember.parameters[0].type.kind);
     });
@@ -1955,7 +1980,7 @@ export function unsigned(value:uint):number { return value; }`;
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
-  assert.equal([...artifact.text.matchAll(/\(double\)local\d+/gu)].length, 2);
+  assert.equal([...artifact.text.matchAll(/\(double\)value/gu)].length, 2);
   assert.equal(runNative(artifact, 'System.Console.Write($"{Module.signed(int.MinValue)}:{Module.unsigned(uint.MaxValue)}");'),
     "-2147483648:4294967295");
 
@@ -2007,7 +2032,7 @@ export function plain(flag:boolean):boolean { return new Fieldless().read(flag);
     assert.equal([...artifact.text.matchAll(new RegExp(`new global::${name}\\(`, "gu"))].length, 1, name);
   }
   assert.match(artifact.text, /readonly bool flag;/u);
-  assert.match(artifact.text, /this\.flag = local\d+;/u);
+  assert.match(artifact.text, /this\.flag = flag;/u);
   assert.match(artifact.text, /\.read\(/u);
   assert.equal(runNative(artifact,
     'System.Console.Write($"{Module.direct(true)}:{Module.direct(false)}:{Module.inverted(true)}:{Module.plain(false)}");'),
@@ -2109,7 +2134,7 @@ export function afterBase():boolean { return continued; }`, ["run", "afterBase"]
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
   assert.match(artifact.text, /class Derived\s*:\s*global::Base/u);
-  assert.match(artifact.text, /:\s*base\(!local\d+\)/u);
+  assert.match(artifact.text, /:\s*base\(!flag\)/u);
   assert.equal([...artifact.text.matchAll(/new global::Derived\(/gu)].length, 1);
   assert.doesNotMatch(artifact.text, /new global::Base\(/u);
   const output = runNative(artifact, `
@@ -2156,6 +2181,7 @@ export function update(perform: boolean, choose: boolean): boolean {
 }
 export function observe(): boolean { return Api.Check(Api.ReadOnly()); }`;
   const result = await compileReflectedSource(authored, ["update", "observe"], (program, options, target) => {
+    const reflection = reflectedOwner("@tsonic/dotnet/LocationFixture.js", ["Api"], [assembly]);
     for (const [name, mode, passing] of [["update", "byref-readwrite", "byref-readwrite"], ["observe", "byref-readonly", "byref-readonly"]]) {
       const entry = program.index.initialization.external.find(row => row.name === name);
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
@@ -2173,8 +2199,8 @@ export function observe(): boolean { return Api.Check(Api.ReadOnly()); }`;
       const { api, completion } = producer.callee.resolution.decision;
       const { provider } = program.index.signatures.find(row => row.kind === "api-signature" && row.definition === api.declaration
         && row.signature === completion.signature);
-      assert.equal(target.reflection.resultLocationOf(provider), mode);
-      assert.equal(target.reflection.resultLocationOf({ ...provider, module: { ...provider.module, providerModuleId: "@tsonic/dotnet/System.js" } }), null);
+      assert.equal(reflection.resultLocationOf(provider), mode);
+      assert.equal(reflection.resultLocationOf({ ...provider, module: { ...provider.module, providerModuleId: "@tsonic/dotnet/System.js" } }), null);
     }
     return target.handoff(program, options);
   }, [assembly]);
@@ -2413,7 +2439,7 @@ export function change(value: Token, other: Token, flag: boolean): boolean {
   }, [assembly]);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /local\d+\.Set\(local\d+\)/u);
+  assert.match(artifact.text, /local\d+\.Set\(flag\)/u);
   assert.doesNotMatch(artifact.text, /\b(?:new|unsafe)\b/u);
   assert.equal(runNative(artifact, `using System;
     var token = new InstanceFixture.Token();
@@ -2518,11 +2544,11 @@ export function keepAfterRead(value: Cell): Cell { Api.Read(value); return value
   }, [assembly]).finally(() => { pipelineWiring.summaries.convergeComponent = original; });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /global::StructFixture\.Api\.CopyIncrement\(local\d+\)/u);
+  assert.match(artifact.text, /global::StructFixture\.Api\.CopyIncrement\(value\)/u);
   assert.match(artifact.text, /local\d+\.Act\(/u);
-  assert.match(artifact.text, /global::StructFixture\.Api\.Replace\(ref local\d+, local\d+\)/u);
-  assert.match(artifact.text, /global::StructFixture\.Api\.Initialize\(out local\d+, local\d+\)/u);
-  assert.match(artifact.text, /global::StructFixture\.Api\.Read\(in local\d+\)/u);
+  assert.match(artifact.text, /global::StructFixture\.Api\.Replace\(ref local\d+, replacement\)/u);
+  assert.match(artifact.text, /global::StructFixture\.Api\.Initialize\(out local\d+, seed\)/u);
+  assert.match(artifact.text, /global::StructFixture\.Api\.Read\(in value\)/u);
   assert.doesNotMatch(artifact.text, /\b(?:new|unsafe)\b/u);
   assert.equal(runNative(artifact, `using System;
     var initial = new StructFixture.Cell { Count = 7, Shared = new StructFixture.Token() };
@@ -2574,11 +2600,12 @@ export function mutable(flag: boolean): boolean {
 }
 `;
   const result = await compileReflectedSource(source, ["read", "mutable"], (program, options, target) => {
+    const reflection = reflectedOwner("@tsonic/dotnet/ReferenceFixture.js", ["Api"], [assembly]);
     const modes = [];
     for (const row of program.index.signatures) {
       const identity = row.kind === "api-signature" ? row.provider : null;
       if (identity?.memberId == null || identity.signatureId == null) continue;
-      const [selected] = target.reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
+      const [selected] = reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
         identity.exportId, identity.memberId, identity.signatureId);
       if (selected?.targetMember.csharpReturnPassing !== undefined) modes.push(selected.targetMember.csharpReturnPassing);
     }
@@ -2627,13 +2654,14 @@ export function run(flag: boolean, handler: (signal: boolean) => void): void {
     const bodies = program.modules.flatMap(module => module.bodies);
     const body = bodies.find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
     const roles = [];
+    const reflection = reflectedOwner("@tsonic/dotnet/NativeEventFixture.js", ["Api"], [assembly]);
     for (const block of body.mir.blocks) {
       const call = block.terminator;
       if (call.kind !== "call") continue;
       const { api, completion } = call.callee.resolution.decision;
       const { provider } = program.index.signatures.find(row => row.kind === "api-signature" && row.definition === api.declaration
         && row.signature === completion.signature);
-      const [native] = target.reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
+      const [native] = reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
         provider.exportId, provider.memberId, provider.signatureId);
       const operation = native.targetMember.csharpInvocation;
       if (operation === undefined) continue;
@@ -2800,9 +2828,9 @@ test("the C# receiver emits the Host's selected pointer operations with no runti
   const result = compileCsharpInput(fixture, selectedPaths, input, emitScalarTarget);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /public static unsafe bool update\(bool\* local\d+, bool local\d+\)/u);
-  assert.match(artifact.text, /\*local\d+ = local\d+;/u);
-  assert.match(artifact.text, /local\d+ = \*local\d+;/u);
+  assert.match(artifact.text, /public static unsafe bool update\(bool\* pointer, bool value\)/u);
+  assert.match(artifact.text, /\*pointer = value;/u);
+  assert.match(artifact.text, /local\d+ = \*pointer;/u);
   assert.doesNotMatch(artifact.text, /\b(?:permit|grant|store|load)\(/u);
   const driver = `using System;
 public class Entry {
@@ -2848,7 +2876,7 @@ test("a copied native address changes the original local without a runtime provi
   const result = compileCsharpInput(fixture, selectedPaths, input, emitScalarTarget);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /public static unsafe bool update\(bool local\d+, bool local\d+\)/u);
+  assert.match(artifact.text, /public static unsafe bool update\(bool flag, bool replacement\)/u);
   assert.match(artifact.text, /local\d+ = &local\d+;/u);
   assert.doesNotMatch(artifact.text, /\b(?:permit|address|store)\(/u);
   assert.equal(runNative(artifact, `System.Console.WriteLine($"{Module.update(false,true)}:{Module.update(true,false)}");`, { allowUnsafe: true }), "True:False");
@@ -2878,10 +2906,10 @@ test("the optional pointer is one native cell and its absent branch does not der
     const result = compileCsharpInput(fixture, selectedPaths, selected, emitScalarTarget);
     assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
     const [artifact] = result.value.artifacts;
-    assert.match(artifact.text, /public static unsafe bool update\(bool\* local\d+, bool local\d+\)/u);
-    assert.match(artifact.text, /local0 == null/u);
-    assert.match(artifact.text, /\*local0 = local1;/u);
-    assert.match(artifact.text, /local\d+ = \*local0;/u);
+    assert.match(artifact.text, /public static unsafe bool update\(bool\* pointer, bool value\)/u);
+    assert.match(artifact.text, /pointer == null/u);
+    assert.match(artifact.text, /\*pointer = value;/u);
+    assert.match(artifact.text, /local\d+ = \*pointer;/u);
     assert.match(artifact.text, absence === "unwind" ? /throw new .*NullReferenceException\(/u : /Environment.FailFast\(/u);
     assert.doesNotMatch(artifact.text, /\b(?:permit|grant|store|load|Nullable)\(/u);
     const driver = `using System;
@@ -3020,9 +3048,9 @@ test("optional native values preserve zero and false separately from absence", a
   `, ["pick", "pickFlag", "seen", "lift", "isAbsent", "pickFloat"], emitScalarTarget);
   assert.equal(outcome.kind, "ok", outcome.diagnostics[0]?.message);
   const [artifact] = outcome.value.artifacts;
-  assert.match(artifact.text, /public static int pick\(int\? local\d+\)/u);
-  assert.match(artifact.text, /public static bool pickFlag\(bool\? local\d+\)/u);
-  assert.match(artifact.text, /public static int\? lift\(int local\d+, bool local\d+\)/u);
+  assert.match(artifact.text, /public static int pick\(int\? value\)/u);
+  assert.match(artifact.text, /public static bool pickFlag\(bool\? value\)/u);
+  assert.match(artifact.text, /public static int\? lift\(int value, bool present\)/u);
   assert.equal((artifact.text.match(/GetValueOrDefault\(\)/gu) ?? []).length, 3);
   assert.doesNotMatch(artifact.text, /\.Value\b|System\.Object|new\s+Nullable/u);
   assert.equal(runNative(artifact, `using System;
@@ -3047,7 +3075,7 @@ test("native strings preserve code units, empty storage and the single null stat
   const outcome = await compileSource(source, ["sample", "echo", "select", "present"], emitScalarTarget);
   assert.equal(outcome.kind, "ok", outcome.diagnostics[0]?.message);
   const [artifact] = outcome.value.artifacts;
-  assert.match(artifact.text, /public static string select\(string\? local\d+, string local\d+\)/u);
+  assert.match(artifact.text, /public static string select\(string\? value, string fallback\)/u);
   assert.match(artifact.text, /\\uD800/iu);
   assert.doesNotMatch(artifact.text, /GetValueOrDefault|System\.Object|new\s+Nullable/u);
   assert.equal(runNative(artifact, `using System;
@@ -3072,8 +3100,8 @@ export function different(left: number, right: number): boolean { return left !=
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
   assert.match(artifact.text, /\b1\.25D\b/u);
-  assert.match(artifact.text, /local\d+ = -local\d+;/u);
-  assert.match(artifact.text, /local\d+ = local\d+ < local\d+;/u);
+  assert.match(artifact.text, /local\d+ = -value;/u);
+  assert.match(artifact.text, /local\d+ = left < right;/u);
   assert.equal(runNative(artifact, `
 static string Bits(double value) => System.BitConverter.DoubleToUInt64Bits(value).ToString("x16");
 double signal = System.BitConverter.UInt64BitsToDouble(0x7ff0000000000042UL);
@@ -3159,7 +3187,7 @@ export function complement64(value: long): long { return ~value; }`;
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /local\d+ = ~local\d+;/u);
+  assert.match(artifact.text, /local\d+ = ~value;/u);
   assert.doesNotMatch(artifact.text, /\b(?:double|BigInteger|unsafe)\b/u);
   assert.equal(runNative(artifact, `
 System.Console.Write($"{Module.negate(true)}:{Module.negate(false)}:{Module.and(-1, 5)}:{Module.or(long.MinValue, 1L)}:" +
@@ -3196,8 +3224,8 @@ export function signed64(value: long, count: long): long { return value >> count
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /local\d+ >>> local\d+/u);
-  assert.match(artifact.text, /long left64\(long local\d+, long local\d+\)/u);
+  assert.match(artifact.text, /value >>> count/u);
+  assert.match(artifact.text, /long left64\(long value, long count\)/u);
   assert.equal(runNative(artifact, `
 System.Console.Write($"{Module.left32(1, -1)}:{Module.signed32(int.MinValue, 32)}:{Module.zero32(-1, 1)}:" +
   $"{Module.left64(1L, 4294967359L)}:{Module.signed64(long.MinValue, 4294967360L)}");
@@ -3244,8 +3272,8 @@ export function caughtRemainder(left: int, right: int): int { try { return left 
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.equal((artifact.text.match(/local\d+ \/ local\d+/gu) ?? []).length, 2);
-  assert.equal((artifact.text.match(/local\d+ % local\d+/gu) ?? []).length, 3);
+  assert.equal((artifact.text.match(/left \/ right/gu) ?? []).length, 2);
+  assert.equal((artifact.text.match(/left % right/gu) ?? []).length, 3);
   assert.doesNotMatch(artifact.text, /\b(?:double|decimal|BigInteger|throw|unchecked|unsafe)\b/u);
   assert.equal(runNative(artifact, `using System;
     Console.Write($"{Module.divide(-7, 2)}:{Module.wideDivide(7L, -2L)}:{Module.remainder(-7, 3)}:{Module.wideRemainder(7, -3)}:");
@@ -3354,8 +3382,8 @@ export function original(values: readonly number[]): readonly number[] { return 
   }, defaultOptions, { library: "es5" });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /public static int numbers\(double\[\] local\d+\)/u);
-  assert.match(artifact.text, /public static int rows\(string\[\]\[\] local\d+\)/u);
+  assert.match(artifact.text, /public static int numbers\(double\[\] values\)/u);
+  assert.match(artifact.text, /public static int rows\(string\[\]\[\] values\)/u);
   assert.equal((artifact.text.match(/\.Length\b/gu) ?? []).length, 2);
   assert.doesNotMatch(artifact.text, /\b(?:new|Clone|ToArray|CopyTo)\b/u);
   assert.equal(runNative(artifact, `using System;
@@ -3450,7 +3478,7 @@ export function last(): boolean { return reached; }`;
   }, defaultOptions, modes);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /public static bool (exchange|load)\(bool\[\] local\d+, int local\d+/u);
+  assert.match(artifact.text, /public static bool (exchange|load)\(bool\[\] values, int key/u);
   assert.match(artifact.text, /long local\d+;/u);
   assert.equal((artifact.text.match(/\[local\d+\]|\[1L\]/gu) ?? []).length, 4);
   assert.doesNotMatch(artifact.text, /\.Length|\(int\)|System\.IndexOutOfRangeException/u);
@@ -3546,7 +3574,7 @@ export function direct(...values: boolean[]): boolean[] { return values; }`;
   }, defaultOptions, { library: "es5" });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /public static bool\[\] direct\(params bool\[\] local\d+\)/u);
+  assert.match(artifact.text, /public static bool\[\] direct\(params bool\[\] values\)/u);
   assert.equal((artifact.text.match(/\bparams bool\[\]/gu) ?? []).length, 3);
   assert.equal((artifact.text.match(/\bnew bool\[/gu) ?? []).length, 4);
   assert.equal(runNative(artifact, `using System;
@@ -3565,8 +3593,8 @@ test("a selected scalar assertion preserves its carrier and takes the absence fa
   `, ["required", "alreadyPresent"], emitScalarTarget);
   assert.equal(outcome.kind, "ok", outcome.diagnostics[0]?.message);
   const [artifact] = outcome.value.artifacts;
-  assert.match(artifact.text, /public static int required\(int\? local\d+\)/u);
-  assert.match(artifact.text, /public static int alreadyPresent\(int local\d+\)/u);
+  assert.match(artifact.text, /public static int required\(int\? value\)/u);
+  assert.match(artifact.text, /public static int alreadyPresent\(int value\)/u);
   assert.equal((artifact.text.match(/GetValueOrDefault\(\)/gu) ?? []).length, 1);
   assert.equal((artifact.text.match(/NullReferenceException\(/gu) ?? []).length, 1);
   assert.equal(runNative(artifact, `using System;
@@ -3613,8 +3641,8 @@ test("C# uses the selected provided entry and preserves the actual earlier forma
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
   assert.match(artifact.text, /public static int choose\(\)/u);
-  assert.match(artifact.text, /public static int choose\(int\? local\d+\)/u);
-  assert.match(artifact.text, /public static int choose\(int\? local\d+, int local\d+\)/u);
+  assert.match(artifact.text, /public static int choose\(int\? value\)/u);
+  assert.match(artifact.text, /public static int choose\(int\? value, int other\)/u);
   assert.doesNotMatch(artifact.text, /\b(?:Func|Action|dynamic)\b/u);
   const driver = `using System;
 public class Entry {
@@ -3647,8 +3675,8 @@ export function numericValue(value:number):number { return echo(value); }`, ["bo
   const numeric = /internal static double (body\w*)\(double \w+\)/u.exec(artifact.text);
   assert.ok(boolean && numeric);
   assert.notEqual(boolean[1], numeric[1]);
-  assert.match(artifact.text, new RegExp(`= global::Module\\.${boolean[1]}\\(local\\d+\\);`, "u"));
-  assert.match(artifact.text, new RegExp(`= global::Module\\.${numeric[1]}\\(local\\d+\\);`, "u"));
+  assert.match(artifact.text, new RegExp(`= global::Module\\.${boolean[1]}\\(value\\);`, "u"));
+  assert.match(artifact.text, new RegExp(`= global::Module\\.${numeric[1]}\\(value\\);`, "u"));
   const observed = runNative(artifact, `using System;
 Console.WriteLine($"{Module.booleanValue(true)}:{Module.booleanValue(false)}:{Module.numericValue(1.25) * 4}");
 Console.WriteLine(BitConverter.DoubleToInt64Bits(Module.numericValue(-0.0)) == long.MinValue);
@@ -3665,10 +3693,10 @@ export function different(value:int):boolean { let actual=0; return actual!==val
 `, ["equal", "huge", "before", "different"], emitScalarTarget);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /public static bool equal\(int local\d+\)/u);
+  assert.match(artifact.text, /public static bool equal\(int value\)/u);
   assert.match(artifact.text, /long local\d+;/u);
-  assert.match(artifact.text, /local\d+ == local\d+/u);
-  assert.match(artifact.text, /local\d+ != local\d+/u);
+  assert.match(artifact.text, /value == local\d+/u);
+  assert.match(artifact.text, /local\d+ != value/u);
   assert.doesNotMatch(artifact.text, /\bdouble\b|\(int\)/u);
   const output = runNative(artifact, `
 System.Console.WriteLine($"{Module.equal(1)}:{Module.equal(0)}:{Module.huge(0)}:{Module.before(int.MinValue)}:{Module.before(1)}:{Module.different(-1)}:{Module.different(0)}");`);
@@ -3869,7 +3897,7 @@ if (new TsonicEntrypoint().ready(false)) { Console.WriteLine("selected"); }`;
   const result = await compileReflectedSource(source, [], emitScalarTarget, [], { options });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [sourceFile, projectFile] = result.value.artifacts;
-  assert.match(projectFile.text, /<StartupObject>TsonicEntrypoint<\/StartupObject>/u);
+  assert.match(projectFile.text, /<StartupObject>TsonicEntrypoint_1<\/StartupObject>/u);
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "selected-executable-name-"));
@@ -3877,7 +3905,7 @@ if (new TsonicEntrypoint().ready(false)) { Console.WriteLine("selected"); }`;
   const output = execFileSync("dotnet", ["run", "--project", projectFile.path, "--configuration", "Release", "--disable-build-servers"],
     { cwd: project, encoding: "utf8", env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" } }).trim();
   assert.equal(output, "selected");
-  assert.match(sourceFile.text, /new global::TsonicEntrypoint_1\(\)/u);
+  assert.match(sourceFile.text, /new global::TsonicEntrypoint\(\)/u);
 });
 
 test("the admitted C# namespace qualifies generated declarations and every selected use", async () => {
@@ -3933,16 +3961,57 @@ test("C# generated names cannot capture the selected authored member", async () 
 
 test("equal export names from different source modules retain distinct native call destinations", async () => {
   const types = 'import type { int } from "@tsonic/csharp/types.js";';
-  const result = await compileSource(`
+  const source = `
     import { read as left } from "./left.js";
     import { read as right } from "./right.js";
     export function first():int { return left(); }
     export function second():int { return right(); }
-  `, ["first", "second"], emitScalarTarget, defaultOptions, { sources: {
+  `;
+  const sources = {
     "left.ts": types + "export function read():int { return 17; }",
     "right.ts": types + "export function read():int { return 25; }",
-  } });
+  };
+  const reads = [{ path: "src/left.ts", name: "read" }, { path: "src/right.ts", name: "read" }];
+  for (const [count, client, expected] of [
+    [0, 'System.Console.Write($"{Module.first()}:{Module.second()}");', "17:25"],
+    [1, 'System.Console.Write($"{Src_left.read()}:{Module.second()}");', "17:25"],
+    [2, 'System.Console.Write($"{Src_right.read()}:{Module.first()}:{Module.second()}:{Src_left.read()}");', "25:17:25:17"],
+  ]) {
+    const result = await compileSource(source, ["first", "second", ...reads.slice(0, count)], emitScalarTarget, defaultOptions, { sources });
+    assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+    assert.equal(runNative(result.value.artifacts[0], client), expected);
+  }
+});
+
+test("native callers retain authored named arguments and the accessible authored return type", async () => {
+  const result = await compileReflectedSource(`
+    export class Box { constructor(readonly flag:boolean) {} }
+    class Detail { constructor(readonly value:boolean) {} read():boolean { return this.value; } }
+    export function run(visibleFlag:boolean):Box { return new Box(visibleFlag); }
+    export function collide(local1:boolean):boolean { return !local1; }
+    export function read(event:boolean):boolean { return new Detail(event).read(); }
+  `, ["run", "collide", "read"], emitScalarTarget);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.equal(runNative(artifact, 'System.Console.WriteLine($"{Module.first()}:{Module.second()}");'), "17:25");
+  assert.match(artifact.text, /public class Box\b/u);
+  assert.match(artifact.text, /internal class Detail\b/u);
+  assert.equal(runNative(artifact, 'Box box = Module.run(visibleFlag:true); System.Console.Write($"{box.flag}:{new Box(flag:false).flag}:{Module.collide(local1:false)}:{Module.read(@event:true)}");'),
+    "True:False:True:True");
+});
+
+test("a secondary public module starts the user-owned initializer schedule exactly once", async () => {
+  const directory = mkdtempSync(resolve(repoRoot, ".temp", "native-module-init-"));
+  const project = resolve(directory, "Owned.csproj");
+  const original = '<Project Sdk="Microsoft.NET.Sdk" />';
+  writeFileSync(project, original);
+  const main = `import { read } from "./secondary.js"; import { Console } from "@tsonic/dotnet/System.js";
+    Console.WriteLine("main"); export function run():boolean { return read(); }`;
+  const result = await compileReflectedSource(main, ["run", { path: "src/secondary.ts", name: "read" }], emitScalarTarget, [], {
+    options: { kind: "record", fields: [["projectFile", project]] },
+    sources: { "secondary.ts": 'import { Console } from "@tsonic/dotnet/System.js"; Console.WriteLine("secondary"); export function read():boolean { return true; }' },
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.equal(readFileSync(project, "utf8"), original);
+  assert.equal(runNative(result.value.artifacts[0], 'System.Console.Write($"{Src_secondary.read()}:{Module.run()}");'),
+    "secondary\nmain\nTrue:True");
 });

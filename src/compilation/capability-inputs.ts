@@ -96,15 +96,15 @@ export function selectedProviderInputs(packages: readonly SelectedProviderPackag
   const artifacts = [];
   const signaturePolicies = new Map<string, SelectedSignaturePolicyOf>();
   try {
-    const context = Object.freeze({ selectedSurfaceIds: Object.freeze([...selection.surfaceIds]) });
+    const providerContext = () => ({ selectedSurfaceIds: [...selection.surfaceIds] });
     function* targetContributions() {
       for (const { plugin } of packages) yield {
-        capabilityId: plugin.id, moduleOwnership: plugin.moduleOwnership, contributions: plugin.createTargetContributions(context),
+        capabilityId: plugin.id, moduleOwnership: plugin.moduleOwnership, contributions: plugin.createTargetContributions(providerContext()),
       };
     }
     const target = collectCsharpCapabilityContributions(targetContributions());
     for (const { reference, plugin } of packages) {
-      const inputs = plugin.sourceCompilerContributions?.(context);
+      const inputs = plugin.sourceCompilerContributions?.(providerContext());
       if (inputs !== undefined && Object.keys(inputs).some(key => key !== "declarationProviders"))
         return invalid(`Capability '${plugin.id}' supplied source inputs other than its direct declaration provider.`);
       const providers = inputs?.declarationProviders;

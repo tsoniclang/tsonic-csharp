@@ -28,7 +28,7 @@ test("a selected installed capability owns its source declaration and runtime co
     writeFileSync(entry, `import { createCsharpProviderPackage, csharpProviderPolicyContribution } from ${JSON.stringify(import.meta.resolve("@tsonic/target-csharp/provider"))};
       export function createTsonicPlugin() {
         const owner = ${JSON.stringify(name)};
-        return createCsharpProviderPackage({ id: "measurement-units", displayName: owner,
+        const provider = createCsharpProviderPackage({ id: "measurement-units", displayName: owner,
           providerIdentity: { id: owner, version: "2.0.0", extensionContractVersion: ${JSON.stringify(TstsSourceProviderContractVersion)} },
           modules: [{ moduleSpecifier: "measure/units", providerModuleId: "units", getExports: () =>
             [{ kind: "type", id: "flag", name: "Flag", type: { kind: ${JSON.stringify(kind)} } }] }],
@@ -40,6 +40,17 @@ test("a selected installed capability owns its source declaration and runtime co
             { kind: "source", path: "StartupDriver.cs", text: 'namespace StartupFixture; public static class Driver { public static void Run() => System.Console.Write("driver"); }' },
           ])} }
         });
+        return { ...provider,
+          createTargetContributions(context) {
+            const contributions = provider.createTargetContributions(context);
+            context.selectedSurfaceIds.push("not-a-selected-surface");
+            return contributions;
+          },
+          sourceCompilerContributions(context) {
+            if (context.selectedSurfaceIds.includes("not-a-selected-surface")) throw new Error("Crossed provider selection");
+            return provider.sourceCompilerContributions(context);
+          },
+        };
       }`);
     return { packageRoot, entry, packageName: name, package: fixture.packageOf(packageRoot) };
   }
@@ -75,6 +86,10 @@ test("a selected installed capability owns its source declaration and runtime co
     for (const [owner, peer, expected] of [[first, second, "bool"], [second, first, "string"]]) {
       const loaded = await loadSelectedCsharpTarget([owner]);
       assert.equal(loaded.kind, "ok", loaded.diagnostics[0]?.message);
+      const pack = loaded.value(paths);
+      const callerCopy = pack.capabilityModules;
+      callerCopy[0] = peer.package;
+      assert.deepEqual(pack.capabilityModules, [owner.package]);
       const before = preparations;
       for (const [requested, ids, code] of [
         [[peer], [id], "TSONIC_CAPABILITY_PACKAGE_MISMATCH"],
