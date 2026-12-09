@@ -1,3 +1,5 @@
+import type { CsharpExpression } from "../../backend/target-ast/roslyn/index.js";
+
 export function indentLines(lines: readonly string[]): string[] {
   return lines.flatMap((line) =>
     line.split("\n").map((part) => part.length === 0 ? part : `    ${part}`));
@@ -52,11 +54,11 @@ export function printNumericLiteral(value: number | string, suffix: "F" | "D" | 
   return text;
 }
 
-export function printIntegerLiteral(value: string, suffix: "L" | "UL"): string {
-  if (!/^(?:0|[1-9][0-9]*)$/u.test(value)) {
+export function printIntegerLiteral({ digits, suffix }: Extract<CsharpExpression, { readonly kind: "IntegerLiteralExpression" }>): string {
+  if (!/^(?:0|[1-9][0-9]*)$/u.test(digits)) {
     throw new Error("C# integer literal digits must be canonical unsigned decimal text.");
   }
-  return `${value}${suffix}`;
+  return `${digits}${suffix}`;
 }
 
 export function printCharLiteral(value: string): string {

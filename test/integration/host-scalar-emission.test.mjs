@@ -1916,6 +1916,61 @@ export function unsignedValue():nuint { return 4294967297; }`;
   assert.doesNotMatch(smallArtifact.text, /unchecked/u);
 });
 
+test("C# emits selected whole-domain integer to binary64 conversions", async () => {
+  const source = `import type { uint } from "@tsonic/csharp/types.js";
+export function signed(value:int):number { return value; }
+export function unsigned(value:uint):number { return value; }`;
+  const names = ["signed", "unsigned"];
+  const result = await compileSource(source, names, (program, options, target) => {
+    const entries = program.index.initialization.external.map(row => row.definitions[0]);
+    const selected = program.modules.flatMap(row => row.bodies)
+      .filter(row => row.kind === "selected" && entries.includes(row.tir.owner));
+    assert.equal(selected.length, 2);
+    const conversions = selected.flatMap(row => row.mir.blocks.flatMap(block => block.statements.filter(statement =>
+      statement.kind === "assign" && statement.value.kind === "convert").map(statement => statement.value)));
+    assert.equal(conversions.length, 2);
+    assert.ok(conversions.every(row => row.operation.decision.operation.embedding.conversion === "integer-to-float"
+      && row.operation.decision.operation.embedding.check.kind === "none" && row.operand.kind === "place"));
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal([...artifact.text.matchAll(/\(double\)local\d+/gu)].length, 2);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.signed(int.MinValue)}:{Module.unsigned(uint.MaxValue)}");'),
+    "-2147483648:4294967295");
+
+  const rejected = await compileSource("export function lossy():number { const value = 9_007_199_254_740_993; return value; }", ["lossy"],
+  () => assert.fail("An integer carrier with lossy binary64 values reached C# emission."));
+  assert.equal(rejected.kind, "refused");
+  assert.deepEqual(rejected.diagnostics.map(row => row.code.rendered), ["TSONIC_INCOMPATIBLE_NATIVE_FLOW"]);
+});
+
+test("C# emits fixed integer literals on their selected signed and unsigned carriers", async () => {
+  const source = `import type { byte, long, sbyte, short, uint, ulong, ushort } from "@tsonic/csharp/types.js";
+export function smallSigned():sbyte { return 127; }
+export function smallUnsigned():byte { return 255; }
+export function shortSigned():short { return 32767; }
+export function shortUnsigned():ushort { return 65535; }
+export function unsigned():uint { return 4294967295; }
+export function wideSigned():long { return 9223372036854775807n; }
+export function wideUnsigned():ulong { return 18446744073709551615n; }`;
+  const names = ["smallSigned", "smallUnsigned", "shortSigned", "shortUnsigned", "unsigned", "wideSigned", "wideUnsigned"];
+  const result = await compileSource(source, names, emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  for (const [carrier, name] of [["sbyte", "smallSigned"], ["byte", "smallUnsigned"], ["short", "shortSigned"],
+    ["ushort", "shortUnsigned"], ["uint", "unsigned"], ["long", "wideSigned"], ["ulong", "wideUnsigned"]]) {
+    assert.ok(artifact.text.includes(`public static ${carrier} ${name}()`), name);
+  }
+  assert.match(artifact.text, /\(sbyte\)127/u);
+  assert.match(artifact.text, /4294967295U\b/u);
+  assert.match(artifact.text, /18446744073709551615UL\b/u);
+  assert.doesNotMatch(artifact.text, /unchecked/u);
+  const values = names.map(name => `{Module.${name}()}`).join(":");
+  assert.equal(runNative(artifact, `System.Console.Write($"${values}");`),
+    "127:255:32767:65535:4294967295:9223372036854775807:18446744073709551615");
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });

@@ -9,7 +9,7 @@ export type CsharpExpression =
       readonly stringStyle?: "raw";
     }
   | { readonly kind: "NumericLiteralExpression"; readonly value: number | string; readonly suffix?: "F" | "D" | "M" }
-  | { readonly kind: "IntegerLiteralExpression"; readonly digits: string; readonly suffix: "L" | "UL" }
+  | { readonly kind: "IntegerLiteralExpression"; readonly digits: string; readonly suffix: "U" | "L" | "UL" }
   | { readonly kind: "CharacterLiteralExpression"; readonly value: string }
   | { readonly kind: "InterpolatedStringExpression"; readonly parts: readonly CsharpInterpolatedStringPart[] }
   | { readonly kind: "ParenthesizedExpression"; readonly expression: CsharpExpression }

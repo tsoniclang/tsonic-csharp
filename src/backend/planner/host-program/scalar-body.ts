@@ -185,6 +185,10 @@ function signedIntegerLiteral(carrier: "int" | "long", integer: bigint): CsharpE
 
 function integerLiteral(carrier: string | null, integer: bigint, addressWidth: ScalarBodyNames["addressWidth"]): CsharpExpression | null {
   if (carrier === "int" || carrier === "long") return signedIntegerLiteral(carrier, integer);
+  if (carrier === "uint" || carrier === "ulong") return integer < 0n ? null
+    : { kind: "IntegerLiteralExpression", digits: integer.toString(), suffix: carrier === "uint" ? "U" : "UL" };
+  if (carrier === "sbyte" || carrier === "byte" || carrier === "short" || carrier === "ushort")
+    return { kind: "CastExpression", type: { kind: "PredefinedType", name: carrier }, expression: signedIntegerLiteral("int", integer) };
   if (carrier !== "nint" && carrier !== "nuint") return null;
   const unsigned = carrier === "nuint";
   const wide = unsigned ? integer > 0xffff_ffffn : integer < -0x8000_0000n || integer > 0x7fff_ffffn;
@@ -213,7 +217,7 @@ function constant(types: Types, row: MirConstant, addressWidth: ScalarBodyNames[
   }
   return value.kind === "number" && value.value.denominator === 1n
     ? integerLiteral(carrier, value.value.numerator, addressWidth)
-    : value.kind === "bigint" && (carrier === "nint" || carrier === "nuint") ? integerLiteral(carrier, value.value, addressWidth) : null;
+    : value.kind === "bigint" ? integerLiteral(carrier, value.value, addressWidth) : null;
 }
 
 function checkedOptionalSource(body: MirBody, types: Types, names: ScalarAccess, id: MirPlace["id"]): CsharpExpression | null {
@@ -411,14 +415,15 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       return refuse(statement.origin, value.kind);
     const { from, to, embedding } = operation;
     const source = types.terms[from];
-    if (embedding.conversion === "numeric") {
+    if (embedding.conversion === "numeric" || embedding.conversion === "integer-to-float") {
       const syntax = names.type(to);
       if (source?.kind !== "primitive" || types.terms[to]?.kind !== "primitive" || syntax === null
         || syntax.kind === "PredefinedType" && (syntax.name === "nint" || syntax.name === "nuint") && names.addressWidth === null)
         return refuse(statement.origin, value.kind);
       const operand = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
-      return operand === null ? refuse(statement.origin, value.kind) : assignment(destination,
-        { kind: "UncheckedExpression", expression: { kind: "CastExpression", type: syntax, expression: operand } });
+      if (operand === null) return refuse(statement.origin, value.kind);
+      const conversion: CsharpExpression = { kind: "CastExpression", type: syntax, expression: operand };
+      return assignment(destination, embedding.conversion === "numeric" ? { kind: "UncheckedExpression", expression: conversion } : conversion);
     }
     const target = optionalScalar(types, to);
     if (embedding.conversion === "optional-integer-literal" && target !== null && value.operand.kind === "constant") {

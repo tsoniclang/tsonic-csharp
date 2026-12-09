@@ -38,7 +38,7 @@ export function printCsharpExpression(
     case "NumericLiteralExpression":
       return printNumericLiteral(expression.value, expression.suffix);
     case "IntegerLiteralExpression":
-      return printIntegerLiteral(expression.digits, expression.suffix);
+      return printIntegerLiteral(expression);
     case "CharacterLiteralExpression":
       return printCharLiteral(expression.value);
     case "InterpolatedStringExpression":
