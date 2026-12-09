@@ -691,6 +691,65 @@ Console.Write($"{Module.remainder(-5.5, 2)}:{double.IsNaN(Module.remainder(1, 0)
   assert.match(crossed.diagnostics[0].message, /binary operation/u);
 });
 
+test("selected native string concatenation preserves operand order and the actual unwind", async () => {
+  const source = `let reached:boolean = false;
+function first():string { reached = true; return "before"; }
+function second():string { if (reached) return "!"; return "?"; }
+export function joined():string {
+  try { return first() + second(); } finally { reached = false; }
+}
+export function pair(left:string, right:string):string { return left + right; }
+export function current():boolean { return reached; }`;
+  const result = await compileReflectedSource(source, ["joined", "pair", "current"], (program, options, target) => {
+    for (const name of ["joined", "pair"]) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies)
+        .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const end = body.mir.blocks.map(block => block.terminator)
+        .find(term => term.kind === "invoke" && term.operation.decision.operation.kind === "string-operator");
+      assert.equal(end.operands.length, 2);
+      assert.deepEqual(end.operation.decision.operation, { kind: "string-operator", operator: "+" });
+      assert.deepEqual(end.operation.decision.execution, { kind: "invocation", writesStorage: false, failure: "unwind" });
+      assert.equal(end.unwind.kind, name === "joined" ? "carry" : "escape");
+    }
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.doesNotMatch(artifact.text, /\b(?:new|ToString|Box|StringBuilder)\b/u);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.joined()}:{Module.current()}:{Module.pair(\"é\", \"😀\")}:{Module.pair(\"\", \"tail\")}");'),
+    "before!:False:é😀:tail");
+});
+
+test("native string cell contents cross calls without replacing an earlier loaded operand", async () => {
+  const source = `let left:string = "before";
+function change():string { left = "after"; return "!"; }
+export function joined():string {
+  left = "before";
+  try { return left + change(); } finally { left = "cleanup"; }
+}
+export function current():string { return left; }
+export function relay():string { return current(); }`;
+  const result = await compileReflectedSource(source, ["joined", "current", "relay"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.relay()}:{Module.joined()}:{Module.current()}:{Module.relay()}");'),
+    "before:before!:cleanup:cleanup");
+});
+
+test("a string cell entry does not satisfy its own module's earlier initializer", async () => {
+  const declaration = 'let text:string = "ready";';
+  const read = 'export const chosen:string = load(); function load():string { return text; }';
+  const rejected = await compileReflectedSource(`${read}\n${declaration}`, ["chosen"], () => {
+    assert.fail("the native emitter does not receive a cell read before its own initialization");
+  });
+  assert.equal(rejected.kind, "refused");
+  assert.deepEqual(rejected.diagnostics.map(row => row.code.rendered), ["TSONIC_STATIC_READ_BEFORE_INITIALIZATION"]);
+  const ordered = await compileReflectedSource(`${declaration}\n${read}`, ["chosen"], (program, options, target) => target.handoff(program, options));
+  assert.equal(ordered.kind, "ok", ordered.diagnostics[0]?.message);
+  assert.equal(runNative(ordered.value.artifacts[0], "System.Console.Write(Module.chosen);"), "ready");
+});
+
 test("a reflected derived class retains its imported canonical base without an executable body", async () => {
   const source = `import { Thread } from "@tsonic/dotnet/System.Threading.js";
 export function barrier(value: number): number { Thread.MemoryBarrier(); return value; }`;

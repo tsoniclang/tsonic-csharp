@@ -668,6 +668,18 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
         return transfer(end.next, [assignment(destination, { kind: "ObjectCreationExpression", type,
           arguments: [{ kind: "Argument", expression: entry }] })]);
       }
+      if (operation.kind === "string-operator" && operation.operator === "+") {
+        const [leftOperand, rightOperand] = end.operands;
+        if (!unwinds(end.unwind) || execution.kind !== "invocation" || execution.failure !== "unwind"
+          || execution.writesStorage || types.terms[result]?.kind !== "string" || end.destination === null
+          || end.operands.length !== 2 || leftOperand === undefined || rightOperand === undefined)
+          return refuse(end.origin, "native string concatenation transfer");
+        const destination = placeOf(body, types, names, end.destination, "location");
+        const left = operandOf(body, types, names, leftOperand);
+        const right = operandOf(body, types, names, rightOperand);
+        return destination === null || left === null || right === null ? refuse(end.origin, "native string concatenation operands")
+          : transfer(end.next, [assignment(destination, plus(left, right))]);
+      }
       if (operation.kind === "native-operator" && operation.operator === "/" && signedInteger(operation.carrier)) {
         const resultType = types.terms[result];
         const [dividend, divisor] = end.operands;
