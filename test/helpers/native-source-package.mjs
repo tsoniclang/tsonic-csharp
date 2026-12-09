@@ -35,7 +35,7 @@ export function csharpRegistrations(fixture, native = null) {
 
 export function compileCsharpSession(request, paths, prepare, receive) {
   return compilePreparedTarget(request, (selection, compile) =>
-    withSelectedCsharpTarget(selection.target.options, paths, target => compile({
+    withSelectedCsharpTarget(selection, paths, target => compile({
       prepareSource: () => ({ kind: "ok", diagnostics: [], value: prepare(target) }),
       handoff: (program, options) => receive(program, options, target),
     })));

@@ -6,7 +6,7 @@ import { createCheckerExtensions } from "@tsonic/host";
 import { createCompilerSessionFromFiles, formatDiagnostics } from "@tsonic/tsts";
 import { csharpNativeFacts } from "../../../dist/compilation/native-facts.js";
 import { csharpSourceProfileContributions } from "@tsonic/target-csharp/source";
-import { compileCsharpInput, csharpPackageInput, csharpPackageRoot, csharpRegistrations } from "../../helpers/native-source-package.mjs";
+import { compileCsharpInput, compileCsharpSession, csharpPackageInput, csharpPackageRoot, csharpRegistrations } from "../../helpers/native-source-package.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const paths = { projectDirectory: repoRoot, targetOutputRoot: resolve(repoRoot, ".temp/selected-output"), cacheRoot: resolve(repoRoot, ".temp/selected-cache") };
@@ -39,14 +39,19 @@ test("Host checks with the selected pack's contributed native declarations, not 
   const { analysisLimits } = await import(pathToFileURL(resolve(fixtureRoot, "analysis-input.mjs")).href);
   const fixture = await loadFrontFixture();
   const owner = fixture.packageOf(csharpPackageRoot);
-  const run = (source, receive) => {
+  const run = (source, receive, surfaceIds = []) => {
     const limits = analysisLimits();
-    const snapshot = fixture.projectSnapshot({ sourceFiles: { "main.ts": source }, libraries: [],
-      providerPackages: [csharpPackageInput()],
-      externalEntries: [{ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name: "answer" }] });
-    const selection = { ...snapshot.selection, providerId: "csharp-provider", target: { ...snapshot.selection.target, id: "csharp" } };
-    return compileCsharpInput(fixture, paths, { snapshot: { ...snapshot, selection, nativeFacts: csharpNativeFacts() },
-      limits, extensions: createCheckerExtensions([]) }, receive);
+    const selection = { target: { id: "csharp", surfaces: surfaceIds, options: { kind: "record", fields: [] } },
+      providerId: "csharp-provider", surfaceIds, capabilityIds: [] };
+    return compileCsharpSession({ limits, selection, targetModule: owner }, paths, target => {
+      const native = surfaceIds.length === 0;
+      assert.deepEqual(target.declarations.map(row => row.fileName), native ? profile.map(row => row.fileName) : []);
+      const snapshot = fixture.projectSnapshot({ sourceFiles: { "main.ts": source },
+        libraries: native ? [] : fixture.sdk.getBundledLibraryClosure(["lib.es5.d.ts"]),
+        providerPackages: [csharpPackageInput(target.declarations)],
+        externalEntries: [{ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name: "answer" }] });
+      return { snapshot: { ...snapshot, nativeFacts: target.nativeFacts }, extensions: createCheckerExtensions([]) };
+    }, receive);
   };
   const accepted = run("export function answer(value: boolean): boolean { return value; }", (program, options, target) => {
     assert.equal(program.index.modules.filter(row => row.package === owner).length, profile.length);
@@ -58,6 +63,11 @@ test("Host checks with the selected pack's contributed native declarations, not 
     () => assert.fail("The rejected lower-case JS member cannot enter native emission."));
   assert.equal(refused.kind, "refused");
   assert.equal(refused.diagnostics.some(row => row.code.rendered === "TS2551" && row.message.includes("Length")), true);
+  const jsDeclarations = run("export function answer(value: boolean): boolean { return value; }", (program, options, target) => {
+    assert.equal(program.index.modules.some(row => row.package === owner), false);
+    return receive(program, options, target);
+  }, ["js"]);
+  assert.equal(jsDeclarations.kind, "ok", jsDeclarations.diagnostics[0]?.message);
 });
 
 test("a package reference cannot borrow an equal primitive registration from another package root", async () => {

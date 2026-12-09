@@ -3,6 +3,7 @@ import type {
   TargetSurfaceImplementation,
 } from "@tsonic/target-api";
 import type { CsharpRuntimeContributions } from "../target-model/project/runtime.js";
+import { csharpTargetProviderId } from "../target-model/identities/source.js";
 import {
   csharpJsSurfaceSourceProfileContributions,
 } from "../source/profiles/js-source-profile-declarations.js";
@@ -13,7 +14,7 @@ import {
 import { csharpJsRuntimeSource, csharpRuntimeSourceContributions } from "../providers/runtime/source-projects.js";
 
 export const csharpTargetProvider: TargetProviderDescriptor = Object.freeze({
-  id: "csharp-provider",
+  id: csharpTargetProviderId,
   displayName: "C# target provider",
   moduleOwnership: Object.freeze([
     Object.freeze({ specifierPrefix: "@tsonic/csharp/" }),

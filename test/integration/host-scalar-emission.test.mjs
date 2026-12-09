@@ -16,6 +16,8 @@ const hostRoot = resolve(repoRoot, process.env.TSONIC_ROOT ?? "../tsonic");
 const fixtureFiles = name => pathToFileURL(resolve(hostRoot, "test/host-units/fixtures", name)).href;
 
 const defaultOptions = { kind: "record", fields: [] };
+const nativeSelection = options => ({ providerId: "csharp-provider", capabilityIds: [], surfaceIds: [],
+  target: { id: "csharp", surfaces: [], options } });
 const selectedPaths = { projectDirectory: repoRoot, targetOutputRoot: resolve(repoRoot, ".temp", "selected-output"),
   cacheRoot: resolve(repoRoot, ".temp", "selected-cache") };
 const emitScalarTarget = (program, options, target) => target.handoff(program, options);
@@ -28,16 +30,15 @@ async function compileReflectedSource(source, names, handoff, references = [], {
   const limits = analysisLimits();
   const fields = references.length === 0 ? options.fields : [...options.fields,
     ["providerReferences", { kind: "record", fields: [["assemblies", references.map(path => relative(paths.projectDirectory, path))]] }]];
-  const selection = { providerId: "csharp-provider", capabilityIds: [], surfaceIds: [],
-    target: { id: "csharp", surfaces: [], options: { kind: "record", fields } } };
+  const selection = nativeSelection({ kind: "record", fields });
   return compileCsharpSession({ limits, selection, targetModule: providerPackage }, paths, target => {
-    const { registrations, declarationProviders, semanticModules, safetyProviders } = csharpRegistrations(fixture, target);
+    const { registrations, declarationProviders, semanticModules } = csharpRegistrations(fixture, target);
     const snapshot = fixture.projectSnapshot({
-      sourceFiles: { "main.ts": source, ...sources }, libraries: [], providerPackages: [csharpPackageInput()],
-      declarationProviders, semanticModules, safetyProviders,
+      sourceFiles: { "main.ts": source, ...sources }, libraries: [], providerPackages: [csharpPackageInput(target.declarations)],
+      declarationProviders, semanticModules, safetyProviders: target.safetyProviders,
       externalEntries: names.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })),
     });
-    return { snapshot: { ...snapshot, nativeFacts: csharpNativeFacts() }, extensions: createCheckerExtensions(registrations) };
+    return { snapshot: { ...snapshot, nativeFacts: target.nativeFacts }, extensions: createCheckerExtensions(registrations) };
   }, (program, options, target) => handoff(program, options, target, providerPackage));
 }
 
@@ -105,7 +106,7 @@ export function logarithm(value: number, radix: number): number { return Math.Lo
     assert.match(identity.exportId, /::System\.Math$/u);
     assert.match(identity.memberId, /#static#BitIncrement$/u);
     assert.match(identity.signatureId, /::System\.Math\.BitIncrement\(.*::System\.Double\)$/u);
-    const declined = withSelectedCsharpTarget(options, selectedPaths, cold => cold.handoff(program, options));
+    const declined = withSelectedCsharpTarget(nativeSelection(options), selectedPaths, cold => cold.handoff(program, options));
     assert.equal(declined.kind, "refused");
     assert.match(declined.diagnostics[0].message, /scalar direct callee/u);
     assert.equal(target.reflection.qualifiedMemberSignatures("@tsonic/dotnet/System.Collections.js", identity.module.providerModuleId,
@@ -437,9 +438,19 @@ test("invalid reflection settings refuse at their configured source path before 
 
 test("only the open C# session can emit with its own admitted options", () => {
   const poison = { get index() { assert.fail("An unauthorized handoff read the program."); } };
+  const foreign = withSelectedCsharpTarget({ ...nativeSelection(defaultOptions),
+    target: { id: "not-csharp", get options() { assert.fail("Read another target's options."); } } },
+  { get projectDirectory() { assert.fail("Opened another target's project."); } }, () => assert.fail("Opened a C# session."));
+  assert.equal(foreign.kind, "refused");
+  assert.equal(foreign.diagnostics[0].message, "The selected target is not C#.");
+  const foreignProvider = withSelectedCsharpTarget({ ...nativeSelection(defaultOptions), providerId: "peer-provider",
+    target: { id: "csharp", get options() { assert.fail("Read another provider's options."); } } },
+  { get projectDirectory() { assert.fail("Opened another provider's project."); } }, () => assert.fail("Opened a C# session."));
+  assert.equal(foreignProvider.kind, "refused");
+  assert.equal(foreignProvider.diagnostics[0].message, "The selected provider does not belong to the C# target.");
   const interrupted = new Error("source preparation interrupted");
   let handoff;
-  assert.throws(() => withSelectedCsharpTarget(defaultOptions, selectedPaths, target => {
+  assert.throws(() => withSelectedCsharpTarget(nativeSelection(defaultOptions), selectedPaths, target => {
     handoff = target.handoff;
     const crossed = handoff(poison, structuredClone(defaultOptions));
     assert.equal(crossed.kind, "refused");
@@ -1749,9 +1760,15 @@ ${reference === null ? "" : `<ItemGroup><Reference Include="ScopedProvider"><Hin
   }).trim();
 }
 
+async function csharpMemoryInput(fixture, source, entries, permission) {
+  const { installedMemoryInput } = await import(fixtureFiles("front/native-memory.mjs"));
+  const input = installedMemoryInput(fixture, source, entries, permission);
+  return { ...input, snapshot: { ...input.snapshot, selection: nativeSelection(defaultOptions) } };
+}
+
 test("the C# receiver emits the Host's selected pointer operations with no runtime permission call", async () => {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
-  const { installedMemoryInput, installedUnsafeMarker } = await import(fixtureFiles("front/native-memory.mjs"));
+  const { installedUnsafeMarker } = await import(fixtureFiles("front/native-memory.mjs"));
   const fixture = await loadFrontFixture();
   const permission = installedUnsafeMarker(fixture);
   const source = `
@@ -1764,7 +1781,7 @@ test("the C# receiver emits the Host's selected pointer operations with no runti
       return permit(load(pointer));
     }
   `;
-  const input = installedMemoryInput(fixture, source, ["update", "read"], permission);
+  const input = await csharpMemoryInput(fixture, source, ["update", "read"], permission);
   const result = compileCsharpInput(fixture, selectedPaths, input, emitScalarTarget);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -1783,7 +1800,7 @@ public class Entry {
   assert.equal(runNative(artifact, driver, { allowUnsafe: true }), "True:True:True\nFalse:False:False");
   assert.throws(() => runNative(artifact, driver), error => error.status !== 0 && /CS0227/u.test(String(error.stdout)));
   let receiverCalls = 0;
-  const denied = installedMemoryInput(fixture,
+  const denied = await csharpMemoryInput(fixture,
     source.replace("permit(); store(pointer, value); return load(pointer);", "store(pointer, value); return permit(load(pointer));"),
     ["update"], permission);
   const refusal = compileCsharpInput(fixture, selectedPaths, denied, (...args) => {
@@ -1797,7 +1814,7 @@ public class Entry {
 
 test("a copied native address changes the original local without a runtime provider call", async () => {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
-  const { installedMemoryInput, installedUnsafeMarker } = await import(fixtureFiles("front/native-memory.mjs"));
+  const { installedUnsafeMarker } = await import(fixtureFiles("front/native-memory.mjs"));
   const fixture = await loadFrontFixture();
   const source = `import { grant as permit } from "native:permissions";
     import { type Ptr, address, store } from "native-memory";
@@ -1812,7 +1829,8 @@ test("a copied native address changes the original local without a runtime provi
       store(copy,replacement);
       return cell;
     }`;
-  const result = compileCsharpInput(fixture, selectedPaths, installedMemoryInput(fixture, source, ["update"], installedUnsafeMarker(fixture)), emitScalarTarget);
+  const input = await csharpMemoryInput(fixture, source, ["update"], installedUnsafeMarker(fixture));
+  const result = compileCsharpInput(fixture, selectedPaths, input, emitScalarTarget);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
   assert.match(artifact.text, /public static unsafe bool update\(bool local\d+, bool local\d+\)/u);
@@ -1823,7 +1841,7 @@ test("a copied native address changes the original local without a runtime provi
 
 test("the optional pointer is one native cell and its absent branch does not dereference null", async () => {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
-  const { installedMemoryInput, installedUnsafeMarker } = await import(fixtureFiles("front/native-memory.mjs"));
+  const { installedUnsafeMarker } = await import(fixtureFiles("front/native-memory.mjs"));
   const fixture = await loadFrontFixture();
   const source = `
     import { grant as permit } from "native:permissions";
@@ -1838,7 +1856,7 @@ test("the optional pointer is one native cell and its absent branch does not der
     export function absent():Ptr<boolean>|undefined { return undefined; }
     export function checked(pointer:Ptr<boolean>|undefined):boolean { return permit(load(pointer!)); }
   `;
-  const input = installedMemoryInput(fixture, source, ["update", "present", "absent", "checked"], installedUnsafeMarker(fixture));
+  const input = await csharpMemoryInput(fixture, source, ["update", "present", "absent", "checked"], installedUnsafeMarker(fixture));
   for (const absence of ["unwind", "abort"]) {
     const selected = { ...input, snapshot: { ...input.snapshot,
       nativeFacts: { ...input.snapshot.nativeFacts, absentAccessFailure: absence } } };
@@ -1947,7 +1965,6 @@ System.Console.Write($"{Module.current}:{Module.alias}:{Module.readStarts()}");
 
 test("coalescing a native pointer evaluates the fallback only for null", async () => {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
-  const { installedMemoryInput } = await import(fixtureFiles("front/native-memory.mjs"));
   const source = `
     import type { Ptr } from "native-memory";
     let called:boolean = false;
@@ -1958,7 +1975,7 @@ test("coalescing a native pointer evaluates the fallback only for null", async (
     export function fallbackCalled():boolean { return called; }
   `;
   const fixture = await loadFrontFixture();
-  const input = installedMemoryInput(fixture, source, ["choose", "fallbackCalled"]);
+  const input = await csharpMemoryInput(fixture, source, ["choose", "fallbackCalled"]);
   const compiled = compileCsharpInput(fixture, selectedPaths, input, emitScalarTarget);
   assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
   const [artifact] = compiled.value.artifacts;

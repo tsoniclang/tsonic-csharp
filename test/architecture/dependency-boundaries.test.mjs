@@ -86,10 +86,8 @@ test("C# package exposes only approved audience entrypoints", async () => {
     "README.md",
     "LICENSE",
   ]);
-  assert.deepEqual(
-    Object.keys(manifest.exports).sort(),
-    [".", "./package.json", "./provider", "./provider/dotnet"],
-  );
+  const expectedEntrypoints = [".", "./package.json", "./provider", "./provider/dotnet", "./source"];
+  assert.deepEqual(Object.keys(manifest.exports).sort(), expectedEntrypoints);
   assert.deepEqual(
     Object.keys(await awaitRuntimeExports("dist/index.js")).sort(),
     [
@@ -101,12 +99,14 @@ test("C# package exposes only approved audience entrypoints", async () => {
   );
   const findings = evaluatePublicExportInventory({
     manifest,
-    expectedEntrypoints: [".", "./package.json", "./provider", "./provider/dotnet"],
+    expectedEntrypoints,
     sourceTextByEntrypoint: new Map([
       ["src/public/index.ts", readFileSync(resolve(repositoryRoot, "src/public/index.ts"), "utf8")],
       ["src/public/provider.ts", readFileSync(resolve(repositoryRoot, "src/public/provider.ts"), "utf8")],
+      ["src/public/source.ts", readFileSync(resolve(repositoryRoot, "src/public/source.ts"), "utf8")],
     ]),
     forbiddenNamesByEntrypoint: new Map([
+      ["src/public/source.ts", ["createCsharpTargetPack", "planScalarProgram", "printCsharpCompilationUnit", "withSelectedCsharpTarget"]],
       ["src/public/index.ts", [
         "CsharpPlanningContext",
         "CsharpCompilationUnit",

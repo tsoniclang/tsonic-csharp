@@ -1,9 +1,12 @@
 import { hostDiagnosticCode } from "@tsonic/host";
-import type { Result, TargetHandoff, TargetOptions } from "@tsonic/host";
+import type { Result, SelectedTarget, TargetHandoff } from "@tsonic/host";
 import { resolve } from "node:path";
 import { openCsharpReflectionInputs } from "../compilation/reflection-inputs.js";
+import { csharpNativeFacts } from "../compilation/native-facts.js";
 import { isCsharpTargetOption, selectedCsharpTargetConfiguration } from "../options/csharp-target-options.js";
 import type { DotnetReflectionTypeDataProvider } from "../providers/native/reflection/provider.js";
+import { csharpSourceProfileContributions } from "../source/profiles/source-profile-declarations.js";
+import { csharpSourceSafetyProviders, csharpTargetId, csharpTargetProviderId } from "../target-model/identities/source.js";
 import { tryCsharpNamespace } from "../target-model/names/identifiers.js";
 import { csharpAssemblyName, csharpProjectProperties } from "../target-model/project/settings.js";
 import type { CsharpProjectFile } from "./artifact-model/project/model.js";
@@ -29,11 +32,20 @@ interface SelectedCsharpTarget {
   readonly reflection: DotnetReflectionTypeDataProvider;
   readonly handoff: TargetHandoff;
   readonly targetFramework: string;
+  readonly declarations: ReturnType<typeof csharpSourceProfileContributions>["declarations"];
+  readonly nativeFacts: ReturnType<typeof csharpNativeFacts>;
+  readonly safetyProviders: typeof csharpSourceSafetyProviders;
 }
 
-export function withSelectedCsharpTarget<Value>(options: TargetOptions,
+export function withSelectedCsharpTarget<Value>(selection: SelectedTarget,
   paths: { readonly projectDirectory: string; readonly targetOutputRoot: string; readonly cacheRoot: string },
   use: (target: SelectedCsharpTarget) => Result<Value>): Result<Value> {
+  const { target } = selection;
+  if (target.id !== csharpTargetId)
+    return refuseCsharp(invalidOption, "The selected target is not C#.", null);
+  if (selection.providerId !== csharpTargetProviderId)
+    return refuseCsharp(invalidOption, "The selected provider does not belong to the C# target.", null);
+  const { options } = target;
   let namespace: string | null = null;
   for (const [key, value] of options.fields) {
     if (!isCsharpTargetOption(key))
@@ -96,7 +108,9 @@ export function withSelectedCsharpTarget<Value>(options: TargetOptions,
     return { kind: "ok", value: materializeSelectedOutput({ path: "Module.cs", unit: plan.syntax }, project), diagnostics: [] };
   };
   try {
-    return use({ reflection, handoff, targetFramework: configuration.targetFramework });
+    return use({ reflection, handoff, targetFramework: configuration.targetFramework,
+      declarations: csharpSourceProfileContributions(selection.surfaceIds).declarations,
+      nativeFacts: csharpNativeFacts(), safetyProviders: csharpSourceSafetyProviders });
   } finally {
     closed = true;
   }

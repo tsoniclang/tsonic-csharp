@@ -35,7 +35,7 @@ import {
 } from "../source/profiles/source-profile-declarations.js";
 import { csharpCoreRuntimeSource, csharpRuntimeSourceContributions } from "../providers/runtime/source-projects.js";
 import { createCsharpSourceVirtualModulesProvider } from "../source/profiles/source-virtual-modules.js";
-import { csharpSourceSafetyProvider } from "../target-model/identities/source.js";
+import { csharpSourceSafetyProviders } from "../target-model/identities/source.js";
 import type { CsharpRuntimeContributions } from "../target-model/project/runtime.js";
 
 type CsharpCompilationSessionState =
@@ -101,7 +101,7 @@ export function createCsharpCompilationSession(
       return Object.freeze({
         semanticsModules: csharpSourceSemanticsModules(),
         declarationProviders: Object.freeze([createCsharpSourceVirtualModulesProvider(), ...sourceDeclarationProviders]),
-        safetyProviders: Object.freeze([csharpSourceSafetyProvider]),
+        safetyProviders: csharpSourceSafetyProviders,
         extensions: Object.freeze([createCsharpSourceSemanticsExtension()]),
       });
     },
