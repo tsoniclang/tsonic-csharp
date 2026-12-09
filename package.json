@@ -46,9 +46,8 @@
     "entry": "."
   },
   "scripts": {
-    "build": "bash scripts/build.sh",
-    "test": "bash \"${TSONIC_ROOT:-../tsonic}/test/scripts/run-all.sh\" --scope tsonic-csharp",
-    "test:parallel": "bash \"${TSONIC_ROOT:-../tsonic}/test/scripts/run-parallel.sh\" --scope tsonic-csharp"
+    "build": "node node_modules/@typescript/native-preview/bin/tsgo.js --project tsconfig.json --pretty false",
+    "test": "TSONIC_TEST_WORKERS=1 bash \"${TSONIC_ROOT:-../tsonic}/test/scripts/bounded-run.sh\" host bash -ec 'npm run build && node scripts/test/build-dotnet-provider-fixtures.mjs && node --test --test-concurrency=1 \"test/**/*.test.mjs\"'"
   },
   "peerDependencies": {
     "@tsonic/host": "0.1.2",
@@ -68,7 +67,9 @@
     "@tsonic/js-source-profile": "file:../tsonic/packages/js-source-profile",
     "@tsonic/source-core": "file:../tsonic/packages/source-core",
     "@tsonic/target-api": "file:../tsonic/packages/target-api",
-    "@tsonic/tsts": "file:../tsonic/packages/tsts"
+    "@tsonic/tsts": "file:../tsonic/packages/tsts",
+    "@types/node": "25.9.1",
+    "@typescript/native-preview": "7.0.0-dev.20260617.2"
   },
   "engines": {
     "node": ">=22.18.0"

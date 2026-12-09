@@ -49,4 +49,5 @@ npm run build
 npm test
 ```
 
-`npm test` runs the repository through Tsonic's bounded parallel test harness.
+`npm run build` uses the package's pinned native TypeScript compiler and installed declarations.
+`npm test` builds the package and .NET fixtures before running the full C# test bank serially under the Host resource guard.
