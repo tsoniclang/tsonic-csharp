@@ -2301,6 +2301,31 @@ System.Console.Write($"{object.ReferenceEquals(view,saved)}:{view.read()}:{Modul
     "True:True:True:False");
 });
 
+test("an external caller supplies the only implementing object through a native parameter", async () => {
+  const result = await compileReflectedSource(`
+interface Reader { read():boolean; }
+class One implements Reader { read():boolean {return true;} }
+export function upcast(value:One):Reader { return value; }`, ["upcast"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `One supplied = new One(); Reader answer = Module.upcast(value:supplied);
+System.Console.Write($"{answer.read()}:{object.ReferenceEquals(supplied,answer)}");`), "True:True");
+});
+
+test("implicit derived constructors forward the selected arguments and keep their own fields", async () => {
+  const result = await compileReflectedSource(`
+class Base { constructor(public flag:boolean){} }
+class Mid extends Base { mark:boolean=true; }
+class Child extends Mid { own:boolean=false; }
+class Written extends Child { constructor(value:boolean) {super(value);} }
+export function make(flag:boolean):Child {return new Child(flag);}
+export function written(flag:boolean):Written {return new Written(flag);}`, ["make","written"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `var yes=Module.make(true); var no=new Child(flag:false); var written=Module.written(true);
+System.Console.Write($"{yes.flag}:{no.flag}:{no.mark}:{no.own}:{written.flag}:{written.mark}");`), "True:False:True:False:True:True");
+});
+
 test("an implicit base runs its field placements once before the written continuation", async () => {
   const result = await compileReflectedSource(`
 let derivedStarted:boolean = false;

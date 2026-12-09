@@ -257,6 +257,18 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     }
     return null;
   }
+  const effectiveConstructor = (owner: AuthoredClass) => declaringClass(owner, candidate => candidate.explicitConstructor || candidate.base === null);
+  const placedConstructor = (owner: AuthoredClass, body: Body, cursor: { block: MirBlock["id"]; position: number },
+    site: MirBlock["terminator"]["tir"], receiver: Body["mir"]["places"][number]["id"] | null, prefix: MirBlock["id"] | null): AuthoredClass | null => {
+    let current: AuthoredClass | null = owner;
+    let remaining = classes.size;
+    while (current !== null && remaining-- > 0) {
+      if ((current.base === null || !current.explicitConstructor) && !fieldPlacements(body, current, cursor, site, receiver, prefix, candidateOf)) return null;
+      if (current.explicitConstructor || current.base === null) return current;
+      current = classes.get(current.base) ?? null;
+    }
+    return null;
+  };
   function bodyOf({ body, entry, placement }: Candidate): ScalarBodyPlan | NativeFieldInitializer {
     const signature = index.types.signatures[body.tir.signature];
     const header = body.mir.blocks[0];
@@ -271,11 +283,16 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       const receiver = first.kind === "call" && first.receiver?.kind === "place" ? body.mir.places[first.receiver.place] : undefined;
       const local = receiver?.base.kind === "local" ? body.mir.locals[receiver.base.local] : undefined;
       const receiverPlace = receiver !== undefined && local?.role.kind === "receiver" && receiver.storage === body.tir.classReceiver?.storage ? receiver.id : null;
-      const prefix = expected.explicitConstructor ? entry.block : null;
-      if (!fieldPlacements(body, placement.owner, cursor, first.tir, receiverPlace, prefix, candidateOf)
-        || expected.base === null && !fieldPlacements(body, expected, cursor, first.tir, receiverPlace, prefix, candidateOf))
+      if (!fieldPlacements(body, placement.owner, cursor, first.tir, receiverPlace, entry.block, candidateOf))
         return { kind: "unsupported", operation: "ordered pre-base field initialization", origin: first.origin };
-      if (!expected.explicitConstructor) base = { call: null, next: cursor.block };
+      const implementation = placedConstructor(expected, body, cursor, first.tir, receiverPlace, entry.block);
+      if (implementation === null)
+        return { kind: "unsupported", operation: "ordered base construction", origin: first.origin };
+      if (!implementation.explicitConstructor) {
+        if (cursor.block !== entry.block && body.mir.blocks[entry.block]?.statements.length !== 0)
+          return { kind: "unsupported", operation: "implicit base construction prefix", origin: first.origin };
+        base = { call: null, next: cursor.block };
+      }
       else {
         const block = body.mir.blocks[cursor.block];
         const call = block?.terminator;
@@ -284,7 +301,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         if (block?.tryPart !== null || call?.kind !== "call" || use?.placement !== cursor.position
           || cursor.position > 0 && block.statements.length !== 0 || call.receiver?.kind !== "place" || call.receiver.place !== receiverPlace
           || call.tir.body !== first.tir.body || call.tir.node !== first.tir.node
-          || selected?.owner !== expected || selected.member.kind !== "constructor" || call.destination !== null || call.unwind.kind !== "escape"
+          || selected?.owner !== implementation || selected.member.kind !== "constructor" || call.destination !== null || call.unwind.kind !== "escape"
           || call.arguments.length !== use.execution.provided)
           return { kind: "unsupported", operation: "authored base constructor placement", origin: header.origin };
         base = { call, next: call.next };
@@ -328,7 +345,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         return field?.storage === storage && field.node === projection.field.node ? field.name : null;
       },
       classAllocation(block) {
-        return authoredAllocation(body, block, classOf, candidateOf);
+        return authoredAllocation(body, block, classOf, candidateOf, placedConstructor);
       },
       staticField(definition) {
         const field = definitions.get(definition);
@@ -492,6 +509,21 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const base = owner.base === null ? null : classes.get(owner.base);
     if (owner.base !== null && base == null) return declined("authored native base declaration");
     if (base != null) emitClass(base);
+    if (base != null && !owner.explicitConstructor) {
+      const implementation = effectiveConstructor(base);
+      if (implementation === null) return declined("inherited constructor declaration", owner.origin);
+      if (implementation.explicitConstructor) {
+        const baseEntries = emittedClasses.get(implementation)?.members;
+        if (baseEntries === undefined || !baseEntries.some(entry => entry.kind === "ConstructorDeclaration"))
+          return declined("selected inherited constructor entry", owner.origin);
+        for (const entry of baseEntries) if (entry.kind === "ConstructorDeclaration") entries.push({
+          kind: "ConstructorDeclaration", name: owner.name, modifiers: entry.modifiers, parameters: entry.parameters,
+          baseArguments: entry.parameters.map(parameter => ({ kind: "Argument", expression: identifier(parameter.name),
+            ...(parameter.passing === undefined ? {} : { passing: parameter.passing }) })),
+          body: { kind: "Block", statements: [] },
+        });
+      }
+    }
     for (const field of owner.fields.values()) {
       if (base != null) {
         if (field.inherited === undefined) return declined("selected derived instance field storage", field.origin);
@@ -608,14 +640,17 @@ function fieldPlacements(body: Body, owner: AuthoredClass, cursor: { block: MirB
 }
 
 function authoredAllocation(body: Body, block: MirBlock, classOf: (storage: Storage) => AuthoredClass | null,
-  candidateOf: (instance: Body["instance"], provided: number) => Candidate | undefined): ScalarClassAllocation | null {
+  candidateOf: (instance: Body["instance"], provided: number) => Candidate | undefined,
+  placedConstructor: (owner: AuthoredClass, body: Body, cursor: { block: MirBlock["id"]; position: number }, site: MirBlock["terminator"]["tir"],
+    receiver: Body["mir"]["places"][number]["id"], prefix: null) => AuthoredClass | null): ScalarClassAllocation | null {
   const allocation = block.terminator;
   if (allocation.kind !== "class-allocate" || allocation.unwind.kind !== "escape" || block.tryPart !== null) return null;
   const location = body.mir.places[allocation.destination];
   const owner = location === undefined ? null : classOf(location.storage);
   if (owner === null || location?.base.kind !== "local") return null;
   const cursor = { block: allocation.next, position: 0 };
-  if (owner.base === null && !fieldPlacements(body, owner, cursor, allocation.tir, allocation.destination, null, candidateOf)) return null;
+  const implementation = placedConstructor(owner, body, cursor, allocation.tir, allocation.destination, null);
+  if (implementation === null) return null;
   const { block: next, position } = cursor;
   const placement = () => {
     const block = body.mir.blocks[next];
@@ -627,12 +662,12 @@ function authoredAllocation(body: Body, block: MirBlock, classOf: (storage: Stor
     return { call, execution: call.callee.execution };
   };
   const written = placement();
-  if (!owner.explicitConstructor)
+  if (!implementation.explicitConstructor)
     return written === undefined && body.mir.blocks[next] !== undefined ? { type: owner.type, arguments: [], next } : null;
   if (written == null || written.call.destination !== null) return null;
   const { call: place, execution } = written;
   const selected = candidateOf(execution.instance, execution.provided);
-  if (selected?.placement?.owner !== owner || selected.placement.member.kind !== "constructor") return null;
+  if (selected?.placement?.owner !== implementation || selected.placement.member.kind !== "constructor") return null;
   const arguments_: MirOperand[] = [];
   for (const operand of place.arguments) {
     if (operand.kind !== "value" || operand.passing !== "by-value"

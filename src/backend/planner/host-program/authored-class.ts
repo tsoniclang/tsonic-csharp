@@ -109,7 +109,6 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
     methods.set(member.tsonic.definition, { kind: "method", name: method, access: access(member) });
     memberNames.add(method);
   }
-  if (base !== null && !explicitConstructor) return null;
   const name = allocate(originalName, memberNames);
   return { kind: "class", name, originalName, origin: declaration.origin, type: qualify(name), base, interfaces, fields, methods, explicitConstructor, constructorFormals };
 }
