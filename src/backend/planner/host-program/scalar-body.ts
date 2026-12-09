@@ -62,7 +62,7 @@ interface IndexedAccess {
 
 export type ScalarBodyPlan =
   | { readonly kind: "complete"; readonly parameters: readonly CsharpParameter[]; readonly returnType: CsharpTypeNode;
-      readonly block: CsharpBlock; readonly unsafe: boolean }
+      readonly block: CsharpBlock; readonly unsafe: boolean; readonly async: "none" | "with-await" | "without-await" }
   | Refused;
 
 const name = (value: string): CsharpExpression => ({ kind: "IdentifierName", name: value });
@@ -814,11 +814,12 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
     if (region?.handler != null) pending.push({ id: region.handler, indexed: null });
     if (region?.cleanup != null) pending.push({ id: region.cleanup, indexed: null });
   }
-  if (asynchronous !== awaiting) return refuse(header.origin, "selected native async body without its await");
+  if (awaiting && !asynchronous) return refuse(header.origin, "native await in a synchronous body");
   const statementAt = (block: MirBlock["id"]) => statements.get(block)?.emitted;
   const regions = protection?.assemble(statementAt, targets, local => usedExceptions?.has(local) === true);
   const roots = protection?.root ?? physicalBlocks(body);
   const entryLabel = protection?.branchLabel(null, entry.block) ?? blockLabel(entry.block);
   for (const statement of assembleNativeBlocks(roots, entryLabel, statementAt, targets, regions)) variables.push(statement);
-  return { kind: "complete", parameters, returnType: result, block: content(variables), unsafe };
+  return { kind: "complete", parameters, returnType: result, block: content(variables), unsafe,
+    async: !asynchronous ? "none" : awaiting ? "with-await" : "without-await" };
 }

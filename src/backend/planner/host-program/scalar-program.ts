@@ -285,8 +285,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
 function method(candidate: Candidate, plan: LocalPlan, access: "public" | "internal" | "private"): CsharpTypeMember {
   const modifiers: CsharpModifier[] = [access, "static"];
   if (plan.unsafe) modifiers.push("unsafe");
-  if (candidate.body.tir.asynchronous) modifiers.push("async");
+  if (plan.async !== "none") modifiers.push("async");
   return { kind: "MethodDeclaration", name: candidate.name,
     modifiers,
+    ...(plan.async === "without-await" ? { asyncWithoutAwait: true } : {}),
     returnType: plan.returnType, parameters: plan.parameters, body: plan.block };
 }

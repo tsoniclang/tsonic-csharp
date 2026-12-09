@@ -68,6 +68,7 @@ export interface CsharpMethodDeclaration {
   readonly returnRef?: "ref" | "ref readonly";
   readonly kind: "MethodDeclaration";
   readonly shadowsEnclosingTypeParameter?: true;
+  readonly asyncWithoutAwait?: true;
   readonly explicitInterface?: CsharpTypeNode;
   readonly name: string;
   readonly modifiers: readonly CsharpModifier[];

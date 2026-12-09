@@ -482,6 +482,35 @@ System.Console.Write(":" + drained.IsCompletedSuccessfully);`),
   "False:True:False:True:False:True");
 });
 
+test("selected async entries with no await run immediately and preserve native Task completion", async () => {
+  const source = `import { Exception } from "@tsonic/dotnet/System.js";
+let reached: boolean = false;
+export async function completed(value:boolean):Promise<boolean> { reached = value; return !value; }
+export async function failed(error:Exception):Promise<void> { throw error; }
+export function called():boolean { return reached; }
+export async function waiting(input:Promise<boolean>):Promise<boolean> { return await input; }`;
+  const result = await compileReflectedSource(source, ["completed", "failed", "called", "waiting"],
+    emitScalarTarget, [], { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal((artifact.text.match(/^\s*#pragma warning disable CS1998$/gmu) ?? []).length, 2);
+  assert.equal((artifact.text.match(/^\s*#pragma warning restore CS1998$/gmu) ?? []).length, 2);
+  assert.equal((artifact.text.match(/\bawait\b/gu) ?? []).length, 1);
+  assert.doesNotMatch(artifact.text, /Task\.(?:Run|FromResult|FromException)|TaskCompletionSource/u);
+  assert.equal(runNative(artifact, `using System;
+var completed = Module.completed(true);
+Console.Write($"{Module.called()}:{completed.IsCompletedSuccessfully}:{await completed}");
+var original = new InvalidOperationException();
+var failed = Module.failed(original);
+try { await failed; }
+catch (Exception error) { Console.Write($":{failed.IsFaulted}:{ReferenceEquals(original, error)}"); }
+var cancellation = new OperationCanceledException();
+var canceled = Module.failed(cancellation);
+try { await canceled; }
+catch (Exception error) { Console.Write($":{canceled.IsCanceled}:{ReferenceEquals(cancellation, error)}"); }`),
+  "True:True:False:True:True:True:True");
+});
+
 test("a reflected derived class retains its imported canonical base without an executable body", async () => {
   const source = `import { Thread } from "@tsonic/dotnet/System.Threading.js";
 export function barrier(value: number): number { Thread.MemoryBarrier(); return value; }`;

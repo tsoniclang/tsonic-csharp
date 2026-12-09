@@ -205,6 +205,7 @@ function printMethodLines(method: CsharpMethodDeclaration, context: CsharpPrintC
       ...signature.slice(0, -1), `${signature[signature.length - 1]};`, ...typeParameterShadowingPragma(method, "restore")];
   }
   return [
+    ...asyncWithoutAwaitPragma(method, "disable"),
     ...context.printAttributes(method.attributes),
     ...typeParameterShadowingPragma(method, "disable"),
     `${modifiers}${returnType} ${qualifier}${method.name}${typeParameters}(${parameters})`,
@@ -213,7 +214,12 @@ function printMethodLines(method: CsharpMethodDeclaration, context: CsharpPrintC
     "{",
     ...indentLines(context.printStatements(method.body.statements)),
     "}",
+    ...asyncWithoutAwaitPragma(method, "restore"),
   ];
+}
+
+function asyncWithoutAwaitPragma(method: CsharpMethodDeclaration, action: "disable" | "restore"): readonly string[] {
+  return method.asyncWithoutAwait === true ? [`#pragma warning ${action} CS1998`] : [];
 }
 
 function typeParameterShadowingPragma(
