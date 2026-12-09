@@ -1,4 +1,5 @@
 import type { HostProgram } from "@tsonic/host";
+import type { ReflectionOf } from "../../../compilation/reflection-inputs.js";
 import { instanceKey } from "@tsonic/host";
 import type { ExtensionDiagnostic } from "@tsonic/tsts";
 import type { CsharpClassDeclaration, CsharpCompilationUnit, CsharpExpression, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
@@ -34,7 +35,7 @@ function available(stem: string, used: Set<string>): string {
   return candidate;
 }
 
-export function planScalarProgram(program: HostProgram, reflection: DotnetReflectionTypeDataProvider,
+export function planScalarProgram(program: HostProgram, reflectionOf: ReflectionOf,
   namespace: string | null, entryMode: "generated-executable" | "module-initialization"): ScalarProgramPlan {
   const { index } = program;
   const selectedModules = new Set<HostProgram["modules"][number]["module"]>();
@@ -94,19 +95,19 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
     receiver: moduleOwner,
     name,
   });
-  let checkedReferences = false;
+  const checkedReferences = new Set<DotnetReflectionTypeDataProvider>();
   let referenceFailure: ExtensionDiagnostic | undefined;
-  const admitReferences = () => {
-    if (!checkedReferences) {
+  const admitReferences = (reflection: DotnetReflectionTypeDataProvider) => {
+    if (referenceFailure === undefined && !checkedReferences.has(reflection)) {
       referenceFailure = reflection.validateReferences();
-      checkedReferences = true;
+      checkedReferences.add(reflection);
     }
     return referenceFailure === undefined;
   };
   const rejected = (failure: Rejected): ScalarProgramPlan => referenceFailure === undefined
     ? failure : { kind: "provider-refused", origin: failure.origin, diagnostic: referenceFailure };
-  const nominal = selectedNativeNominals(index, reflection, admitReferences, (type, selected) => scalarType(index.types, type, selected));
-  const native = selectedNativeMembers(index, reflection, nominal, {
+  const nominal = selectedNativeNominals(index, reflectionOf, admitReferences, (type, selected) => scalarType(index.types, type, selected));
+  const native = selectedNativeMembers(index, reflectionOf, nominal, {
     newName: () => available("native", used), qualify: member,
   }, admitReferences);
   const candidates = new Map<string, ReadonlyMap<number, Candidate>>();

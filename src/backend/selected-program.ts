@@ -3,12 +3,15 @@ import type { PluginLoadRequest, PreparedTargetPack, Result, SelectedTarget, Tar
 import { loadCsharpProviderPackages, selectedProviderInputs } from "../compilation/capability-inputs.js";
 import type { SelectedProviderPackage } from "../compilation/capability-inputs.js";
 import { resolve } from "node:path";
-import { openCsharpReflectionInputs } from "../compilation/reflection-inputs.js";
+import { openCsharpReflectionInputs, selectedReflectionOf } from "../compilation/reflection-inputs.js";
+import { createCapabilityDotnetProviders } from "../providers/native/contributions.js";
+import type { CsharpCapabilityDotnetProvider } from "../providers/native/contributions.js";
 import { csharpNativeFacts } from "../compilation/native-facts.js";
 import { csharpCheckerInputs, loadCsharpSourceModules } from "../compilation/source-registrations.js";
 import type { CsharpCheckerInputs, CsharpSourceModules } from "../compilation/source-registrations.js";
 import { isCsharpTargetOption, selectedCsharpTargetConfiguration } from "../options/csharp-target-options.js";
 import type { DotnetReflectionTypeDataProvider } from "../providers/native/reflection/provider.js";
+import { DotnetRegistrationConflict } from "../providers/native/provider.js";
 import { csharpSourceProfileContributions } from "../source/profiles/source-profile-declarations.js";
 import { csharpSourceSafetyProviders, csharpTargetId, csharpTargetProviderId } from "../target-model/identities/source.js";
 import { analyzeCsharpProject } from "../analysis/project/index.js";
@@ -107,17 +110,29 @@ function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, packages:
   }
   const namespace = configuration.namespace === undefined ? null : classified.value.namespace;
   let reflection: DotnetReflectionTypeDataProvider;
+  let external: readonly CsharpCapabilityDotnetProvider[];
   try {
-    ({ reflection } = openCsharpReflectionInputs(configuration, projectDirectory, paths.cacheRoot));
+    const opened = openCsharpReflectionInputs(configuration, projectDirectory, paths.cacheRoot);
+    reflection = opened.reflection;
+    external = createCapabilityDotnetProviders(inputs.value.target, opened.storage, opened.toolchain);
   } catch (error) {
     if (!(error instanceof Error)) throw error;
     return refuseCsharp("CSHARP_REFLECTION_INPUT_INVALID", error.message, null);
   }
+  let checker: Result<CsharpCheckerInputs>;
+  try {
+    checker = csharpCheckerInputs(modules, reflection, configuration.targetFramework, inputs.value.declarations, external, inputs.value.requiredProviderModules);
+  } catch (error) {
+    if (!(error instanceof DotnetRegistrationConflict)) throw error;
+    return refuseCsharp("CSHARP_CAPABILITY_INPUT_INVALID", error.message, null);
+  }
+  if (checker.kind === "refused") return checker;
+  const reflectionOf = selectedReflectionOf([reflection, ...external.map(row => row.provider)]);
   let closed = false;
   const handoff: TargetHandoff = (program, configured) => {
     if (closed) return refuseCsharp(invalidOption, "The C# session is closed.", null);
     if (configured !== options) return refuseCsharp(invalidOption, "The handoff options do not belong to this C# session.", null);
-    const plan = planScalarProgram(program, reflection, namespace,
+    const plan = planScalarProgram(program, reflectionOf, namespace,
       configuration.project.kind === "generated" && configuration.outputType === "Exe" ? "generated-executable" : "module-initialization");
     if (plan.kind === "unsupported") return refuseCsharp(unsupported, `C# scalar emission does not support ${plan.operation}.`, plan.origin);
     if (plan.kind === "provider-refused") {
@@ -137,8 +152,6 @@ function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, packages:
     return { kind: "ok", value: materializeCsharpOutputPlan({ sources, project, runtimeArtifacts: inputs.value.artifacts }), diagnostics: [] };
   };
   try {
-    const checker = csharpCheckerInputs(modules, reflection, configuration.targetFramework, inputs.value.declarations, inputs.value.requiredProviderModules);
-    if (checker.kind === "refused") return checker;
     return use({ reflection, handoff, checker: checker.value, targetFramework: configuration.targetFramework,
       declarations: csharpSourceProfileContributions(selection.surfaceIds).declarations,
       nativeFacts: csharpNativeFacts(), safetyProviders: csharpSourceSafetyProviders });

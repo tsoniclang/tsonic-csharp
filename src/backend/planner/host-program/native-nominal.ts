@@ -1,4 +1,5 @@
 import type { HostProgram } from "@tsonic/host";
+import type { ReflectionOf } from "../../../compilation/reflection-inputs.js";
 import type { DotnetReflectionTypeDataProvider } from "../../../providers/native/reflection/provider.js";
 import type { TargetTypeRef } from "../../../target-model/types/model.js";
 import { csharpTargetBindingFact } from "../../../target-model/types/model.js";
@@ -20,10 +21,9 @@ export interface SelectedNominal {
 export type SelectedNominalOf = (term: Nominal) => SelectedNominal | null;
 type NativeArgumentMatch = (source: SourceType, native: TargetTypeRef) => boolean;
 
-export function selectedNativeNominals(index: Index, reflection: DotnetReflectionTypeDataProvider,
-  admitReferences: () => boolean, render: (type: SourceType, nominal: SelectedNominalOf) => CsharpTypeNode | null): SelectedNominalOf {
+export function selectedNativeNominals(index: Index, reflectionOf: ReflectionOf,
+  admitReferences: (provider: DotnetReflectionTypeDataProvider) => boolean, render: (type: SourceType, nominal: SelectedNominalOf) => CsharpTypeNode | null): SelectedNominalOf {
   if (index.nativeNominals.length === 0) return () => null;
-  const provider = reflection;
   const declarations = new Map<Row["definition"], Row | null>();
   for (const row of index.nativeNominals) declarations.set(row.definition, declarations.has(row.definition) ? null : row);
   const prepared = new Map<Nominal, SelectedNominal | null>();
@@ -33,11 +33,13 @@ export function selectedNativeNominals(index: Index, reflection: DotnetReflectio
     if (prior !== undefined) return prior;
     const row = declarations.get(term.definition);
     if (row == null || row.provider.memberId !== null || row.provider.signatureId !== null) return null;
+    const provider = reflectionOf(row.provider.module);
+    if (provider === undefined) return null;
     const binding = csharpTargetBindingFact(provider.qualifiedNominalBinding({ ...row.provider.module, exportId: row.provider.exportId }));
     if (binding === undefined || (row.holding === "in-place" ? binding.kind !== "struct" : binding.kind !== "class" && binding.kind !== "interface")) return null;
     const physical = binding.csharpType;
     if (physical?.kind !== "target-named" || physical.id !== binding.id || (binding.typeParameters?.length ?? 0) !== term.arguments.length
-      || (physical.typeArguments?.length ?? 0) !== term.arguments.length || !admitReferences()) return null;
+      || (physical.typeArguments?.length ?? 0) !== term.arguments.length || !admitReferences(provider)) return null;
     prepared.set(term, null);
     const arguments_: CsharpTypeNode[] = [];
     for (const [position, argument] of term.arguments.entries()) {

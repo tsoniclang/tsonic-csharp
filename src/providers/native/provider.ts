@@ -393,6 +393,8 @@ function resolveDotnetDependencyModuleFrom(
   };
 }
 
+export class DotnetRegistrationConflict extends Error {}
+
 function validateDotnetProviderRegistrations(
   registrations: readonly DotnetBindingProviderOptions[],
 ): void {
@@ -404,13 +406,13 @@ function validateDotnetProviderRegistrations(
       registration.provider.identity.version,
     ]);
     if (identities.has(identity)) {
-      throw new Error(
+      throw new DotnetRegistrationConflict(
         `.NET source provider registration duplicates '${registration.provider.identity.id}@${registration.provider.identity.version}'.`,
       );
     }
     const prefix = (registration.moduleSpecifierPolicy ?? dotnetModuleSpecifierPolicy).modulePrefix;
     if (prefixes.has(prefix)) {
-      throw new Error(
+      throw new DotnetRegistrationConflict(
         `.NET source provider registration duplicates module prefix '${prefix}'.`,
       );
     }

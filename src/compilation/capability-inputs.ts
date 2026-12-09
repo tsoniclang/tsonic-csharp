@@ -1,11 +1,20 @@
 import { hostDiagnosticCode, loadPackagePlugin } from "@tsonic/host";
 import type { PackagePluginInstance, PluginLoadRequest, PreparedAnalysisSnapshot, Result, SelectedTarget, TargetArtifacts } from "@tsonic/host";
-import type { SourceDeclarationProvider } from "@tsonic/tsts";
 import { isContributionRecord } from "../providers/model/contribution-values.js";
+import { collectCsharpCapabilityContributions } from "../providers/native/contributions.js";
+import type { CollectedCsharpCapabilityContributions } from "../providers/native/contributions.js";
 import type { createCsharpProviderPackage } from "../providers/packages/package.js";
 import type { CsharpRuntimeReference } from "../target-model/project/runtime.js";
+import type { SourceDeclarationProvider } from "@tsonic/tsts";
 
-type ProviderPackage = ReturnType<typeof createCsharpProviderPackage>;
+type DirectPackage = ReturnType<typeof createCsharpProviderPackage>;
+interface ProviderPackage {
+  readonly id: string;
+  readonly moduleOwnership: DirectPackage["moduleOwnership"];
+  readonly createTargetContributions: (context: { readonly selectedSurfaceIds: readonly string[] }) => readonly unknown[];
+  readonly sourceCompilerContributions?: DirectPackage["sourceCompilerContributions"];
+  readonly runtimeContributions?: DirectPackage["runtimeContributions"];
+}
 type Reference = PackagePluginInstance["reference"];
 export interface SelectedProviderPackage {
   readonly reference: Reference;
@@ -14,11 +23,13 @@ export interface SelectedProviderPackage {
 
 export interface CapabilityDeclaration {
   readonly reference: Reference;
-  readonly provider: SourceDeclarationProvider;
+  readonly capabilityId: string;
+  readonly provider: SourceDeclarationProvider | null;
 }
 
 interface CapabilityInputs {
   readonly declarations: readonly CapabilityDeclaration[];
+  readonly target: CollectedCsharpCapabilityContributions;
   readonly requiredProviderModules: PreparedAnalysisSnapshot["contributions"]["requiredProviderModules"];
   readonly references: readonly CsharpRuntimeReference[];
   readonly artifacts: TargetArtifacts["artifacts"];
@@ -30,13 +41,30 @@ function invalid(message: string): Extract<Result<never>, { kind: "refused" }> {
     severity: "error", site: { kind: "none" }, source: "tsonic-csharp", message, arguments: [], related: [], evidence: [], fix: null }] };
 }
 
-function isProviderPackage(plugin: unknown): plugin is ProviderPackage {
-  return isContributionRecord(plugin) && plugin.kind === "target-capability" && plugin.targetId === "csharp"
-    && typeof plugin.id === "string" && plugin.id.length > 0 && Array.isArray(plugin.moduleOwnership)
-    && plugin.moduleOwnership.every(row => isContributionRecord(row) && typeof row.specifierPrefix === "string"
-      && row.specifierPrefix.length > 0 && (row.message === undefined || typeof row.message === "string"))
-    && typeof plugin.sourceCompilerContributions === "function" && typeof plugin.createTargetContributions === "function"
-    && typeof plugin.runtimeContributions === "function";
+type ProviderMethods = Omit<ProviderPackage, "id" | "moduleOwnership">;
+
+function providerMethods(methods: Readonly<Record<keyof ProviderMethods, unknown>>): methods is typeof methods & ProviderMethods {
+  return typeof methods.createTargetContributions === "function"
+    && (methods.sourceCompilerContributions === undefined || typeof methods.sourceCompilerContributions === "function")
+    && (methods.runtimeContributions === undefined || typeof methods.runtimeContributions === "function");
+}
+
+function captureProviderPackage(plugin: unknown): ProviderPackage | null {
+  if (!isContributionRecord(plugin) || plugin.kind !== "target-capability" || plugin.targetId !== "csharp") return null;
+  const { id, moduleOwnership, createTargetContributions, sourceCompilerContributions, runtimeContributions } = plugin;
+  if (typeof id !== "string" || id.length === 0 || !Array.isArray(moduleOwnership)) return null;
+  const ownership: { specifierPrefix: string; message?: string }[] = [];
+  for (const row of moduleOwnership) {
+    if (!isContributionRecord(row)) return null;
+    const { specifierPrefix, message } = row;
+    if (typeof specifierPrefix !== "string" || !specifierPrefix || (message !== undefined && typeof message !== "string")) return null;
+    ownership.push(message === undefined ? { specifierPrefix } : { specifierPrefix, message });
+  }
+  const methods = { createTargetContributions, sourceCompilerContributions, runtimeContributions };
+  if (!providerMethods(methods)) return null;
+  return { id, moduleOwnership: ownership, createTargetContributions: methods.createTargetContributions.bind(plugin),
+    ...(methods.sourceCompilerContributions === undefined ? {} : { sourceCompilerContributions: methods.sourceCompilerContributions.bind(plugin) }),
+    ...(methods.runtimeContributions === undefined ? {} : { runtimeContributions: methods.runtimeContributions.bind(plugin) }) };
 }
 
 export async function loadCsharpProviderPackages(requests: readonly PluginLoadRequest[]): Promise<Result<readonly SelectedProviderPackage[]>> {
@@ -45,8 +73,9 @@ export async function loadCsharpProviderPackages(requests: readonly PluginLoadRe
   for (const request of requests) {
     const opened = await loadPackagePlugin(request);
     if (opened.kind === "refused") return opened;
-    const { reference, plugin } = opened.value;
-    if (!isProviderPackage(plugin)) return invalid(`Package '${request.packageName}' did not supply a C# source provider capability.`);
+    const { reference } = opened.value;
+    const plugin = captureProviderPackage(opened.value.plugin);
+    if (plugin === null) return invalid(`Package '${request.packageName}' did not supply a C# target capability.`);
     if (selected.has(plugin.id)) return invalid(`Multiple installed packages supply C# capability '${plugin.id}'.`);
     selected.add(plugin.id);
     packages.push({ reference, plugin });
@@ -63,26 +92,36 @@ export function selectedProviderInputs(packages: readonly SelectedProviderPackag
   const references = [];
   const artifacts = [];
   try {
+    const context = Object.freeze({ selectedSurfaceIds: Object.freeze([...selection.surfaceIds]) });
+    function* targetContributions() {
+      for (const { plugin } of packages) yield {
+        capabilityId: plugin.id, moduleOwnership: plugin.moduleOwnership, contributions: plugin.createTargetContributions(context),
+      };
+    }
+    const target = collectCsharpCapabilityContributions(targetContributions());
     for (const { reference, plugin } of packages) {
-      const inputs = plugin.sourceCompilerContributions({ selectedSurfaceIds: selection.surfaceIds });
-      if (Object.keys(inputs).some(key => key !== "declarationProviders"))
+      const inputs = plugin.sourceCompilerContributions?.(context);
+      if (inputs !== undefined && Object.keys(inputs).some(key => key !== "declarationProviders"))
         return invalid(`Capability '${plugin.id}' supplied source inputs other than its direct declaration provider.`);
-      const [provider] = inputs.declarationProviders;
-      if (inputs.declarationProviders.length !== 1 || provider === undefined)
+      const providers = inputs?.declarationProviders;
+      const provider = providers?.[0];
+      if (inputs !== undefined && (providers?.length !== 1 || provider === undefined))
         return invalid(`Capability '${plugin.id}' did not supply its package declaration provider.`);
-      declarations.push({ provider, reference });
-      for (const { specifierPrefix, message } of plugin.moduleOwnership)
-        requiredProviderModules.push({ specifierPrefix, providerId: provider.identity.id,
+      declarations.push({ provider: provider ?? null, reference, capabilityId: plugin.id });
+      for (const { specifierPrefix, message } of plugin.moduleOwnership) {
+        const native = target.dotnetProviders.find(row => row.capabilityId === plugin.id && row.contribution.moduleSpecifierPolicy.modulePrefix === specifierPrefix);
+        requiredProviderModules.push({ specifierPrefix, providerId: native?.contribution.providerIdentity.id ?? provider?.identity.id ?? null,
           message: message ?? `The '${plugin.id}' capability requires its selected source provider.` });
-      if (generated) {
+      }
+      if (generated && plugin.runtimeContributions !== undefined) {
         const runtime = plugin.runtimeContributions();
         for (const item of runtime.references ?? []) references.push(item);
         for (const item of runtime.artifacts ?? []) artifacts.push(item);
       }
     }
+    return { kind: "ok", diagnostics: [], value: { declarations, requiredProviderModules, references, artifacts, target } };
   } catch (error) {
     if (!(error instanceof Error)) throw error;
     return invalid(error.message);
   }
-  return { kind: "ok", diagnostics: [], value: { declarations, requiredProviderModules, references, artifacts } };
 }

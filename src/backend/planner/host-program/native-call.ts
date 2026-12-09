@@ -1,5 +1,6 @@
 import { bindingVectorKey } from "@tsonic/host";
 import type { HostProgram } from "@tsonic/host";
+import type { ReflectionOf } from "../../../compilation/reflection-inputs.js";
 import type { DotnetReflectionTypeDataProvider } from "../../../providers/native/reflection/provider.js";
 import type { DotnetTargetFunctionProjection, DotnetTargetMemberProjection } from "../../../providers/native/relations/target-relations.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
@@ -110,8 +111,8 @@ function matchesNativeValue(index: Index, source: Type, native: TargetTypeRef, r
   return returnsVoid || returned !== undefined && matches(signature.result, returned);
 }
 
-export function selectedNativeMembers(index: Index, reflection: DotnetReflectionTypeDataProvider, nominal: SelectedNominalOf,
-  scope: ForwardingScope, admitReferences: () => boolean): NativeMembers {
+export function selectedNativeMembers(index: Index, reflectionOf: ReflectionOf, nominal: SelectedNominalOf,
+  scope: ForwardingScope, admitReferences: (provider: DotnetReflectionTypeDataProvider) => boolean): NativeMembers {
   const byDeclaration = new Map<Candidate["definition"], Map<string, Candidate | null>>();
   for (const record of index.signatures) {
     if (record.kind !== "api-signature" || record.provider === null || record.bindings.kind !== "instantiated") continue;
@@ -123,6 +124,8 @@ export function selectedNativeMembers(index: Index, reflection: DotnetReflection
   const methods = new Map<string, CsharpMethodDeclaration>();
   function instanceMember(instance: SelectedNominal, provider: NonNullable<Candidate["provider"]>, kind: "property" | "field",
     storage: Type, write: boolean): NativeMember | null {
+    const reflection = reflectionOf(provider.module);
+    if (reflection === undefined) return null;
     const projections = reflection.qualifiedMember(provider);
     const [projection] = projections;
     if (projections.length !== 1 || projection === undefined || projection.targetBinding.id !== instance.identity) return null;
@@ -133,7 +136,8 @@ export function selectedNativeMembers(index: Index, reflection: DotnetReflection
     const bindings = nativeArgumentTypes(projection.targetBinding.typeParameters ?? [], instance.source.arguments);
     if (bindings === null) return null;
     const matches = nativeValueMatch(index, reflection, nominal, bindings);
-    return matchesNativeNominal(instance, member.declaringType, matches) && matches(storage, member.returnType) ? member : null;
+    return matchesNativeNominal(instance, member.declaringType, matches) && matches(storage, member.returnType)
+      && admitReferences(reflection) ? member : null;
   }
   return {
     forwarders: () => methods.values(),
@@ -167,7 +171,7 @@ export function selectedNativeMembers(index: Index, reflection: DotnetReflection
       if (member === null || member.csharpReturnPassing !== undefined) return null;
       const name = tryCsharpIdentifier(member.targetName);
       const discarded = !writing && call.destination === null ? scalarType(index.types, value, nominal) : null;
-      if (name === undefined || !writing && call.destination === null && discarded === null || !admitReferences()) return null;
+      if (name === undefined || !writing && call.destination === null && discarded === null) return null;
       return { kind: "member", receiver: null, name, discarded, invocation: writing
         ? { operation: "property-set", valueParameterIndex: 0 } : { operation: "property-get" } };
     },
@@ -181,7 +185,7 @@ export function selectedNativeMembers(index: Index, reflection: DotnetReflection
       const targetMember = instanceMember(instance, provider, "field", storage, decision.write !== null);
       if (targetMember === null || decision.key.kind !== "text" || decision.key.value !== targetMember.sourceName
         || instance.holding !== decision.location.receiver) return null;
-      return admitReferences() ? tryCsharpIdentifier(targetMember.targetName) ?? null : null;
+      return tryCsharpIdentifier(targetMember.targetName) ?? null;
     },
     callee(body, call, decision) {
       const signatures = byDeclaration.get(decision.api.declaration);
@@ -202,9 +206,12 @@ export function selectedNativeMembers(index: Index, reflection: DotnetReflection
       const record = signatures.get(`${decision.completion.signature}:${binding}`);
       if (record?.provider == null) return null;
       const identity = record.provider;
+      const reflection = reflectionOf(identity.module);
+      if (reflection === undefined) return null;
       const selected = selectedNativeCallee(index, body, call, decision, identity, reflection, nominal, receiver,
         (member, argumentTypes, create) => {
-          const key = JSON.stringify([identity.module.providerModuleId, identity.module.moduleSpecifier, identity.exportId, identity.memberId, member.id]);
+          const key = JSON.stringify([identity.module.providerId, identity.module.providerVersion, identity.module.providerModuleId,
+            identity.module.moduleSpecifier, identity.exportId, identity.memberId, member.id]);
           let method = methods.get(key);
           if (method === undefined) {
             method = create(scope.newName());
@@ -213,7 +220,7 @@ export function selectedNativeMembers(index: Index, reflection: DotnetReflection
           }
           return { ...scope.qualify(method.name), typeArguments: argumentTypes };
         });
-      return selected !== null && admitReferences() ? selected : null;
+      return selected !== null && admitReferences(reflection) ? selected : null;
     },
   };
 }
