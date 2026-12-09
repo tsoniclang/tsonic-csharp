@@ -52,7 +52,8 @@ export interface ScalarBodyNames {
   readonly classAllocation: (block: MirBlock) => ScalarClassAllocation | null;
   readonly staticField: (definition: Extract<MirPlace["base"], { readonly kind: "static" }>["definition"]) => CsharpExpression | null;
   readonly callee: (call: Call, provided: number) => ScalarCallTarget | null;
-  readonly entry: (instance: Extract<PublishedBody, { readonly kind: "selected" }>["instance"], provided: number) => CsharpExpression | null;
+  readonly delegateEntry: (instance: Extract<PublishedBody, { readonly kind: "selected" }>["instance"], provided: number,
+    receiver: CsharpExpression | null) => CsharpExpression | null;
 }
 
 type ScalarAccess = ScalarBodyNames & {
@@ -782,10 +783,13 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       const { operation, execution, result } = end.operation.decision;
       if (operation.kind === "closure-allocate") {
         if (!unwinds(end.unwind) || execution.kind !== "invocation" || execution.failure !== "unwind" || execution.writesStorage
-          || end.destination === null || end.operands.length !== 0 || types.terms[result]?.kind !== "callable")
+          || end.destination === null || end.operands.length !== (operation.binding === "receiver" ? 1 : 0) || types.terms[result]?.kind !== "callable")
           return refuse(end.origin, "managed delegate formation");
         const destination = placeOf(body, types, names, end.destination, "location");
-        const entry = names.entry(operation.instance, operation.provided);
+        const operand = end.operands[0];
+        const receiver = operand === undefined ? null : operandOf(body, types, names, operand);
+        if (operand !== undefined && receiver === null) return refuse(end.origin, "bound delegate receiver");
+        const entry = names.delegateEntry(operation.instance, operation.provided, receiver);
         const type = names.type(result);
         if (destination === null || entry === null || type === null) return refuse(end.origin, "managed delegate entry or type");
         return transfer(end.next, [assignment(destination, { kind: "ObjectCreationExpression", type,

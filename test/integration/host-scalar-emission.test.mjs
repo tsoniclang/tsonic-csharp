@@ -2391,6 +2391,25 @@ export function upcast(value:One):Reader { return value; }`, ["upcast"], emitSca
 System.Console.Write($"{answer.read()}:{object.ReferenceEquals(supplied,answer)}");`), "True:True");
 });
 
+for (const access of ["this.value", "this.read()"]) test(`an arrow binds its lexical class object for ${access} but not for an independent body`, async () => {
+  const compiled = await compileReflectedSource(`
+class Dial {
+  constructor(public value:boolean) {}
+  private read():boolean {return this.value;}
+  bound():()=>boolean {return ()=>${access};}
+  unbound():()=>boolean {return ():boolean=>true;}
+}
+export function capture(value:boolean):()=>boolean {return new Dial(value).bound();}
+export function constant():()=>boolean {return new Dial(false).unbound();}`, ["capture","constant"], emitScalarTarget);
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const artifact = compiled.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `var left=new Dial(false); var right=new Dial(true);
+var first=left.bound(); var second=left.bound(); var other=right.bound();
+var pure=Module.constant(); bool before=first(); left.value=true;
+System.Console.Write($"{before}:{first()}:{other()}:{object.ReferenceEquals(first.Target,left)}:{object.ReferenceEquals(other.Target,right)}:{!object.ReferenceEquals(first,second)}:{pure.Target is null}:{pure()}");`),
+    "False:True:True:True:True:True:True:True");
+});
+
 test("implicit derived constructors forward the selected arguments and keep their own fields", async () => {
   const result = await compileReflectedSource(`
 class Base { constructor(public flag:boolean){} }

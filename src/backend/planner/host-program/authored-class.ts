@@ -29,7 +29,8 @@ export type AuthoredClassCallable =
   | { readonly kind: "method" | "getter" | "setter"; readonly name: string; readonly access: Access };
 
 export type ClassEntry = { readonly owner: AuthoredClass; readonly member: AuthoredClassCallable |
-  { readonly kind: "initializer"; readonly field: AuthoredClassField } };
+  { readonly kind: "initializer"; readonly field: AuthoredClassField } |
+  { readonly kind: "bound-closure"; readonly name: string; readonly access: "private" } };
 
 export interface AuthoredPropertyArm {
   readonly storage: Field["tsonic"]["storage"];
@@ -62,6 +63,7 @@ export interface AuthoredClass {
   readonly originalName: string;
   readonly origin: Class["origin"];
   readonly constructorFormals: ReadonlySet<string>;
+  readonly memberNames: ReadonlySet<string>;
   readonly name: string;
   readonly type: CsharpTypeNode;
   readonly base: Definition | null;
@@ -139,7 +141,8 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
     memberNames.add(method);
   }
   const name = allocate(originalName, memberNames);
-  return { kind: "class", name, originalName, origin: declaration.origin, type: qualify(name), base, interfaces, fields, callables, explicitConstructor, constructorFormals };
+  memberNames.add(name);
+  return { kind: "class", name, memberNames, originalName, origin: declaration.origin, type: qualify(name), base, interfaces, fields, callables, explicitConstructor, constructorFormals };
 }
 
 function selectedInterface(declaration: Interface, originalName: string, allocate: AllocateClassName,

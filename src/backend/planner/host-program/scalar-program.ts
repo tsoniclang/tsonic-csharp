@@ -187,7 +187,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       const member = owner?.callables.get(body.tir.owner);
       if (owner == null || exterior !== undefined)
         return declined("authored class entry placement", body.mir.blocks[0]?.origin);
-      if (member !== undefined) {
+      if (body.tir.classReceiver.role === "bound-closure") {
+        placement = { owner, member: { kind: "bound-closure", name: available("closure", used, owner.memberNames), access: "private" } };
+      } else if (member !== undefined) {
         if (member.kind !== "constructor" && owner.base !== null) {
           if (body.inheritedMember === undefined) return declined("authored derived member slot", body.mir.blocks[0]?.origin);
           if (body.inheritedMember !== null) {
@@ -353,7 +355,12 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         const selected = entryOf(instance, provided);
         return selected === null ? null : { kind: "invoke", member: selected };
       },
-      entry: entryOf,
+      delegateEntry(instance, provided, receiver) {
+        if (receiver === null) return entryOf(instance, provided);
+        const target = candidateOf(instance, provided);
+        return placement !== null && target?.placement?.member.kind === "bound-closure" && target.placement.owner === placement.owner
+          ? { kind: "SimpleMemberAccessExpression", receiver, name: target.name } : null;
+      },
     };
     if (placement?.member.kind === "initializer" && placement.owner.base !== null)
       return planNativeFieldInitializer(body.mir, entry, signature, index.types, names);

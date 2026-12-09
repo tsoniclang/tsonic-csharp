@@ -65,7 +65,7 @@ export function csharpNativeFacts(addressWidth: 32 | 64 | null): HostAnalysisInp
     derivedFieldInitialization: "before-base",
     constructionIdentity: "available",
     nominalReferenceView: "preserve-reference",
-    captureFreeCallableCreation: "allocated-reference",
+    nativeCallableCreation: "allocated-reference",
     nonOptionalSumConstruction: null,
     nonOptionalSumProjection: null,
     geometry: { layouts: [] },
