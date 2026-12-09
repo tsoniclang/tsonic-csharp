@@ -37,20 +37,12 @@ export function csharpNativeFacts(): HostAnalysisInputs["snapshot"]["nativeFacts
       { carrier: "int64", operation: "multiply", result: "int64", law: "wrap" },
       { carrier: "int64", operation: "subtract", result: "int64", law: "wrap" },
     ],
-    divisionByZero: [
-      { carrier: "int32", law: "unwind" },
-      { carrier: "int64", law: "unwind" },
+    integerDivision: [
+      { carrier: "int32", operator: "%", zero: "unwind", sign: "dividend", signedOverflow: "unwind" },
+      { carrier: "int32", operator: "/", zero: "unwind", rounding: "toward-zero", signedOverflow: "unwind" },
+      { carrier: "int64", operator: "%", zero: "unwind", sign: "dividend", signedOverflow: "unwind" },
+      { carrier: "int64", operator: "/", zero: "unwind", rounding: "toward-zero", signedOverflow: "unwind" },
     ],
-    remainderByZero: [],
-    signedQuotientOverflow: [
-      { carrier: "int32", law: "unwind" },
-      { carrier: "int64", law: "unwind" },
-    ],
-    divisionRounding: [
-      { carrier: "int32", rounding: "toward-zero" },
-      { carrier: "int64", rounding: "toward-zero" },
-    ],
-    remainderSign: [],
     invalidShiftCount: [
       { carrier: "int32", law: { kind: "mask", mask: 31n } },
       { carrier: "int64", law: { kind: "mask", mask: 63n } },

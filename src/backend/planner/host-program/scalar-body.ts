@@ -739,18 +739,30 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
           callee: { kind: "SimpleMemberAccessExpression", receiver: source, name: "Substring" },
           arguments: [{ kind: "Argument", expression: start }, { kind: "Argument", expression: length }] })]);
       }
-      if (operation.kind === "native-operator" && operation.operator === "/" && signedInteger(operation.carrier)) {
+      if (operation.kind === "integer-division") {
+        const law = operation.law;
+        const { carrier, operator } = law;
         const resultType = types.terms[result];
         const [dividend, divisor] = end.operands;
-        if (!unwinds(end.unwind) || execution.kind !== "invocation" || execution.failure !== "unwind"
-          || execution.writesStorage || resultType?.kind !== "primitive" || resultType.primitive !== operation.carrier
+        if (!signedInteger(carrier) || law.zero !== "unwind" || law.signedOverflow !== "unwind"
+          || (operator === "/" ? law.rounding !== "toward-zero" : law.sign !== "dividend")
+          || !unwinds(end.unwind) || execution.kind !== "invocation" || execution.failure !== "unwind"
+          || execution.writesStorage || resultType?.kind !== "primitive" || resultType.primitive !== carrier
           || end.destination === null || end.operands.length !== 2 || dividend === undefined || divisor === undefined)
-          return refuse(end.origin, "signed division transfer");
+          return refuse(end.origin, "the selected signed integer division law or transfer");
         const destination = placeOf(body, types, names, end.destination, "location");
         const left = operandOf(body, types, names, dividend);
         const right = operandOf(body, types, names, divisor);
-        return destination === null || left === null || right === null ? refuse(end.origin, "signed division operands")
-          : transfer(end.next, [assignment(destination, { kind: "BinaryExpression", left, right, operatorToken: { kind: "SlashToken" } })]);
+        if (destination === null || left === null || right === null) return refuse(end.origin, "signed division operands");
+        const operatorToken: CsharpBinaryOperatorToken = { kind: operator === "/" ? "SlashToken" : "PercentToken" };
+        if (divisor.kind === "place")
+          return transfer(end.next, [assignment(destination, { kind: "BinaryExpression", left, right, operatorToken })]);
+        const runtimeDivisor = `integerDivisor${block.id}`;
+        return transfer(end.next, [{ kind: "Block", body: content([
+          { kind: "LocalDeclarationStatement", name: runtimeDivisor,
+            type: { kind: "PredefinedType", name: carrier === "int32" ? "int" : "long" }, initializer: right },
+          assignment(destination, { kind: "BinaryExpression", left, right: name(runtimeDivisor), operatorToken }),
+        ]) }]);
       }
       if ((operation.kind !== "pointer-read" && operation.kind !== "pointer-write") || end.unwind.kind !== "none")
         return refuse(end.origin, "scalar invocation");

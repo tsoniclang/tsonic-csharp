@@ -29,7 +29,7 @@ function writeReturnedArtifacts(directory, artifacts) {
 }
 
 async function compileReflectedSource(source, names, handoff, references = [], {
-  options = defaultOptions, sources = {}, paths = selectedPaths, packages = {}, library = "native",
+  options = defaultOptions, sources = {}, paths = selectedPaths, packages = {}, library = "native", selectNativeFacts = facts => facts,
 } = {}) {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { analysisLimits } = await import(fixtureFiles("front/analysis-input.mjs"));
@@ -56,7 +56,7 @@ async function compileReflectedSource(source, names, handoff, references = [], {
       ])),
       externalEntries: names.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })),
     });
-    return { snapshot: { ...snapshot, nativeFacts: target.nativeFacts }, extensions };
+    return { snapshot: { ...snapshot, nativeFacts: selectNativeFacts(target.nativeFacts) }, extensions };
   }, (program, options, target) => handoff(program, options, target, providerPackage, snapshot));
 }
 
@@ -2726,22 +2726,27 @@ System.Console.Write($"{Module.left32(1, -1)}:{Module.signed32(int.MinValue, 32)
 `), "-2147483648:-2147483648:2147483647:-9223372036854775808:-9223372036854775808");
 });
 
-test("selected signed division retains native rounding and the actual unwind", async () => {
+test("selected signed division and remainder retain the complete native law and actual unwind", async () => {
   const source = `
 import type { long } from "@tsonic/csharp/types.js";
 export function divide(left: int, right: int): int { return left / right; }
-export function wideDivide(left: long, right: long): long { return left / right; }`;
-  const names = ["divide", "wideDivide"];
+export function wideDivide(left: long, right: long): long { return left / right; }
+export function remainder(left: int, right: int): int { return left % right; }
+export function wideRemainder(left: long, right: long): long { return left % right; }
+export function caughtRemainder(left: int, right: int): int { try { return left % right; } catch { return right; } }`;
+  const names = ["divide", "wideDivide", "remainder", "wideRemainder", "caughtRemainder"];
   const result = await compileSource(source, names, (program, options, target) => {
     for (const [position, entryName] of names.entries()) {
       const entry = program.index.initialization.external.find(row => row.name === entryName);
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
         && row.tir.owner === entry.definitions[0]);
       const [invoke] = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "invoke");
-      const carrier = position === 0 ? "int32" : "int64";
-      assert.deepEqual(invoke.operation.decision.operation, { kind: "native-operator", operator: "/", carrier });
+      const carrier = position === 1 || position === 3 ? "int64" : "int32";
+      const common = { carrier, zero: "unwind", signedOverflow: "unwind" };
+      const law = position < 2 ? { ...common, operator: "/", rounding: "toward-zero" } : { ...common, operator: "%", sign: "dividend" };
+      assert.deepEqual(invoke.operation.decision.operation, { kind: "integer-division", law });
       assert.deepEqual(invoke.operation.decision.execution, { kind: "invocation", writesStorage: false, failure: "unwind" });
-      assert.equal(invoke.unwind.kind, "escape");
+      assert.equal(invoke.unwind.kind, position === 4 ? "handler" : "escape");
       assert.deepEqual(body.mir.blocks[invoke.next].terminator.value, { kind: "place", place: invoke.destination });
     }
     return emitScalarTarget(program, options, target);
@@ -2749,14 +2754,63 @@ export function wideDivide(left: long, right: long): long { return left / right;
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
   assert.equal((artifact.text.match(/local\d+ \/ local\d+/gu) ?? []).length, 2);
+  assert.equal((artifact.text.match(/local\d+ % local\d+/gu) ?? []).length, 3);
   assert.doesNotMatch(artifact.text, /\b(?:double|decimal|BigInteger|throw|unchecked|unsafe)\b/u);
   assert.equal(runNative(artifact, `using System;
-    Console.Write($"{Module.divide(-7, 2)}:{Module.wideDivide(7L, -2L)}:");
+    Console.Write($"{Module.divide(-7, 2)}:{Module.wideDivide(7L, -2L)}:{Module.remainder(-7, 3)}:{Module.wideRemainder(7, -3)}:");
     try { Module.divide(1, 0); } catch (DivideByZeroException) { Console.Write("zero32:"); }
     try { Module.wideDivide(1L, 0L); } catch (DivideByZeroException) { Console.Write("zero64:"); }
     try { Module.divide(int.MinValue, -1); } catch (OverflowException) { Console.Write("overflow32:"); }
-    try { Module.wideDivide(long.MinValue, -1L); } catch (OverflowException) { Console.Write("overflow64"); }
-  `), "-3:-3:zero32:zero64:overflow32:overflow64");
+    try { Module.wideDivide(long.MinValue, -1L); } catch (OverflowException) { Console.Write("overflow64:"); }
+    try { Module.remainder(1, 0); } catch (DivideByZeroException) { Console.Write("remZero32:"); }
+    try { Module.wideRemainder(1L, 0L); } catch (DivideByZeroException) { Console.Write("remZero64:"); }
+    try { Module.remainder(int.MinValue, -1); } catch (OverflowException) { Console.Write("remOverflow32:"); }
+    try { Module.wideRemainder(long.MinValue, -1L); } catch (OverflowException) { Console.Write("remOverflow64:"); }
+    Console.Write(Module.caughtRemainder(int.MinValue, -1));
+  `), "-3:-3:-1:1:zero32:zero64:overflow32:overflow64:remZero32:remZero64:remOverflow32:remOverflow64:-1");
+  for (const [name, operator, against] of [["divide", "/", { rounding: "floor" }],
+    ["remainder", "%", { sign: "nonnegative" }], ["remainder", "%", { signedOverflow: "zero" }]]) {
+    let reached = false;
+    const crossed = await compileSource(source, [name], (program, options, target) => {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
+        && row.tir.owner === entry.definitions[0]);
+      const { operation } = body.mir.blocks.map(block => block.terminator).find(end => end.kind === "invoke").operation.decision;
+      assert.equal(operation.kind, "integer-division");
+      assert.equal(operation.law.operator, operator);
+      for (const [field, expected] of Object.entries(against)) assert.equal(operation.law[field], expected);
+      reached = true;
+      return emitScalarTarget(program, options, target);
+    }, defaultOptions, { selectNativeFacts: facts => ({ ...facts, integerDivision: facts.integerDivision.map(law =>
+      law.carrier === "int32" && law.operator === operator ? { ...law, ...against } : law) }) });
+    assert.equal(reached, true);
+    assert.equal(crossed.kind, "refused");
+    assert.match(crossed.diagnostics[0].message, /selected signed integer division law or transfer/u);
+  }
+});
+
+test("an authored integer remainder with an immediate zero divisor keeps its runtime handler", async () => {
+  const source = `export function remainder() { try { return 19 % 0; } catch { return 1; } }`;
+  const outcome = await compileSource(source, ["remainder"], (program, options, target) => {
+    const entry = program.index.initialization.external.find(row => row.name === "remainder");
+    const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
+      && row.tir.owner === entry.definitions[0]);
+    const invoke = body.mir.blocks.map(block => block.terminator).find(end => end.kind === "invoke");
+    assert.equal(invoke.operation.decision.operation.kind, "integer-division");
+    assert.equal(invoke.operation.decision.operation.law.operator, "%");
+    assert.equal(invoke.unwind.kind, "handler");
+    const divisor = invoke.operands[1];
+    assert.equal(divisor.kind, "constant");
+    const constant = body.mir.constants[divisor.constant].value;
+    assert.equal(constant.kind, "literal");
+    assert.equal(constant.value.kind, "number");
+    assert.equal(constant.value.value.numerator, 0n);
+    return emitScalarTarget(program, options, target);
+  });
+  assert.equal(outcome.kind, "ok", outcome.diagnostics[0]?.message);
+  const [artifact] = outcome.value.artifacts;
+  assert.match(artifact.text, /% integerDivisor\d+/u);
+  assert.equal(runNative(artifact, "System.Console.Write(Module.remainder());"), "1");
 });
 
 test("the selected native string extent counts UTF-16 code units without allocating", async () => {
