@@ -603,6 +603,48 @@ catch (Exception error) { Console.Write($":{canceled.IsCanceled}:{ReferenceEqual
   "True:True:False:True:True:True:True");
 });
 
+test("selected string and Boolean equality and ordered string cases use their native operands", async () => {
+  const source = `let reached:boolean = false;
+function later():string { reached = true; return "later"; }
+export function same(left:string, right:string):boolean { return left === right; }
+export function different(left:string, right:string):boolean { return left !== right; }
+export function flags(left:boolean, right:boolean):boolean { return left != right; }
+export function equalFlags(left:boolean, right:boolean):boolean { return left == right; }
+export function matched(subject:string):boolean {
+  reached = false;
+  switch (subject) {
+    case "é": return true;
+    default: return false;
+    case later(): return reached;
+    case "é": return false;
+  }
+}
+export function called():boolean { return reached; }`;
+  const names = ["same", "different", "flags", "equalFlags", "matched", "called"];
+  const result = await compileReflectedSource(source, names, (program, options, target) => {
+    for (const [index, name] of names.slice(0, 5).entries()) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies)
+        .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const operations = body.mir.blocks.flatMap(block => block.statements)
+        .filter(row => row.kind === "assign" && row.value.kind === "binary")
+        .map(row => row.value.operation.decision.operation.kind);
+      assert.deepEqual(operations, Array(name === "matched" ? 3 : 1).fill(index === 2 || index === 3 ? "boolean-operator" : "string-operator"));
+    }
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.doesNotMatch(artifact.text, /ReferenceEquals|StringComparison|Normalize|CompareTo|Comparer/u);
+  assert.equal(runNative(artifact, `using System;
+string first = new string(new[] { 'é' });
+string second = new string(new[] { 'é' });
+Console.Write($"{ReferenceEquals(first, second)}:{Module.same(first, second)}:{Module.different(first, "e\\u0301")}:{Module.different(first, second)}:");
+Console.Write($"{Module.flags(false, true)}:{Module.flags(true, true)}:{Module.equalFlags(true, true)}:{Module.equalFlags(false, true)}:");
+Console.Write($"{Module.matched(first)}:{Module.called()}:{Module.matched("e\\u0301")}:{Module.called()}:{Module.matched("later")}");`),
+    "False:True:True:False:True:False:True:False:True:False:False:True:True");
+});
+
 test("a reflected derived class retains its imported canonical base without an executable body", async () => {
   const source = `import { Thread } from "@tsonic/dotnet/System.Threading.js";
 export function barrier(value: number): number { Thread.MemoryBarrier(); return value; }`;

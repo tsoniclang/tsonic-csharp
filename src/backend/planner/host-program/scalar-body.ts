@@ -264,15 +264,21 @@ function indexedAccess(body: MirBody, types: Types, names: ScalarAccess, selecte
   } };
 }
 
-function numericComparisonToken(operator: string): CsharpBinaryOperatorToken | null {
+function equalityToken(operator: string): CsharpBinaryOperatorToken | null {
   switch (operator) {
     case "==": case "===": return { kind: "EqualsEqualsToken" };
     case "!=": case "!==": return { kind: "ExclamationEqualsToken" };
+    default: return null;
+  }
+}
+
+function numericComparisonToken(operator: string): CsharpBinaryOperatorToken | null {
+  switch (operator) {
     case "<": return { kind: "LessThanToken" };
     case "<=": return { kind: "LessThanEqualsToken" };
     case ">": return { kind: "GreaterThanToken" };
     case ">=": return { kind: "GreaterThanEqualsToken" };
-    default: return null;
+    default: return equalityToken(operator);
   }
 }
 
@@ -404,9 +410,11 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     && result?.kind === "primitive" && result.primitive === operation.carrier ? operation : null;
   const wrapping = integer === null ? null : wrappingBinaryToken(integer.operator);
   const bitwise = integer === null ? null : integerBitwiseToken(integer.operator);
-  const comparison = operation.kind === "native-operator" && (signedInteger(operation.carrier) || operation.carrier === "float64") ||
-    operation.kind === "mixed-integer-comparison" && signedInteger(operation.left) && signedInteger(operation.right)
-    ? numericComparisonToken(operation.operator) : null;
+  const comparison = operation.kind === "boolean-operator" || operation.kind === "string-operator"
+    ? equalityToken(operation.operator)
+    : operation.kind === "native-operator" && (signedInteger(operation.carrier) || operation.carrier === "float64") ||
+      operation.kind === "mixed-integer-comparison" && signedInteger(operation.left) && signedInteger(operation.right)
+      ? numericComparisonToken(operation.operator) : null;
   const [firstType, secondType] = decision.operands;
   const presence = operation.kind === "absence-test" && firstType !== undefined && secondType !== undefined &&
     (optionalScalar(types, firstType) !== null && absenceType(types, secondType) ||
