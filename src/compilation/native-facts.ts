@@ -64,7 +64,7 @@ export function csharpNativeFacts(addressWidth: 32 | 64 | null): HostAnalysisInp
     cleanupFailure: "replace-pending",
     derivedFieldInitialization: "before-base",
     constructionIdentity: "available",
-    interfaceReferenceView: null,
+    nominalReferenceView: "preserve-reference",
     captureFreeCallableCreation: "allocated-reference",
     nonOptionalSumConstruction: null,
     nonOptionalSumProjection: null,

@@ -2147,6 +2147,23 @@ catch (System.InvalidOperationException) { System.Console.Write(Module.laterRan(
   assert.equal(output, "False");
 });
 
+test("a native base parameter borrows the same fresh or saved derived object", async () => {
+  const result = await compileReflectedSource(`
+class Base { constructor(public flag:boolean) {} }
+class Derived extends Base { constructor(flag:boolean) { super(flag); } }
+function through(value:Base):boolean { value.flag=!value.flag; return value.flag; }
+export function direct(flag:boolean):boolean { return through(new Derived(flag)); }
+export function saved(flag:boolean):boolean { const same=new Derived(flag); through(same); return same.flag; }`,
+    ["direct", "saved"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal([...artifact.text.matchAll(/new global::Derived\(/gu)].length, 2);
+  assert.doesNotMatch(artifact.text, /new global::Base\(/u);
+  assert.equal(runNative(artifact, `
+System.Console.Write($"{Module.direct(true)}:{Module.direct(false)}:{Module.saved(true)}:{Module.saved(false)}");`),
+    "False:True:False:True");
+});
+
 test("an inherited class uses its native base initializer and continues only after a normal exit", async () => {
   const result = await compileReflectedSource(`
 import { InvalidOperationException } from "@tsonic/dotnet/System.js";
