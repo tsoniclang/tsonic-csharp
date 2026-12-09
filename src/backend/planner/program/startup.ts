@@ -14,6 +14,7 @@ import { csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
 import { readNamespace } from "../project/project-artifacts.js";
 import { targetPolicyDiagnostic } from "../diagnostics.js";
 import { binaryExecutionDriverStatement } from "./binary-driver.js";
+import { moduleInitializerMethod } from "./module-initializer.js";
 import type {
   CsharpExpression,
   CsharpStatement,
@@ -390,49 +391,9 @@ function planCsharpLibraryModuleInitializer(
           kind: "ClassDeclaration",
           name: "TsonicModuleInitializer",
           modifiers: ["internal", "static"],
-          members: [{
-            kind: "MethodDeclaration",
-            name: "Initialize",
-            modifiers: ["internal", "static"],
-            attributes: [{
-              type: qualifiedCsharpType(
-                "System.Runtime.CompilerServices",
-                "ModuleInitializerAttribute",
-              ),
-            }, {
-              type: qualifiedCsharpType(
-                "System.Diagnostics.CodeAnalysis",
-                "SuppressMessageAttribute",
-              ),
-              arguments: [{
-                kind: "Argument",
-                expression: { kind: "LiteralExpression", value: "Usage" },
-              }, {
-                kind: "Argument",
-                expression: { kind: "LiteralExpression", value: "CA2255" },
-              }],
-            }],
-            returnType: predefined("void"),
-            parameters: [],
-            body: {
-              kind: "Block",
-              statements: [{
-                kind: "ExpressionStatement",
-                expression: {
-                  kind: "InvocationExpression",
-                  callee: {
-                    kind: "SimpleMemberAccessExpression",
-                    receiver: {
-                      kind: "IdentifierName",
-                      name: entrypoint.moduleClassName,
-                    },
-                    name: csharpModuleInitMethodName,
-                  },
-                  arguments: [],
-                },
-              }],
-            },
-          }],
+          members: [moduleInitializerMethod("Initialize", [{
+            kind: "ExpressionStatement", expression: moduleInitializerCall(entrypoint),
+          }])],
         }],
       }],
     },

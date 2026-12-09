@@ -77,8 +77,19 @@ test("installed policy selects the actual checked signature, not a peer with the
     assert.equal(refusal.diagnostics[0].code.extensionCode, "POLICY_OPERATION_REFUSED", refusal.diagnostics[0].message);
     assert.equal(refusal.diagnostics[0].source, "fixture.policy");
     assert.equal(refusal.diagnostics[0].site.origin.start, wrong.indexOf("refused(value)"));
-    const accepted = compile('import { keep, flip } from "@fixture/policy"; export function first(value:boolean) { return keep(value); } export function second(value:boolean) { return flip(value); }', ["first", "second"]);
+    const source = 'import { keep, flip } from "@fixture/policy"; export function first(value:boolean) { return keep(value); } export function second(value:boolean) { return flip(value); }';
+    const entries = ["first", "second"];
+    const noRuntimeInitialization = compile(source, entries);
+    assert.equal(noRuntimeInitialization.kind, "ok", noRuntimeInitialization.diagnostics[0]?.message);
+    const inert = noRuntimeInitialization.value.artifacts.find(row => row.path === "Module.cs").text;
+    assert.doesNotMatch(inert, /ModuleInitializerAttribute|static Module\(\)/u);
+    assert.match(inert, /global::PolicyFixture\.Ops\.Same\(/u);
+    assert.match(inert, /global::PolicyFixture\.Ops\.Opposite\(/u);
+    const accepted = compile(source + '\nimport { Console } from "@tsonic/dotnet/System.js"; Console.Write("initialized:");', entries);
     assert.equal(accepted.kind, "ok", accepted.diagnostics[0]?.message);
+    const generated = accepted.value.artifacts.find(row => row.path === "Module.cs").text;
+    assert.match(generated, /\[global::System\.Runtime\.CompilerServices\.ModuleInitializerAttribute\]/u);
+    assert.doesNotMatch(generated, /static Module\(\)/u);
     const emitted = resolve(root, "emitted");
     for (const artifact of accepted.value.artifacts) {
       const path = resolve(emitted, artifact.path);
@@ -88,9 +99,9 @@ test("installed policy selects the actual checked signature, not a peer with the
     const runner = resolve(root, "runner");
     mkdirSync(runner);
     writeFileSync(resolve(runner, "Runner.csproj"), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><ProjectReference Include="../emitted/Policy.csproj" /></ItemGroup></Project>');
-    writeFileSync(resolve(runner, "Program.cs"), 'System.Console.Write($"{Module.first(true)}:{Module.second(true)}");');
+    writeFileSync(resolve(runner, "Program.cs"), 'System.Console.Write($"{PolicyFixture.Ops.Same(true)}:"); System.Console.Write($"{Module.first(true)}:{Module.second(true)}");');
     assert.equal(execFileSync("dotnet", ["run", "--project", "Runner.csproj", "--disable-build-servers"],
-      { cwd: runner, encoding: "utf8" }), "True:False");
+      { cwd: runner, encoding: "utf8" }), "initialized:True:True:False");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

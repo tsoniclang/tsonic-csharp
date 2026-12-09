@@ -8,6 +8,7 @@ import type { CsharpTargetBinaryExecutionDriver } from "../../../target-model/ty
 import type { SelectedSignaturePolicyOf } from "../../../providers/relations/selected-signatures.js";
 import type { DotnetReflectionTypeDataProvider } from "../../../providers/native/reflection/provider.js";
 import { binaryExecutionDriverStatement } from "../program/binary-driver.js";
+import { moduleInitializerMethod } from "../program/module-initializer.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
@@ -22,7 +23,7 @@ type Definition = Body["tir"]["owner"];
 type LocalPlan = Extract<ScalarBodyPlan, { readonly kind: "complete" }>;
 type Rejected = Extract<ScalarBodyPlan, { readonly kind: "unsupported" }>;
 type Candidate = { readonly name: string; readonly body: Body; readonly entry: Body["mir"]["entries"][number]; readonly exposed: boolean };
-type EntryMode = { readonly kind: "module-initialization" }
+type EntryMode = { readonly kind: "user-owned" | "generated-library" }
   | { readonly kind: "generated-executable"; readonly driver: CsharpTargetBinaryExecutionDriver | undefined };
 
 export type ScalarProgramPlan =
@@ -178,18 +179,14 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     });
   }
 
-  const initializers = new Set<Candidate>();
-  const startup: CsharpStatement[] = [];
+  const initializers = new Map<Candidate, boolean>();
   let startsEntry = false;
   for (const execution of index.initialization.modules) {
     const entry = candidates.get(instanceKey(execution.instance))?.get(execution.provided);
     if (entry === undefined || entry.exposed || execution.provided !== 0 || initializers.has(entry) || entry.body.tir.root.kind !== "SourceFile")
       return declined("selected scalar module initializer", entry?.body.mir.blocks[0]?.origin);
     if (entry.body.tir.root.origin.module === index.initialization.entry) startsEntry = true;
-    initializers.add(entry);
-    startup.push({ kind: "ExpressionStatement", expression: {
-      kind: "InvocationExpression", callee: member(entry.name), arguments: [],
-    } });
+    initializers.set(entry, false);
   }
   if (!startsEntry) return declined("selected scalar entry-module initialization");
   const members: CsharpTypeMember[] = [];
@@ -231,14 +228,27 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       });
     }
   }
-  if (entryMode.kind === "module-initialization")
-    members.push({ kind: "StaticConstructorDeclaration", name: moduleClass, body: { kind: "Block", statements: startup } });
   for (const entries of candidates.values()) for (const row of entries.values()) {
     const plan = bodyOf(row);
     if (plan.kind !== "complete") return rejected(plan);
-    if (initializers.has(row) && (plan.returnType.kind !== "PredefinedType" || plan.returnType.name !== "void" || plan.parameters.length !== 0))
-      return declined("scalar module completion", row.body.mir.blocks[0]?.origin);
-    members.push(method(row, plan, row.exposed ? "public" : entryMode.kind === "generated-executable" && initializers.has(row) ? "internal" : "private"));
+    const initializer = initializers.has(row);
+    if (initializer) {
+      if (plan.returnType.kind !== "PredefinedType" || plan.returnType.name !== "void" || plan.parameters.length !== 0)
+        return declined("scalar module completion", row.body.mir.blocks[0]?.origin);
+      const [statement] = plan.block.statements;
+      if (plan.block.statements.length === 1 && statement?.kind === "ReturnStatement" && statement.expression === undefined) continue;
+      initializers.set(row, true);
+    }
+    members.push(method(row, plan, row.exposed ? "public" : entryMode.kind === "generated-executable" && initializer ? "internal" : "private"));
+  }
+  const startup: CsharpStatement[] = [];
+  for (const [entry, needed] of initializers) if (needed) startup.push({ kind: "ExpressionStatement", expression: {
+    kind: "InvocationExpression", callee: member(entry.name), arguments: [],
+  } });
+  if (startup.length !== 0) {
+    if (entryMode.kind === "generated-library") members.push(moduleInitializerMethod(available("initializeModule", used), startup));
+    else if (entryMode.kind === "user-owned")
+      members.push({ kind: "StaticConstructorDeclaration", name: moduleClass, body: { kind: "Block", statements: startup } });
   }
   for (const forwarder of native.forwarders()) members.push(forwarder);
   const holder: CsharpClassDeclaration = {
