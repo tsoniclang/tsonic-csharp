@@ -2653,6 +2653,21 @@ test("saved inferred arrows retain their lexical receiver and their solved nativ
   assert.equal(runNative(artifact, 'long exact = Module.integer(); System.Console.Write($"{Module.flag()}:{exact}:{Module.flip(false)}");'), "False:42:True");
 });
 
+test("inferred generic results keep the selected argument carrier at each native entry", async () => {
+  const result = await compileReflectedSource(`
+    function second<Left, Right>(left: Left, right: Right) { return right; }
+    export function text(flag: boolean, value: string): string { return second<boolean, string>(flag, value); }
+    export function truth(flag: boolean, value: string): boolean { return second<string, boolean>(value, flag); }
+  `, ["text", "truth"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+    string text = Module.text(false, "second");
+    bool truth = Module.truth(true, "not the result");
+    System.Console.Write($"{text}:{truth}");
+  `), "second:True");
+});
+
 test("inferred callable locals invoke the actual saved delegate after assignment or a call result", async () => {
   const source = `
 function select(callback:(input:boolean)=>boolean):(output:boolean)=>boolean {return callback;}
