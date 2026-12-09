@@ -8,6 +8,7 @@ type BlockId = Block["id"];
 type LocalId = Body["locals"][number]["id"];
 type Part = NonNullable<Block["tryPart"]>;
 type Unwind = Extract<Block["terminator"], { readonly kind: "call" }>["unwind"];
+type ThrowOperand = Extract<Block["terminator"], { readonly kind: "throw" }>["operand"];
 type Position = BlockId | { readonly region: BlockId };
 type StatementsOf = (block: BlockId) => readonly CsharpStatement[] | undefined;
 
@@ -21,6 +22,7 @@ export interface NativeProtection {
   readonly regionAt: (entry: BlockId) => NativeRegion | undefined;
   readonly branchLabel: (from: Block | null, target: BlockId) => string;
   readonly unwinds: (block: Block, unwind: Unwind) => boolean;
+  readonly rethrows: (block: Block, operand: ThrowOperand) => boolean;
   readonly assemble: (statements: StatementsOf, targets: Set<string>, exceptionUsed: (local: LocalId) => boolean) =>
     ReadonlyMap<BlockId, CsharpStatement>;
 }
@@ -99,6 +101,13 @@ export function nativeProtectionOf(body: Body, localName: (local: LocalId) => st
     }
     return false;
   }
+  function rethrows(block: Block, operand: ThrowOperand): boolean {
+    if (operand.kind !== "place") return false;
+    for (let part = nativePart(block.tryPart); part !== null; part = regions.get(part.region)?.enclosing ?? null) {
+      if (part.kind === "catch") return part.exception !== null && part.original && part.exception === operand.place;
+    }
+    return false;
+  }
   function assemble(statements: StatementsOf, targets: Set<string>, exceptionUsed: (local: LocalId) => boolean):
     ReadonlyMap<BlockId, CsharpStatement> {
     const native = new Map<BlockId, CsharpStatement>();
@@ -131,5 +140,5 @@ export function nativeProtectionOf(body: Body, localName: (local: LocalId) => st
     }
     return native;
   }
-  return { root, next: block => next.get(block), regionAt: entry => regions.get(entry), branchLabel, unwinds, assemble };
+  return { root, next: block => next.get(block), regionAt: entry => regions.get(entry), branchLabel, unwinds, rethrows, assemble };
 }

@@ -387,6 +387,53 @@ catch (System.Exception error) { System.Console.Write(object.ReferenceEquals(ori
   "False:cleanup:Truecleanup:True");
 });
 
+test("bare native rethrow is only for the original unmodified exception of the nearest catch", async () => {
+  const source = `import type { Exception } from "@tsonic/dotnet/System.js";
+function origin(error:Exception):void { throw error; }
+export function rethrow(error:Exception):void {
+  try { origin(error); }
+  catch (caught) { throw caught; }
+}
+export function crossed(error:Exception, replacement:Exception):void {
+  try { origin(error); }
+  catch (caught) {
+    try { origin(replacement); }
+    catch { throw caught; }
+  }
+}
+export function rebound(error:Exception, replacement:Exception):void {
+  try { origin(error); }
+  catch (caught) {
+    try { origin(replacement); }
+    catch (other) { caught = other; }
+    throw caught;
+  }
+}`;
+  const result = await compileReflectedSource(source, ["rethrow", "crossed", "rebound"], (program, options, target) => {
+    for (const [name, original] of [["rethrow", true], ["crossed", true], ["rebound", false]]) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies)
+        .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const region = body.mir.tryRegions[0];
+      const part = body.mir.blocks[region.handler].tryPart;
+      assert.equal(part.kind, "catch");
+      assert.equal(part.original, original);
+    }
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal((artifact.text.match(/\bthrow;/gu) ?? []).length, 1);
+  assert.match(artifact.text, /catch \(global::System\.Exception (local\d+)\)[\s\S]*throw \1;/u);
+  const rethrow = await compileReflectedSource(source, ["rethrow"], emitScalarTarget);
+  assert.equal(rethrow.kind, "ok", rethrow.diagnostics[0]?.message);
+  assert.equal(runNative(rethrow.value.artifacts[0], `var original = new System.InvalidOperationException();
+try { Module.rethrow(original); }
+catch (System.Exception error) {
+  System.Console.Write(object.ReferenceEquals(original, error) + ":" + error.StackTrace!.Contains("Module.body"));
+}`), "True:True");
+});
+
 test("a selected native Promise awaits the supplied Task without an adapter", async () => {
   const source = `
 export async function receive(task:Promise<boolean>):Promise<boolean> { return await task; }

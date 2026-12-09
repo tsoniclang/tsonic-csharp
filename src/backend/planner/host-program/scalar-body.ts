@@ -505,6 +505,8 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
     }
     case "throw": {
       if (!unwinds(end.unwind)) return refuse(end.origin, "structured throw transfer");
+      if (protection?.rethrows(block, end.operand) === true)
+        return { statements: [{ kind: "ThrowStatement" }], successors: [] };
       const operand = operandOf(body, types, names, end.operand);
       return operand === null ? refuse(end.origin, "throw operand")
         : { statements: [{ kind: "ThrowStatement", expression: operand }], successors: [] };
