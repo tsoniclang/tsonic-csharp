@@ -19,6 +19,7 @@ import { materializeCsharpOutputPlan } from "./emission/project.js";
 import { csharpCoreRuntimeSource, csharpJsRuntimeSource, csharpRuntimeSourceContributions } from "../providers/runtime/source-projects.js";
 import { planCsharpProject } from "./planner/project/project-artifacts.js";
 import { planScalarProgram } from "./planner/host-program/scalar-program.js";
+import { csharpProjectAddressWidth } from "../target-model/project/settings.js";
 
 type SelectedSourceOrigin = Extract<ReturnType<typeof planScalarProgram>, { readonly kind: "unsupported" }>["origin"];
 
@@ -128,11 +129,12 @@ function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, packages:
   }
   if (checker.kind === "refused") return checker;
   const reflectionOf = selectedReflectionOf([reflection, ...external.map(row => row.provider)]);
+  const addressWidth = configuration.project.kind === "generated" ? csharpProjectAddressWidth(classified.value.properties) : null;
   let closed = false;
   const handoff: TargetHandoff = (program, configured) => {
     if (closed) return refuseCsharp(invalidOption, "The C# session is closed.", null);
     if (configured !== options) return refuseCsharp(invalidOption, "The handoff options do not belong to this C# session.", null);
-    const plan = planScalarProgram(program, reflectionOf, inputs.value.directSignatureOf, namespace,
+    const plan = planScalarProgram(program, reflectionOf, inputs.value.directSignatureOf, namespace, addressWidth,
       configuration.project.kind === "user-owned" ? { kind: "user-owned" } : configuration.outputType === "Exe"
         ? { kind: "generated-executable", driver: inputs.value.target.binaryExecutionDriver } : { kind: "generated-library" });
     if (plan.kind === "unsupported") return refuseCsharp(unsupported, `C# scalar emission does not support ${plan.operation}.`, plan.origin);

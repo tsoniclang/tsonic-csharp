@@ -1837,6 +1837,53 @@ export function match(expectNarrow:number, expectWide:number):boolean {
   assert.equal(runNative(artifact, 'System.Console.Write($"{Module.match(4, 8)}:{Module.match(8, 4)}");'), "True:False");
 });
 
+test("a native unsigned layout operand retains its full value on the admitted platform", async () => {
+  const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
+  const { layoutInput } = await import(fixtureFiles("front/layout-input.mjs"));
+  const fixture = await loadFrontFixture();
+  const { create } = layoutInput(fixture, { nativeFields: true });
+  function compileMeasure(size, platform) {
+    const input = create(`
+import type { nativeUint } from "native:layout";
+const described = make<boolean>({ datalayout: Abi, bytesize: ${size}, bytealignment: 1, stride: ${size}, fields: [] });
+export function measureNative():nativeUint { return measure(described); }`);
+    const options = platform === null ? defaultOptions : { kind: "record", fields: [
+      ["properties", { kind: "record", fields: [["PlatformTarget", platform]] }],
+    ] };
+    return compileCsharpInput(fixture, selectedPaths, { ...input, snapshot: { ...input.snapshot,
+      selection: nativeSelection(options), contributions: { ...input.snapshot.contributions,
+        externalEntries: [{ module: input.snapshot.entryPoint, name: "measureNative" }] } } }, (program, configured, target) => {
+      const body = program.modules.find(row => row.module === input.snapshot.entryPoint).bodies
+        .find(row => row.kind === "selected" && row.layoutValues !== null);
+      assert.deepEqual(body.layoutValues.map(row => row.value), [size]);
+      return target.handoff(program, configured);
+    });
+  }
+
+  const portable = compileMeasure(4n, null);
+  assert.equal(portable.kind, "ok", portable.diagnostics[0]?.message);
+  const portableSource = portable.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(portableSource.text, /\(nuint\)4UL/u);
+  assert.doesNotMatch(portableSource.text, /unchecked/u);
+  const driver = "System.Console.Write(Module.measureNative());";
+  assert.equal(runNative(portableSource, driver), "4");
+
+  for (const platform of [null, "x86"]) {
+    const narrow = compileMeasure(4294967297n, platform);
+    assert.equal(narrow.kind, "refused");
+    assert.deepEqual(narrow.diagnostics.map(row => row.code.rendered), ["CSHARP_UNSUPPORTED_SELECTED_OPERATION"]);
+    assert.match(narrow.diagnostics[0].message, /return operand/u);
+    assert.equal(Object.hasOwn(narrow, "value"), false);
+  }
+
+  const wide = compileMeasure(4294967297n, "x64");
+  assert.equal(wide.kind, "ok", wide.diagnostics[0]?.message);
+  const wideSource = wide.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(wideSource.text, /unchecked\(\(nuint\)4294967297UL\)/u);
+  assert.match(wide.value.artifacts.find(row => row.kind === "project").text, /<PlatformTarget>x64<\/PlatformTarget>/u);
+  assert.equal(runNative(wideSource, driver, { platform: "x64" }), "4294967297");
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
@@ -2469,7 +2516,7 @@ function compileSource(text, entries, handoff, options = defaultOptions, inputs 
   }, [], { ...inputs, options });
 }
 
-function runNative(artifact, driver, { allowUnsafe = false, nullable = false, reference = null } = {}) {
+function runNative(artifact, driver, { allowUnsafe = false, nullable = false, reference = null, platform = null } = {}) {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-scalar-emission-"));
@@ -2478,6 +2525,7 @@ function runNative(artifact, driver, { allowUnsafe = false, nullable = false, re
 <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
 <AllowUnsafeBlocks>${allowUnsafe}</AllowUnsafeBlocks>
 ${nullable ? "<Nullable>enable</Nullable>" : ""}
+${platform === null ? "" : `<PlatformTarget>${platform}</PlatformTarget>`}
 <TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
 ${reference === null ? "" : `<ItemGroup><Reference Include="ScopedProvider"><HintPath>${reference}</HintPath></Reference></ItemGroup>`}
 </Project>`);

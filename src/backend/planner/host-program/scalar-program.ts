@@ -44,7 +44,7 @@ function available(stem: string, used: Set<string>): string {
 }
 
 export function planScalarProgram(program: HostProgram, reflectionOf: ReflectionOf,
-  directSignatureOf: SelectedSignaturePolicyOf, namespace: string | null, entryMode: EntryMode): ScalarProgramPlan {
+  directSignatureOf: SelectedSignaturePolicyOf, namespace: string | null, addressWidth: 32 | 64 | null, entryMode: EntryMode): ScalarProgramPlan {
   const { index } = program;
   const selectedModules = new Set<HostProgram["modules"][number]["module"]>();
   const ready = new Map<string, Body>();
@@ -161,6 +161,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     };
     return planScalarBody(body.mir, entry, signature, index.types, body.tir.asynchronous, {
       type: tasks.type,
+      addressWidth,
       layoutValue(constant) {
         const values = body.layoutValues;
         if (values === null) return undefined;
