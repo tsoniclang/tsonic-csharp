@@ -2024,6 +2024,22 @@ export function runName(flag:boolean):boolean { return new Stamp().Stamp(flag); 
   assert.equal(runNative(artifact, 'System.Console.Write(Module.runName(false));'), "True");
 });
 
+test("a selected own-constructor store keeps the authored C# field readonly", async () => {
+  const result = await compileSource(`
+class Box {
+  readonly flag:boolean;
+  constructor(flag:boolean) { this.flag = !flag; }
+  read():boolean { return this.flag; }
+}
+export function runReadonly(flag:boolean):boolean { return new Box(flag).read(); }`, ["runReadonly"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /readonly bool flag;/u);
+  assert.match(artifact.text, /this\.flag = local\d+;/u);
+  assert.equal(runNative(artifact,
+    'System.Console.Write($"{Module.runReadonly(false)}:{Module.runReadonly(true)}");'), "True:False");
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
