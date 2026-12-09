@@ -2490,6 +2490,52 @@ export function original(values: readonly number[]): readonly number[] { return 
   `), "0:4:2:True");
 });
 
+test("selected array iteration uses its saved receiver and one private native cursor", async () => {
+  const source = `
+export function sum(values: readonly int[]):int {
+  let total:int = 0;
+  for (const value of values) total = total + value;
+  return total;
+}
+export function walked(values:boolean[], replacement:boolean[]):boolean {
+  let result = false;
+  for (const value of values) {
+    values = replacement;
+    if (!value) break;
+    result = !result;
+    continue;
+  }
+  return result;
+}`;
+  const names = ["sum", "walked"];
+  const result = await compileSource(source, names, (program, options, target) => {
+    for (const name of names) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const { mir } = program.modules.flatMap(module => module.bodies)
+        .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const iteration = mir.blocks.find(block => block.terminator.kind === "indexed-test").terminator;
+      const view = mir.places[iteration.place].base;
+      assert.equal(view.kind, "checked");
+      assert.equal(view.projection.kind, "index");
+      assert.notEqual(iteration.next, iteration.done);
+      const receiver = mir.places[view.place].base;
+      const cursor = mir.places[view.projection.operand.place].base;
+      assert.deepEqual([receiver.kind, cursor.kind], ["local", "local"]);
+      assert.deepEqual([receiver.local, cursor.local].map(local => mir.locals[local].role.kind), ["temporary", "temporary"]);
+    }
+    return target.handoff(program, options);
+  }, defaultOptions, { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /local\d+\s*<\s*local\d+\.Length/u);
+  assert.doesNotMatch(artifact.text, /GetEnumerator|\.ToArray\(|\.Clone\(/u);
+  assert.equal(runNative(artifact, `System.Console.Write(Module.sum([]) + ":");
+System.Console.Write(Module.sum([int.MaxValue, 1]) + ":");
+System.Console.Write(Module.walked([true, false, true], [true]) + ":");
+System.Console.Write(Module.walked([true, true], [false]) + ":");
+System.Console.Write(Module.walked([], [true]));`), "0:-2147483648:True:False:False");
+});
+
 test("selected managed-array stores evaluate the value before the native bounds failure", async () => {
   const source = `
 let reached: boolean = false;

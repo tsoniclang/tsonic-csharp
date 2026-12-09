@@ -21,7 +21,6 @@ type MirLocal = MirBody["locals"][number];
 type Entry = MirBody["entries"][number];
 type Terminator = MirBlock["terminator"];
 type Call = Extract<Terminator, { readonly kind: "call" }>;
-type Check = Extract<Terminator, { readonly kind: "check" }>;
 type MirConstant = MirBody["constants"][number];
 type MirPlace = MirBody["places"][number];
 type MirStatement = MirBlock["statements"][number];
@@ -57,7 +56,7 @@ type Refused = { readonly kind: "unsupported"; readonly origin: Origin; readonly
 
 interface IndexedAccess {
   readonly place: MirPlace["id"];
-  readonly location: CsharpExpression;
+  readonly location: Extract<CsharpExpression, { readonly kind: "ElementAccessExpression" }>;
   readonly writable: boolean;
 }
 
@@ -248,9 +247,9 @@ function operandOf(body: MirBody, types: Types, names: ScalarAccess, operand: Mi
   return row === undefined ? null : constant(types, row);
 }
 
-function indexedAccess(check: Check, body: MirBody, types: Types, names: ScalarAccess, unwinds: boolean): IndexedAccess | null {
-  const place = body.places[check.place];
-  if (place === undefined || !unwinds) return null;
+function indexedAccess(body: MirBody, types: Types, names: ScalarAccess, selected: MirPlace["id"], readOnly: boolean): IndexedAccess | null {
+  const place = body.places[selected];
+  if (place === undefined) return null;
   const base = place.base;
   if (base.kind !== "checked" || base.projection.kind !== "index") return null;
   const parent = body.places[base.place];
@@ -259,7 +258,7 @@ function indexedAccess(check: Check, body: MirBody, types: Types, names: ScalarA
   if (carrier?.kind !== "array" || carrier.element !== place.storage) return null;
   const index = operandOf(body, types, names, base.projection.operand);
   if (index === null) return null;
-  return { place: check.place, writable: !carrier.readonly, location: {
+  return { place: selected, writable: !readOnly && !carrier.readonly, location: {
     kind: "ElementAccessExpression", receiver: name(localName(parent.base.local)), arguments: [index],
   } };
 }
@@ -333,9 +332,10 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     } };
   }
   const value = statement.value;
-  const indexedWrite = indexed !== null && statement.place === indexed.place && indexed.writable;
-  const indexedRead = indexed !== null && value.kind === "use" && value.operand.kind === "place" && value.operand.place === indexed.place;
-  if (indexed !== null && (value.kind !== "use" || indexedRead === indexedWrite))
+  const indexedWrite = indexed !== null && value.kind === "use" && statement.place === indexed.place && indexed.writable;
+  const indexedRead = indexed !== null && (value.kind === "use" || value.kind === "convert")
+    && value.operand.kind === "place" && value.operand.place === indexed.place;
+  if (indexed !== null && indexedRead === indexedWrite)
     return refuse(statement.origin, "managed array check without an immediate element access");
   const destination = indexedWrite ? indexed.location : placeOf(body, types, names, statement.place, "location");
   if (destination === null) return refuse(statement.origin, "assignment location");
@@ -372,7 +372,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       || embedding.conversion === "callable" && source?.kind === "callable" && types.terms[target ?? to]?.kind === "callable"
       || target !== null && (embedding.conversion === "absence" && absenceType(types, from)
         || embedding.conversion === "union-injection" && (from === target || literalFitsCarrier(target)));
-    const expression = sameCarrier ? operandOf(body, types, names, value.operand) : null;
+    const expression = sameCarrier ? indexedRead ? indexed.location : operandOf(body, types, names, value.operand) : null;
     return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
   }
   if (value.kind === "unary") {
@@ -433,7 +433,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
 interface ScalarTransfer {
   readonly statements: readonly CsharpStatement[];
   readonly successors: readonly MirBlock["id"][];
-  readonly indexed?: IndexedAccess;
+  readonly indexed?: { readonly target: MirBlock["id"]; readonly access: IndexedAccess };
 }
 
 function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAccess,
@@ -443,12 +443,34 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
   const transfer = (target: MirBlock["id"], before: readonly CsharpStatement[] = []): ScalarTransfer => ({
     statements: target === next ? before : [...before, jump(target)], successors: [target],
   });
+  const branch = (test: CsharpExpression, yes: MirBlock["id"], no: MirBlock["id"]): ScalarTransfer => {
+    const condition: CsharpExpression = yes === next
+      ? { kind: "PrefixUnaryExpression", operatorToken: { kind: "ExclamationToken" }, operand: test } : test;
+    return { statements: [{ kind: "IfStatement", condition, thenBody: content([jump(yes === next ? no : yes)]) },
+      ...yes !== next && no !== next ? [jump(no)] : []], successors: [yes, no] };
+  };
   if (indexed !== null) return end.kind === "return" && end.value?.kind === "place" && end.value.place === indexed.place
     ? { statements: [{ kind: "ReturnStatement", expression: indexed.location }], successors: [] }
     : refuse(end.origin, "managed array check without an immediate element access");
   const unwinds = (unwind: Call["unwind"]): boolean => protection?.unwinds(block, unwind) ?? unwind.kind === "escape";
   switch (end.kind) {
     case "goto": return transfer(end.target);
+    case "indexed-test": {
+      const selected = body.places[end.place]?.base;
+      if (selected?.kind !== "checked" || selected.projection.kind !== "index" || selected.projection.operand.kind !== "place"
+        || end.next === end.done) return refuse(end.origin, "selected array iteration place");
+      const cursor = body.places[selected.projection.operand.place];
+      const receiver = body.places[selected.place]?.base;
+      if (cursor?.base.kind !== "local" || body.locals[cursor.base.local]?.role.kind !== "temporary"
+        || scalarTypeSpelling(types, cursor.storage) !== "int" || receiver?.kind !== "local"
+        || body.locals[receiver.local]?.role.kind !== "temporary") return refuse(end.origin, "selected array iteration cursor or receiver");
+      const access = indexedAccess(body, types, names, end.place, true);
+      const index = access?.location.arguments[0];
+      if (access === null || index === undefined) return refuse(end.origin, "selected array iteration element");
+      const test: CsharpExpression = { kind: "BinaryExpression", left: index, operatorToken: { kind: "LessThanToken" },
+        right: lengthOf(access.location.receiver) };
+      return { ...branch(test, end.next, end.done), indexed: { target: end.next, access } };
+    }
     case "cleanup-enter": {
       const part = block.tryPart;
       if (end.transfer !== "control" || part === null || part.kind === "finally"
@@ -533,10 +555,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
         test = { kind: "BinaryExpression", left: subject, operatorToken: { kind: "EqualsEqualsToken" },
           right: { kind: "LiteralExpression", value: null } };
       }
-      const condition: CsharpExpression = yes === next
-        ? { kind: "PrefixUnaryExpression", operatorToken: { kind: "ExclamationToken" }, operand: test } : test;
-      return { statements: [{ kind: "IfStatement", condition, thenBody: content([jump(yes === next ? no : yes)]) },
-        ...yes !== next && no !== next ? [jump(no)] : []], successors: [yes, no] };
+      return branch(test, yes, no);
     }
     case "call": {
       if (!unwinds(end.unwind)) return refuse(end.origin, "scalar direct call transfer");
@@ -669,8 +688,8 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       const place = body.places[end.place]?.base;
       const throws = unwinds(end.unwind);
       if (place?.kind === "checked" && place.projection.kind === "index") {
-        const projected = indexedAccess(end, body, types, names, throws);
-        return projected === null ? refuse(end.origin, "managed array index check") : { ...transfer(end.next), indexed: projected };
+        const access = throws ? indexedAccess(body, types, names, end.place, false) : null;
+        return access === null ? refuse(end.origin, "managed array index check") : { ...transfer(end.next), indexed: { target: end.next, access } };
       }
       const original = checkedOptionalSource(body, types, end.place);
       if (original === null || !throws && end.unwind.kind !== "abort")
@@ -790,7 +809,7 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
       }
     }
     statements.set(id, { incomingIndex, emitted });
-    for (const successor of end.successors) pending.push({ id: successor, indexed: end.indexed ?? null });
+    for (const successor of end.successors) pending.push({ id: successor, indexed: end.indexed?.target === successor ? end.indexed.access : null });
     const region = protection?.regionAt(block.id);
     if (region?.handler != null) pending.push({ id: region.handler, indexed: null });
     if (region?.cleanup != null) pending.push({ id: region.cleanup, indexed: null });
