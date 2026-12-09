@@ -159,7 +159,7 @@ function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, packages:
   try {
     return use({ reflection, handoff, supplySource: () => closed ? refuseCsharp(invalidOption, "The C# session is closed.", null)
       : { kind: "ok", diagnostics: [], value: {
-        declarations: csharpSourceProfileContributions(selection.surfaceIds).declarations, nativeFacts: csharpNativeFacts(), extensions,
+        declarations: csharpSourceProfileContributions(selection.surfaceIds).declarations, nativeFacts: csharpNativeFacts(addressWidth), extensions,
         contributions: { declarationProviders, semanticModules, requiredProviderModules,
           compilerExtensions: [], safetyProviders: csharpSourceSafetyProviders, dataLayouts: [] },
       } } });

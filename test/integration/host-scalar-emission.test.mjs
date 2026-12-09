@@ -1884,6 +1884,38 @@ export function measureNative():nativeUint { return measure(described); }`);
   assert.equal(runNative(wideSource, driver, { platform: "x64" }), "4294967297");
 });
 
+test("an admitted native platform selects and emits authored signed and unsigned literals at the same width", async () => {
+  const platformOptions = platform => ({ kind: "record", fields: [
+    ["properties", { kind: "record", fields: [["PlatformTarget", platform]] }],
+  ] });
+  const imports = 'import type { nint, nuint } from "@tsonic/csharp/types.js";';
+  const wideSource = `${imports}
+export function signedValue():nint { return -4294967297; }
+export function signedLiteral():nint { return 4294967297; }
+export function unsignedValue():nuint { return 4294967297; }`;
+  const names = ["signedValue", "signedLiteral", "unsignedValue"];
+  const wide = await compileSource(wideSource, names, emitScalarTarget, platformOptions("x64"));
+  assert.equal(wide.kind, "ok", wide.diagnostics[0]?.message);
+  const artifact = wide.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /unchecked\(\(nint\)local\d+\)/u);
+  assert.match(artifact.text, /unchecked\(\(nint\)4294967297L\)/u);
+  assert.match(artifact.text, /unchecked\(\(nuint\)4294967297UL\)/u);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.signedValue()}:{Module.signedLiteral()}:{Module.unsignedValue()}");', { platform: "x64" }),
+    "-4294967297:4294967297:4294967297");
+
+  const tooWide = await compileSource(wideSource, names, () => assert.fail("A literal outside x86's range reached the receiver."),
+    platformOptions("x86"));
+  assert.equal(tooWide.kind, "refused");
+  assert.ok(tooWide.diagnostics.every(row => row.code.rendered === "TSONIC_INCOMPATIBLE_NATIVE_FLOW"));
+  assert.equal(Object.hasOwn(tooWide, "value"), false);
+
+  const small = await compileSource(`${imports} export function test():nuint { return 4; }`, ["test"], emitScalarTarget, platformOptions("x86"));
+  assert.equal(small.kind, "ok", small.diagnostics[0]?.message);
+  const smallArtifact = small.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(smallArtifact.text, /\(nuint\)4UL/u);
+  assert.doesNotMatch(smallArtifact.text, /unchecked/u);
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });

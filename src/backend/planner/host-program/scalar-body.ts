@@ -174,8 +174,7 @@ function managedDelegateType(types: Types, type: Type, nominal: SelectedNominalO
   return { kind: "AliasQualifiedName", alias: "global", name: syntax };
 }
 
-function integerLiteral(carrier: string | null, integer: bigint): CsharpExpression | null {
-  if (carrier !== "int" && carrier !== "long") return null;
+function signedIntegerLiteral(carrier: "int" | "long", integer: bigint): CsharpExpression {
   const negative = integer < 0n;
   const magnitude = (negative ? -integer : integer).toString();
   const expression: CsharpExpression = carrier === "int"
@@ -184,7 +183,21 @@ function integerLiteral(carrier: string | null, integer: bigint): CsharpExpressi
   return negative ? { kind: "PrefixUnaryExpression", operatorToken: { kind: "MinusToken" }, operand: expression } : expression;
 }
 
-function constant(types: Types, row: MirConstant): CsharpExpression | null {
+function integerLiteral(carrier: string | null, integer: bigint, addressWidth: ScalarBodyNames["addressWidth"]): CsharpExpression | null {
+  if (carrier === "int" || carrier === "long") return signedIntegerLiteral(carrier, integer);
+  if (carrier !== "nint" && carrier !== "nuint") return null;
+  const unsigned = carrier === "nuint";
+  const wide = unsigned ? integer > 0xffff_ffffn : integer < -0x8000_0000n || integer > 0x7fff_ffffn;
+  const minimum = unsigned ? 0n : -0x8000_0000_0000_0000n;
+  const maximum = unsigned ? 0xffff_ffff_ffff_ffffn : 0x7fff_ffff_ffff_ffffn;
+  if (integer < minimum || integer > maximum || wide && addressWidth !== 64) return null;
+  const expression: CsharpExpression = { kind: "CastExpression", type: { kind: "PredefinedType", name: carrier },
+    expression: unsigned ? { kind: "IntegerLiteralExpression", digits: integer.toString(), suffix: "UL" }
+      : signedIntegerLiteral("long", integer) };
+  return wide ? { kind: "UncheckedExpression", expression } : expression;
+}
+
+function constant(types: Types, row: MirConstant, addressWidth: ScalarBodyNames["addressWidth"]): CsharpExpression | null {
   if (row.value.kind !== "literal") return null;
   const value = row.value.value;
   if (value.kind === "absence") return optionalScalar(types, row.type) !== null || absenceType(types, row.type)
@@ -199,7 +212,8 @@ function constant(types: Types, row: MirConstant): CsharpExpression | null {
     return parsed === undefined ? null : { kind: "NumericLiteralExpression", value: parsed, suffix: "D" };
   }
   return value.kind === "number" && value.value.denominator === 1n
-    ? integerLiteral(carrier, value.value.numerator) : null;
+    ? integerLiteral(carrier, value.value.numerator, addressWidth)
+    : value.kind === "bigint" && (carrier === "nint" || carrier === "nuint") ? integerLiteral(carrier, value.value, addressWidth) : null;
 }
 
 function checkedOptionalSource(body: MirBody, types: Types, names: ScalarAccess, id: MirPlace["id"]): CsharpExpression | null {
@@ -250,19 +264,12 @@ function operandOf(body: MirBody, types: Types, names: ScalarAccess, operand: Mi
   if (operand.kind === "place") return placeOf(body, types, names, operand.place, "read");
   const row = body.constants[operand.constant];
   if (row === undefined) return null;
-  if (row.value.kind !== "observation") return constant(types, row);
+  if (row.value.kind !== "observation") return constant(types, row, names.addressWidth);
   const selected = names.layoutValue(row.id);
   if (selected === undefined) return null;
   const carrier = scalarTypeSpelling(types, row.type);
-  if (carrier === "nuint") {
-    const wide = selected > 0xffff_ffffn;
-    if (selected < 0n || selected > 0xffff_ffff_ffff_ffffn || wide && names.addressWidth !== 64) return null;
-    const expression: CsharpExpression = { kind: "CastExpression", type: { kind: "PredefinedType", name: "nuint" },
-      expression: { kind: "IntegerLiteralExpression", digits: selected.toString(), suffix: "UL" } };
-    return wide ? { kind: "UncheckedExpression", expression } : expression;
-  }
   return carrier === "double" ? { kind: "NumericLiteralExpression", value: selected.toString(), suffix: "D" }
-    : integerLiteral(carrier, selected);
+    : integerLiteral(carrier, selected, names.addressWidth);
 }
 
 function savedIterationOperand(body: MirBody, operand: MirOperand, type: Type): boolean {
@@ -404,13 +411,22 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       return refuse(statement.origin, value.kind);
     const { from, to, embedding } = operation;
     const source = types.terms[from];
+    if (embedding.conversion === "numeric") {
+      const syntax = names.type(to);
+      if (source?.kind !== "primitive" || types.terms[to]?.kind !== "primitive" || syntax === null
+        || syntax.kind === "PredefinedType" && (syntax.name === "nint" || syntax.name === "nuint") && names.addressWidth === null)
+        return refuse(statement.origin, value.kind);
+      const operand = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
+      return operand === null ? refuse(statement.origin, value.kind) : assignment(destination,
+        { kind: "UncheckedExpression", expression: { kind: "CastExpression", type: syntax, expression: operand } });
+    }
     const target = optionalScalar(types, to);
     if (embedding.conversion === "optional-integer-literal" && target !== null && value.operand.kind === "constant") {
       const row = body.constants[value.operand.constant];
       const literal = row?.type === from && row.value.kind === "literal" ? row.value.value : null;
       const integer = literal?.kind === "bigint" ? literal.value
         : literal?.kind === "number" && literal.value.denominator === 1n ? literal.value.numerator : null;
-      const expression = integer === null ? null : integerLiteral(scalarTypeSpelling(types, target), integer);
+      const expression = integer === null ? null : integerLiteral(scalarTypeSpelling(types, target), integer, names.addressWidth);
       return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
     }
     const literalFitsCarrier = (carrier: Type): boolean => source?.kind === "literal" && source.base === carrier &&
