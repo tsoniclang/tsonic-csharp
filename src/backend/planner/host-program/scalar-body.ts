@@ -978,18 +978,23 @@ export interface NativeBasePlacement {
 }
 
 export function planScalarBody(selected: Extract<PublishedBody, { readonly kind: "selected" }>, entry: Entry, signature: Signature, types: Types,
-  names: ScalarBodyNames, initializerField: string | null, base: NativeBasePlacement | null, enclosingFormals: ReadonlySet<string> | null): ScalarBodyPlan {
+  names: ScalarBodyNames, base: NativeBasePlacement | null, scope: { readonly kind: "initializer"; readonly field: string;
+    readonly enclosingFormals: ReadonlySet<string> } | { readonly kind: "setter" } | null): ScalarBodyPlan {
   const { mir: body, tir } = selected;
   const { asynchronous } = tir;
   const header = body.blocks[0];
   if (header === undefined) throw new Error("A selected body must carry its entry.");
   const fixed = fixedFormalCount(signature);
   const authored = new Map<number, string>();
-  const reserved = new Set(enclosingFormals);
+  const initializerField = scope?.kind === "initializer" ? scope.field : null;
+  const reserved = new Set(scope?.kind === "initializer" ? scope.enclosingFormals : null);
   let ordinal = 0;
   for (const formal of tir.params) {
     if (formal.tsonic.role === "this") continue;
-    if (formal.name.kind === "Identifier") {
+    if (scope?.kind === "setter" && ordinal === 0) {
+      authored.set(ordinal, "value");
+      reserved.add("value");
+    } else if (formal.name.kind === "Identifier") {
       const spelling = tryCsharpIdentifier(formal.name.text);
       if (spelling === undefined) return refuse(formal.origin, "authored formal identifier");
       authored.set(ordinal, asynchronous && spelling === "await" ? "@await" : spelling);

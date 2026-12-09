@@ -2301,6 +2301,49 @@ System.Console.Write($"{object.ReferenceEquals(view,saved)}:{view.read()}:{Modul
     "True:True:True:False");
 });
 
+test("authored accessor calls retain native property slots, the setter value and virtual receiver", async () => {
+  const result = await compileReflectedSource(`
+class Base {
+  constructor(public held:boolean) {}
+  get enabled():boolean {return this.held;}
+  set enabled(next:boolean){this.held=next;}
+  read():boolean{return this.enabled;}
+}
+class Derived extends Base {
+  override get enabled():boolean{return !this.held;}
+  override set enabled(next:boolean){this.held=!next;}
+}
+export function make(flag:boolean):Derived {return new Derived(flag);}
+export function run(flag:boolean):boolean {const item=new Derived(false); item.enabled=flag; return item.read();}
+`, ["run","make"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /public virtual bool enabled\b/u);
+  assert.match(artifact.text, /public override bool enabled\b/u);
+  assert.equal(runNative(artifact, `Base value=Module.make(true); bool before=value.enabled; value.enabled=true;
+Base original=new Base(held:false); original.enabled=true;
+System.Console.Write($"{before}:{value.held}:{value.enabled}:{original.held}:{original.read()}:{Module.run(true)}:{Module.run(false)}");`),
+    "False:False:True:True:True:True:False");
+});
+
+test("discarding an authored getter still executes it and does not expose its private setter", async () => {
+  const result = await compileReflectedSource(`
+let observed=false;
+class Switch {
+  constructor(private stored:boolean) {}
+  get enabled():boolean {observed=!observed; return this.stored;}
+  private set enabled(next:boolean){this.stored=next;}
+  setAndRead(next:boolean):boolean {this.enabled=next; this.enabled; return this.stored;}
+}
+export function run(next:boolean):boolean {return new Switch(false).setAndRead(next);}
+export function seen():boolean {return observed;}`, ["run","seen"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /private set\s*\{/u);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.run(true)}:{Module.seen()}:{Module.run(false)}:{Module.seen()}");'),
+    "True:True:False:False");
+});
+
 test("an external caller supplies the only implementing object through a native parameter", async () => {
   const result = await compileReflectedSource(`
 interface Reader { read():boolean; }

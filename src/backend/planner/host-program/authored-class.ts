@@ -1,6 +1,6 @@
 import type { HostProgram } from "@tsonic/host";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
-import type { CsharpClassDeclaration, CsharpInterfaceDeclaration, CsharpInterfaceMethodDeclaration, CsharpModifier, CsharpParameter, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import type { CsharpBlock, CsharpClassDeclaration, CsharpInterfaceDeclaration, CsharpInterfaceMethodDeclaration, CsharpModifier, CsharpParameter, CsharpPropertyDeclaration, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 
 type Chapter = Extract<HostProgram["modules"][number]["tree"], { readonly kind: "ready-root" }>;
@@ -24,9 +24,36 @@ export interface AuthoredClassField {
   readonly initializer: Field["tsonic"]["initializer"];
 }
 
-export type AuthoredClassMethod =
+export type AuthoredClassCallable =
   | { readonly kind: "constructor"; readonly access: Access }
-  | { readonly kind: "method"; readonly name: string; readonly access: Access };
+  | { readonly kind: "method" | "getter" | "setter"; readonly name: string; readonly access: Access };
+
+export type ClassEntry = { readonly owner: AuthoredClass; readonly member: AuthoredClassCallable |
+  { readonly kind: "initializer"; readonly field: AuthoredClassField } };
+
+export interface AuthoredPropertyArm {
+  readonly storage: Field["tsonic"]["storage"];
+  readonly type: CsharpTypeNode;
+  readonly access: Access;
+  readonly override: boolean;
+  readonly unsafe: boolean;
+  readonly body: CsharpBlock;
+}
+
+export function authoredProperty(name: string, getter: AuthoredPropertyArm | undefined,
+  setter: AuthoredPropertyArm | undefined): CsharpPropertyDeclaration | null {
+  const arm = getter ?? setter;
+  if (arm === undefined || getter !== undefined && setter !== undefined &&
+    (getter.storage !== setter.storage || getter.override !== setter.override)) return null;
+  const access = getter?.access === "public" || setter?.access === "public" ? "public"
+    : getter?.access === "protected" || setter?.access === "protected" ? "protected" : "private";
+  const modifiers: CsharpModifier[] = [access];
+  if (access !== "private") modifiers.push(arm.override ? "override" : "virtual");
+  if (getter?.unsafe || setter?.unsafe) modifiers.push("unsafe");
+  return { kind: "PropertyDeclaration", name, modifiers, type: arm.type,
+    ...(getter === undefined ? {} : { getter: getter.body, ...(getter.access === "public" || getter.access === access ? {} : { getterModifiers: [getter.access] }) }),
+    ...(setter === undefined ? {} : { setter: setter.body, ...(setter.access === "public" || setter.access === access ? {} : { setterModifiers: [setter.access] }) }) };
+}
 
 type AllocateClassName = (stem: string, memberNames: ReadonlySet<string>) => string;
 
@@ -40,7 +67,7 @@ export interface AuthoredClass {
   readonly base: Definition | null;
   readonly interfaces: readonly Definition[];
   readonly fields: ReadonlyMap<Definition, AuthoredClassField>;
-  readonly methods: ReadonlyMap<Definition, AuthoredClassMethod>;
+  readonly callables: ReadonlyMap<Definition, AuthoredClassCallable>;
   readonly explicitConstructor: boolean;
 }
 
@@ -67,7 +94,7 @@ function access(node: Pick<Field | Method, "modifiers">): Access {
 function selectedClass(declaration: Class, originalName: string, base: Definition | null, interfaces: readonly Definition[], allocate: AllocateClassName,
   qualify: (name: string) => CsharpTypeNode): AuthoredClass | null {
   const fields = new Map<Definition, AuthoredClassField>();
-  const methods = new Map<Definition, AuthoredClassMethod>();
+  const callables = new Map<Definition, AuthoredClassCallable>();
   const memberNames = new Set<string>();
   const constructorFormals = new Set<string>();
   let explicitConstructor = false;
@@ -88,7 +115,7 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
     if (member.kind === "Constructor") {
       if (member.body === null) continue;
       explicitConstructor = true;
-      methods.set(member.tsonic.definition, { kind: "constructor", access: access(member) });
+      callables.set(member.tsonic.definition, { kind: "constructor", access: access(member) });
       for (const parameter of member.parameters.nodes) {
         if (parameter.name.kind === "Identifier") constructorFormals.add(parameter.name.text);
         if (parameter.tsonic.receiverField === undefined) continue;
@@ -102,15 +129,17 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
       }
       continue;
     }
-    if (member.kind !== "MethodDeclaration" || member.typeParameters !== null || member.name.kind !== "Identifier") return null;
+    if (member.kind !== "MethodDeclaration" && member.kind !== "GetAccessor" && member.kind !== "SetAccessor"
+      || member.typeParameters !== null || member.name.kind !== "Identifier") return null;
     if (member.body === null) continue;
     const method = tryCsharpIdentifier(member.name.text);
     if (method === undefined) return null;
-    methods.set(member.tsonic.definition, { kind: "method", name: method, access: access(member) });
+    callables.set(member.tsonic.definition, { kind: member.kind === "MethodDeclaration" ? "method" : member.kind === "GetAccessor" ? "getter" : "setter",
+      name: method, access: access(member) });
     memberNames.add(method);
   }
   const name = allocate(originalName, memberNames);
-  return { kind: "class", name, originalName, origin: declaration.origin, type: qualify(name), base, interfaces, fields, methods, explicitConstructor, constructorFormals };
+  return { kind: "class", name, originalName, origin: declaration.origin, type: qualify(name), base, interfaces, fields, callables, explicitConstructor, constructorFormals };
 }
 
 function selectedInterface(declaration: Interface, originalName: string, allocate: AllocateClassName,
