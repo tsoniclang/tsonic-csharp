@@ -1,10 +1,13 @@
 import type { HostProgram } from "@tsonic/host";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
-import type { CsharpClassDeclaration, CsharpModifier, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import type { CsharpClassDeclaration, CsharpInterfaceDeclaration, CsharpInterfaceMethodDeclaration, CsharpModifier, CsharpParameter, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 
 type Chapter = Extract<HostProgram["modules"][number]["tree"], { readonly kind: "ready-root" }>;
 type Statement = Extract<Chapter["root"]["statements"]["nodes"][number], { readonly kind: "ready-statement" }>["node"];
 type Class = Extract<Statement, { readonly kind: "ClassDeclaration" }>;
+type Interface = Extract<Statement, { readonly kind: "InterfaceDeclaration" }>;
+type MethodSignature = Extract<Interface["members"]["nodes"][number], { readonly kind: "MethodSignature" }>;
 type Field = Extract<Class["members"]["nodes"][number], { readonly kind: "PropertyDeclaration" }>;
 type Method = Extract<Class["members"]["nodes"][number], { readonly kind: "MethodDeclaration" }>;
 type Nominal = Extract<HostProgram["index"]["types"]["terms"][number], { readonly kind: "declared" }>;
@@ -28,16 +31,30 @@ export type AuthoredClassMethod =
 type AllocateClassName = (stem: string, memberNames: ReadonlySet<string>) => string;
 
 export interface AuthoredClass {
+  readonly kind: "class";
   readonly originalName: string;
   readonly origin: Class["origin"];
   readonly constructorFormals: ReadonlySet<string>;
   readonly name: string;
   readonly type: CsharpTypeNode;
   readonly base: Definition | null;
+  readonly interfaces: readonly Definition[];
   readonly fields: ReadonlyMap<Definition, AuthoredClassField>;
   readonly methods: ReadonlyMap<Definition, AuthoredClassMethod>;
   readonly explicitConstructor: boolean;
 }
+
+export interface AuthoredInterface {
+  readonly kind: "interface";
+  readonly originalName: string;
+  readonly name: string;
+  readonly type: CsharpTypeNode;
+  readonly origin: Interface["origin"];
+  readonly methods: ReadonlyMap<Definition, { readonly name: string; readonly declaration: MethodSignature }>;
+}
+
+export type AuthoredNominal = AuthoredClass | AuthoredInterface;
+export type NativeDeclaration = CsharpClassDeclaration | CsharpInterfaceDeclaration;
 
 function access(node: Pick<Field | Method, "modifiers">): Access {
   for (const modifier of node.modifiers?.nodes ?? []) {
@@ -47,7 +64,7 @@ function access(node: Pick<Field | Method, "modifiers">): Access {
   return "public";
 }
 
-function selectedClass(declaration: Class, originalName: string, base: Definition | null, allocate: AllocateClassName,
+function selectedClass(declaration: Class, originalName: string, base: Definition | null, interfaces: readonly Definition[], allocate: AllocateClassName,
   qualify: (name: string) => CsharpTypeNode): AuthoredClass | null {
   const fields = new Map<Definition, AuthoredClassField>();
   const methods = new Map<Definition, AuthoredClassMethod>();
@@ -94,47 +111,98 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
   }
   if (base !== null && !explicitConstructor) return null;
   const name = allocate(originalName, memberNames);
-  return { name, originalName, origin: declaration.origin, type: qualify(name), base, fields, methods, explicitConstructor, constructorFormals };
+  return { kind: "class", name, originalName, origin: declaration.origin, type: qualify(name), base, interfaces, fields, methods, explicitConstructor, constructorFormals };
 }
 
-export function prepareAuthoredClasses(program: HostProgram, allocate: AllocateClassName,
-  qualify: (name: string) => CsharpTypeNode): ReadonlyMap<Definition, AuthoredClass | null> {
-  const result = new Map<Definition, AuthoredClass | null>();
+function selectedInterface(declaration: Interface, originalName: string, allocate: AllocateClassName,
+  qualify: (name: string) => CsharpTypeNode): AuthoredInterface | null {
+  if (declaration.heritageClauses !== null) return null;
+  const methods = new Map<Definition, { readonly name: string; readonly declaration: MethodSignature }>();
+  const names = new Set<string>();
+  for (const member of declaration.members.nodes) {
+    if (member.kind !== "MethodSignature" || member.name.kind !== "Identifier" || member.typeParameters !== null
+      || member.postfixToken !== null || member.tsonic.attributes.length !== 0) return null;
+    const name = tryCsharpIdentifier(member.name.text);
+    if (name === undefined || methods.has(member.tsonic.definition)) return null;
+    names.add(name);
+    methods.set(member.tsonic.definition, { name, declaration: member });
+  }
+  const name = allocate(originalName, names);
+  return { kind: "interface", originalName, name, type: qualify(name), origin: declaration.origin, methods };
+}
+
+export function prepareAuthoredNominals(program: HostProgram, allocate: AllocateClassName,
+  qualify: (name: string) => CsharpTypeNode): { readonly classes: ReadonlyMap<Definition, AuthoredClass | null>;
+    readonly interfaces: ReadonlyMap<Definition, AuthoredInterface | null> } {
+  const classes = new Map<Definition, AuthoredClass | null>();
+  const interfaces = new Map<Definition, AuthoredInterface | null>();
+  const native = new Set(program.index.nativeNominals.map(row => row.definition));
   for (const module of program.modules) {
     if (module.tree.kind !== "ready-root") continue;
     for (const slot of module.tree.root.statements.nodes) {
-      if (slot.kind !== "ready-statement" || slot.node.kind !== "ClassDeclaration") continue;
+      if (slot.kind !== "ready-statement" || slot.node.kind !== "ClassDeclaration" && slot.node.kind !== "InterfaceDeclaration") continue;
       const declaration = slot.node;
+      if (native.has(declaration.tsonic.definition)) continue;
       const original = declaration.name === null ? undefined : tryCsharpIdentifier(declaration.name.text);
+      if (declaration.kind === "InterfaceDeclaration") {
+        interfaces.set(declaration.tsonic.definition, original === undefined || declaration.tsonic.parameters.length !== 0
+          || interfaces.has(declaration.tsonic.definition) ? null : selectedInterface(declaration, original, allocate, qualify));
+        continue;
+      }
       if (original === undefined || declaration.tsonic.parameters.length !== 0) {
-        result.set(declaration.tsonic.definition, null);
+        classes.set(declaration.tsonic.definition, null);
         continue;
       }
       let base: Definition | null = null;
-      const clauses = declaration.heritageClauses?.nodes ?? [];
-      if (clauses.length !== 0) {
-        const [clause] = clauses;
-        const type = clause?.tsonic.types[0];
-        const selected = type === undefined ? undefined : program.index.types.terms[type];
-        if (clauses.length !== 1 || clause?.token !== "ExtendsKeyword" || clause.tsonic.types.length !== 1
-          || selected?.kind !== "declared" || selected.facet !== "instance" || selected.arguments.length !== 0
-          || selected.extent !== null || selected.definition === declaration.tsonic.definition) {
-          result.set(declaration.tsonic.definition, null);
-          continue;
+      const implemented: Definition[] = [];
+      let supported = true;
+      for (const clause of declaration.heritageClauses?.nodes ?? []) {
+        if (clause.token === "ExtendsKeyword" && (clause.tsonic.types.length !== 1 || base !== null)) supported = false;
+        for (const type of clause.tsonic.types) {
+          const selected = program.index.types.terms[type];
+          if (selected?.kind !== "declared" || selected.facet !== "instance" || selected.arguments.length !== 0
+            || selected.extent !== null || selected.definition === declaration.tsonic.definition) supported = false;
+          else if (clause.token === "ExtendsKeyword") base = selected.definition;
+          else if (clause.token === "ImplementsKeyword") implemented.push(selected.definition);
+          else supported = false;
         }
-        base = selected.definition;
       }
-      result.set(declaration.tsonic.definition, selectedClass(declaration, original, base, allocate, qualify));
+      classes.set(declaration.tsonic.definition, supported ? selectedClass(declaration, original, base, implemented, allocate, qualify) : null);
     }
   }
-  return result;
+  return { classes, interfaces };
 }
 
-export function exposedClasses(holders: readonly CsharpClassDeclaration[], classes: ReadonlyMap<AuthoredClass, CsharpClassDeclaration>) {
-  const byType = new Map<CsharpTypeNode, AuthoredClass>();
-  for (const owner of classes.keys()) byType.set(owner.type, owner);
+export function interfaceDeclaration(owner: AuthoredInterface, program: HostProgram,
+  typeOf: (storage: Nominal["arguments"][number]) => CsharpTypeNode | null): CsharpInterfaceDeclaration | null {
+  const members: CsharpInterfaceMethodDeclaration[] = [];
+  for (const { name, declaration } of owner.methods.values()) {
+    const [endpoint] = declaration.tsonic.signatures;
+    if (endpoint === undefined || declaration.tsonic.signatures.length !== 1 || endpoint.role !== "api-signature") return null;
+    const signature = program.index.types.signatures[endpoint.signature];
+    if (signature === undefined) return null;
+    const returnType = typeOf(signature.result);
+    if (returnType === null) return null;
+    const parameters: CsharpParameter[] = [];
+    let unsafe = csharpTypeRequiresUnsafe(returnType);
+    for (const formal of declaration.parameters.nodes) {
+      const name = formal.name.kind === "Identifier" ? tryCsharpIdentifier(formal.name.text) : undefined;
+      if (name === undefined || formal.tsonic.passing !== "by-value" || formal.tsonic.role !== "required" && formal.tsonic.role !== "rest") return null;
+      const type = typeOf(formal.tsonic.storage);
+      if (type === null) return null;
+      parameters.push({ name, type, ...(formal.tsonic.role === "rest" ? { isParams: true } : {}) });
+      unsafe ||= csharpTypeRequiresUnsafe(type);
+    }
+    members.push({ kind: "MethodDeclaration", name, returnType, parameters, ...(unsafe ? { modifiers: ["unsafe"] } : {}) });
+  }
+  return { kind: "InterfaceDeclaration", name: owner.name, modifiers: ["internal"], members };
+}
+
+export function exposedNominals(holders: readonly CsharpClassDeclaration[], declarations: ReadonlyMap<AuthoredNominal, NativeDeclaration>) {
+  const byType = new Map<CsharpTypeNode, AuthoredNominal>();
+  for (const owner of declarations.keys()) byType.set(owner.type, owner);
   const pending: CsharpTypeNode[] = [];
-  const exposed = new Set<AuthoredClass>();
+  const exposed = new Set<AuthoredNominal>();
   function signature(member: CsharpTypeMember): void {
     if (member.kind === "StaticConstructorDeclaration" || !member.modifiers.includes("public") && !member.modifiers.includes("protected")) return;
     if (member.kind === "PropertyDeclaration" || member.kind === "FieldDeclaration") { pending.push(member.type); return; }
@@ -147,9 +215,19 @@ export function exposedClasses(holders: readonly CsharpClassDeclaration[], class
     if (owner !== undefined) {
       if (exposed.has(owner)) continue;
       exposed.add(owner);
-      const declaration = classes.get(owner);
-      if (declaration?.baseType !== undefined) pending.push(declaration.baseType);
-      for (const member of declaration?.members ?? []) signature(member);
+      const declaration = declarations.get(owner);
+      if (declaration === undefined) continue;
+      for (const type of declaration.interfaces ?? []) pending.push(type);
+      if (declaration.kind === "ClassDeclaration") {
+        if (declaration.baseType !== undefined) pending.push(declaration.baseType);
+        for (const member of declaration.members) signature(member);
+      } else for (const member of declaration.members) {
+        if (member.kind === "MethodDeclaration") {
+          pending.push(member.returnType);
+          for (const parameter of member.parameters) pending.push(parameter.type);
+        } else if (member.kind === "PropertyDeclaration") pending.push(member.type);
+        else pending.push(member.keyType, member.valueType);
+      }
       continue;
     }
     switch (type.kind) {

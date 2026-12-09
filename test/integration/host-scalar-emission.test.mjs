@@ -2257,6 +2257,30 @@ System.Console.Write($"{Module.run(true)}:{Module.baseState()}:{Module.bodyState
     "False:True:True:True:True:True:True:False:False:False");
 });
 
+test("an authored native interface dispatches the advertised slot on the supplied reference", async () => {
+  const result = await compileReflectedSource(`
+interface Reader { read(flag:boolean):boolean; spare():boolean; }
+class One implements Reader { read(flag:boolean):boolean {return flag;} spare():boolean {return true;} }
+class Two implements Reader { read(flag:boolean):boolean {return !flag;} spare():boolean {return false;} }
+function through(reader:Reader, flag:boolean):boolean {return reader.read(flag);}
+export function same(reader:Reader):Reader {return reader;}
+export function one():One {return new One();}
+export function run(first:boolean):boolean {
+  if (first) return through(new One(),true);
+  return through(new Two(),true);
+}`, ["one", "same", "run"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /public interface Reader\b/u);
+  assert.match(artifact.text, /public class One\s*:\s*global::Reader/u);
+  assert.match(artifact.text, /class Two\s*:\s*global::Reader/u);
+  assert.equal(runNative(artifact, `
+Reader caller = new Caller();
+Reader same = Module.same(reader:caller);
+System.Console.Write($"{Module.run(true)}:{Module.run(false)}:{object.ReferenceEquals(caller,same)}:{same.read(flag:true)}:{((Reader)Module.one()).spare()}");
+sealed class Caller : Reader { public bool read(bool flag) => !flag; public bool spare() => false; }`), "True:False:True:False:True");
+});
+
 test("a lexical base invocation uses the current object after its real argument completes", async () => {
   const result = await compileReflectedSource(`
 import { InvalidOperationException } from "@tsonic/dotnet/System.js";

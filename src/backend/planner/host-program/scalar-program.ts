@@ -14,9 +14,9 @@ import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
 import { planNativeFieldInitializer, planScalarBody, scalarType } from "./scalar-body.js";
 import type { NativeFieldInitializer, ScalarBodyNames, ScalarBodyPlan, ScalarClassAllocation } from "./scalar-body.js";
-import { exposedClasses, prepareAuthoredClasses } from "./authored-class.js";
+import { exposedNominals, interfaceDeclaration, prepareAuthoredNominals } from "./authored-class.js";
 import { sourceFileModuleClassName } from "../names/module-holder.js";
-import type { AuthoredClass, AuthoredClassField, AuthoredClassMethod } from "./authored-class.js";
+import type { AuthoredClass, AuthoredClassField, AuthoredClassMethod, AuthoredNominal, NativeDeclaration } from "./authored-class.js";
 import { selectedNativeMembers } from "./native-call.js";
 import { selectedNativeNominals } from "./native-nominal.js";
 import { selectedNativeTasks } from "./native-task.js";
@@ -115,7 +115,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const qualify = (name: string): CsharpTypeNode => ({ kind: "AliasQualifiedName", alias: "global",
     name: namespace === null ? identifier(name) : qualifiedCsharpType(namespace, name) });
   const typeNames = new Set<string>();
-  const classes = prepareAuthoredClasses(program, (name, members) => available(name, typeNames, members), qualify);
+  const { classes, interfaces } = prepareAuthoredNominals(program, (name, members) => available(name, typeNames, members), qualify);
   const home = index.initialization.entry;
   const used = reserved.get(home) ?? new Set<string>();
   const moduleClass = available("Module", typeNames, used);
@@ -153,20 +153,23 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const rejected = (failure: Rejected): ScalarProgramPlan => referenceFailure === undefined
     ? failure : { kind: "provider-refused", origin: failure.origin, diagnostic: referenceFailure };
   const emittedClasses = new Map<AuthoredClass, ClassRender>();
+  const requiredTypes = new Set<AuthoredNominal>();
   const emitClass = (owner: AuthoredClass): ClassRender => {
     const existing = emittedClasses.get(owner);
     if (existing !== undefined) return existing;
     const rows: ClassRender = { members: [], initializers: null };
     emittedClasses.set(owner, rows);
+    requiredTypes.add(owner);
     return rows;
   };
-  const declaredClass = (term: Term | undefined): AuthoredClass | null =>
+  const declaredNominal = (term: Term | undefined): AuthoredNominal | null =>
     term?.kind === "declared" && term.facet === "instance" && term.arguments.length === 0 && term.extent === null
-      ? classes.get(term.definition) ?? null : null;
+      ? classes.get(term.definition) ?? interfaces.get(term.definition) ?? null : null;
   const authoredType = (term: Nominal): CsharpTypeNode | null => {
-    const declared = declaredClass(term);
+    const declared = declaredNominal(term);
     if (declared === null) return null;
-    emitClass(declared);
+    if (declared.kind === "class") emitClass(declared);
+    else requiredTypes.add(declared);
     return declared.type;
   };
   const nominal = selectedNativeNominals(index, reflectionOf, admitReferences, (type, selected) =>
@@ -241,7 +244,10 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   }
 
   const candidateOf = (instance: Body["instance"], provided: number) => candidates.get(instanceKey(instance))?.get(provided);
-  const classOf = (storage: Storage) => declaredClass(index.types.terms[storage]);
+  const classOf = (storage: Storage) => {
+    const owner = declaredNominal(index.types.terms[storage]);
+    return owner?.kind === "class" ? owner : null;
+  };
   function declaringClass(owner: AuthoredClass, owns: (candidate: AuthoredClass) => boolean): AuthoredClass | null {
     let current: AuthoredClass | null = owner;
     let remaining = classes.size;
@@ -328,8 +334,12 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       callee(call, provided) {
         const actual = call.callee;
         if (actual.kind === "virtual") {
-          const owner = classOf(actual.slot.carrier);
+          const owner = declaredNominal(index.types.terms[actual.slot.carrier]);
           const declaration = actual.slot.decision.advertised.declaration;
+          if (owner?.kind === "interface") {
+            const selected = owner.methods.get(declaration);
+            return selected === undefined ? null : { kind: "receiver-invoke", name: selected.name, typeArguments: [] };
+          }
           const declaring = owner === null ? null : declaringClass(owner, candidate => candidate.methods.has(declaration));
           const selected = declaring?.methods.get(declaration);
           return selected?.kind === "method" ? { kind: "receiver-invoke", name: selected.name, typeArguments: [] } : null;
@@ -457,11 +467,19 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     }
   }
   for (const forwarder of native.forwarders()) members.push(forwarder);
-  const declarations: CsharpClassDeclaration[] = Array.from(holders.values(), holder => ({
+  const moduleDeclarations: CsharpClassDeclaration[] = Array.from(holders.values(), holder => ({
     kind: "ClassDeclaration", name: holder.name, modifiers: ["public", "static"], members: holder.members,
   }));
-  const classDeclarations = new Map<AuthoredClass, CsharpClassDeclaration>();
-  for (const [owner, render] of emittedClasses) {
+  const nominalDeclarations = new Map<AuthoredNominal, NativeDeclaration>();
+  for (const owner of requiredTypes) {
+    if (owner.kind === "interface") {
+      const declaration = interfaceDeclaration(owner, program, tasks.type);
+      if (declaration === null) return declined("authored native interface declaration", owner.origin);
+      nominalDeclarations.set(owner, declaration);
+      continue;
+    }
+    const render = emittedClasses.get(owner);
+    if (render === undefined) throw new Error("An emitted class owns its member inventory.");
     const entries = render.members;
     if (owner.explicitConstructor && !entries.some(entry => entry.kind === "ConstructorDeclaration"))
       return declined("selected authored class constructor entry");
@@ -504,13 +522,21 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       entry.kind !== "ConstructorDeclaration" ? entry : { ...entry,
         modifiers: unsafeInitialization && !entry.modifiers.includes("unsafe") ? [...entry.modifiers, "unsafe"] : entry.modifiers,
         body: { kind: "Block", statements: [...initialize, { kind: "Block", body: entry.body }] } });
-    classDeclarations.set(owner, { kind: "ClassDeclaration", name: owner.name, modifiers: ["internal"],
-      ...(base == null ? null : { baseType: base.type }), members: [...fields, ...placed] });
+    const implemented: CsharpTypeNode[] = [];
+    for (const definition of owner.interfaces) {
+      const implementedType = interfaces.get(definition);
+      if (implementedType == null) return declined("the selected implemented interface", owner.origin);
+      requiredTypes.add(implementedType);
+      implemented.push(implementedType.type);
+    }
+    nominalDeclarations.set(owner, { kind: "ClassDeclaration", name: owner.name, modifiers: ["internal"],
+      ...(base == null ? null : { baseType: base.type }), ...(implemented.length === 0 ? {} : { interfaces: implemented }), members: [...fields, ...placed] });
   }
-  const exposedTypes = exposedClasses(declarations, classDeclarations);
-  for (const [owner, declaration] of classDeclarations) {
+  const exposedTypes = exposedNominals(moduleDeclarations, nominalDeclarations);
+  const declarations: NativeDeclaration[] = [...moduleDeclarations];
+  for (const [owner, declaration] of nominalDeclarations) {
     if (exposedTypes.has(owner) && owner.name !== owner.originalName)
-      return declined("authored public class name in its native declaring scope", owner.origin);
+      return declined("authored public type name in its native declaring scope", owner.origin);
     declarations.push(exposedTypes.has(owner) ? { ...declaration, modifiers: ["public"] } : declaration);
   }
   if (entryMode.kind === "generated-executable" && entryMode.driver !== undefined) {
