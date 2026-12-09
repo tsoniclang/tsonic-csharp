@@ -650,8 +650,10 @@ test("selected runtime binary64 arithmetic delegates actual rounding and nonfini
 export function add(left:number, right:number):number { return left + right; }
 export function subtract(left:number, right:number):number { return left - right; }
 export function multiply(left:number, right:number):number { return left * right; }
+export function divide(left:number, right:number):number { return left / right; }
+export function remainder(left:number, right:number):number { return left % right; }
 export function widened(left:int, right:number):number { return left + right; }`;
-  const names = ["add", "subtract", "multiply", "widened"];
+  const names = ["add", "subtract", "multiply", "divide", "remainder", "widened"];
   const result = await compileReflectedSource(source, names, (program, options, target) => {
     for (const [index, name] of names.entries()) {
       const entry = program.index.initialization.external.find(row => row.name === name);
@@ -660,21 +662,24 @@ export function widened(left:int, right:number):number { return left + right; }`
       const selected = body.mir.blocks.flatMap(block => block.statements)
         .filter(row => row.kind === "assign" && row.value.kind === "binary");
       assert.equal(selected.length, 1);
-      const { operation } = selected[0].value.operation.decision;
+      const { operation, execution } = selected[0].value.operation.decision;
+      assert.equal(execution.kind, "pure");
       assert.deepEqual(operation, { kind: "floating-arithmetic", carrier: "float64", law: "target-runtime",
-        operator: ["+", "-", "*", "+"][index], widening: name === "widened" ? "left" : null });
+        operator: ["+", "-", "*", "/", "%", "+"][index], widening: name === "widened" ? "left" : null });
     }
     return target.handoff(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.doesNotMatch(artifact.text, /BitConverter|BigInteger|Math\./u);
+  assert.doesNotMatch(artifact.text, /BitConverter|BigInteger|Math\.|DivideByZeroException/u);
   assert.equal(runNative(artifact, `using System;
 Console.Write($"{Module.add(1.25, -1.5)}:{Module.widened(int.MaxValue, 0.5)}:");
 Console.Write($"{BitConverter.DoubleToUInt64Bits(Module.subtract(-0.0, 0.0)):x16}:");
 Console.Write($"{BitConverter.DoubleToUInt64Bits(Module.multiply(double.Epsilon, 0.5)):x16}:");
-Console.Write($"{double.IsPositiveInfinity(Module.multiply(double.MaxValue, 2))}:{double.IsNaN(Module.add(double.NaN, 1))}");`),
-    "-0.25:2147483647.5:8000000000000000:0000000000000000:True:True");
+Console.Write($"{double.IsPositiveInfinity(Module.multiply(double.MaxValue, 2))}:{double.IsNaN(Module.add(double.NaN, 1))}:");
+Console.Write($"{Module.divide(7.5, 2)}:{double.IsNegativeInfinity(Module.divide(-1, 0))}:{double.IsNaN(Module.divide(0, 0))}:");
+Console.Write($"{Module.remainder(-5.5, 2)}:{double.IsNaN(Module.remainder(1, 0))}:{BitConverter.DoubleToUInt64Bits(Module.remainder(-0.0, 2)):x16}");`),
+    "-0.25:2147483647.5:8000000000000000:0000000000000000:True:True:3.75:True:True:-1.5:True:8000000000000000");
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { analysisInput } = await import(fixtureFiles("front/analysis-input.mjs"));
   const fixture = await loadFrontFixture();

@@ -295,6 +295,12 @@ function arithmeticToken(operator: string): CsharpBinaryOperatorToken | null {
   }
 }
 
+function floatingArithmeticToken(operator: string): CsharpBinaryOperatorToken | null {
+  if (operator === "/") return { kind: "SlashToken" };
+  if (operator === "%") return { kind: "PercentToken" };
+  return arithmeticToken(operator);
+}
+
 function integerBitwiseToken(operator: string): CsharpBinaryOperatorToken | null {
   switch (operator) {
     case "&": return { kind: "AmpersandToken" };
@@ -410,7 +416,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     && result?.kind === "primitive" && result.primitive === operation.carrier ? operation : null;
   const wrapping = integer === null ? null : arithmeticToken(integer.operator);
   const floating = operation.kind === "floating-arithmetic" && operation.carrier === "float64" && operation.law === "target-runtime"
-    && result?.kind === "primitive" && result.primitive === "float64" ? arithmeticToken(operation.operator) : null;
+    && result?.kind === "primitive" && result.primitive === "float64" ? floatingArithmeticToken(operation.operator) : null;
   const bitwise = integer === null ? null : integerBitwiseToken(integer.operator);
   const comparison = operation.kind === "boolean-operator" || operation.kind === "string-operator"
     ? equalityToken(operation.operator)
