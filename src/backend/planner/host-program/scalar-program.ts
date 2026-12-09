@@ -185,7 +185,20 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       const member = owner?.methods.get(body.tir.owner);
       if (owner == null || exterior !== undefined)
         return declined("authored class entry placement", body.mir.blocks[0]?.origin);
-      if (member !== undefined) placement = { owner, member };
+      if (member !== undefined) {
+        if (member.kind === "method" && owner.base !== null) {
+          if (body.inheritedMethod === undefined) return declined("authored derived method slot", body.mir.blocks[0]?.origin);
+          if (body.inheritedMethod !== null) {
+            const base = classes.get(owner.base);
+            const slot = body.inheritedMethod;
+            const declaring = base == null ? null : declaringClass(base, candidate => candidate.methods.has(slot));
+            const inherited = declaring?.methods.get(slot);
+            if (inherited?.kind !== "method" || inherited.name !== member.name)
+              return declined("authored inherited method declaration", body.mir.blocks[0]?.origin);
+          }
+        }
+        placement = { owner, member };
+      }
       else {
         const field = owner.fields.get(body.tir.owner);
         if (field === undefined || field.initializer !== body.instance.body || field.storage !== body.mir.result)
@@ -492,7 +505,8 @@ function method(candidate: Candidate, plan: LocalPlan, access: "public" | "inter
     kind: "ConstructorDeclaration", name: candidate.name, modifiers, parameters: plan.parameters, body: plan.block,
     ...(plan.baseArguments === null ? null : { baseArguments: plan.baseArguments }),
   };
-  if (candidate.placement !== null && access !== "private") modifiers.push("virtual");
+  if (candidate.placement?.member.kind === "method" && access !== "private")
+    modifiers.push(candidate.body.inheritedMethod == null ? "virtual" : "override");
   if (plan.async !== "none") modifiers.push("async");
   return { kind: "MethodDeclaration", name: candidate.name,
     modifiers,

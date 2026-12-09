@@ -2164,6 +2164,31 @@ System.Console.Write($"{Module.direct(true)}:{Module.direct(false)}:{Module.save
     "False:True:False:True");
 });
 
+test("a native virtual slot preserves explicit and implicit overrides through the declaring base", async () => {
+  const result = await compileReflectedSource(`
+class Base { constructor(readonly flag:boolean) {} read():boolean { return this.flag; } }
+class Middle extends Base { constructor(flag:boolean) { super(flag); } }
+class Flipped extends Middle {
+  constructor(flag:boolean) { super(flag); }
+  read():boolean { return !this.flag; }
+  own():boolean { return this.flag; }
+}
+class Echo extends Base { constructor(flag:boolean) { super(flag); } override read():boolean { return this.flag; } }
+function through(value:Base):boolean { return value.read(); }
+export function flipped(flag:boolean):boolean { const saved=new Flipped(flag); return through(saved); }
+export function echo(flag:boolean):boolean { return through(new Echo(flag)); }
+export function own(flag:boolean):boolean { return new Flipped(flag).own(); }
+`, ["flipped", "echo", "own"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal([...artifact.text.matchAll(/public override bool read\(/gu)].length, 2);
+  assert.equal([...artifact.text.matchAll(/public virtual bool read\(/gu)].length, 1);
+  assert.match(artifact.text, /public virtual bool own\(/u);
+  assert.equal(runNative(artifact, `
+System.Console.Write($"{Module.flipped(true)}:{Module.flipped(false)}:{Module.echo(true)}:{Module.echo(false)}:{Module.own(true)}");`),
+    "False:True:True:False:True");
+});
+
 test("an inherited class uses its native base initializer and continues only after a normal exit", async () => {
   const result = await compileReflectedSource(`
 import { InvalidOperationException } from "@tsonic/dotnet/System.js";
