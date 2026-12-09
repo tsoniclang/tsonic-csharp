@@ -2281,6 +2281,46 @@ System.Console.Write($"{Module.run(true)}:{Module.run(false)}:{object.ReferenceE
 sealed class Caller : Reader { public bool read(bool flag) => !flag; public bool spare() => false; }`), "True:False:True:False:True");
 });
 
+test("a nominal result returns the original object through its native interface", async () => {
+  const result = await compileReflectedSource(`
+interface Reader { read():boolean; }
+class Base { read():boolean {return true;} }
+class One extends Base implements Reader { constructor() {super();} }
+class Two implements Reader { read():boolean {return false;} }
+export function upcast(value:One):Reader {return value;}
+export function make(first:boolean):Reader {
+  if (first) return new One();
+  return new Two();
+}`, ["upcast", "make"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+One saved = new One();
+Reader view = Module.upcast(value:saved);
+System.Console.Write($"{object.ReferenceEquals(view,saved)}:{view.read()}:{Module.make(true).read()}:{Module.make(false).read()}");`),
+    "True:True:True:False");
+});
+
+test("an implicit base runs its field placements once before the written continuation", async () => {
+  const result = await compileReflectedSource(`
+let derivedStarted:boolean = false;
+let baseSawDerived:boolean = false;
+let continued:boolean = false;
+function enterDerived():boolean {derivedStarted = !derivedStarted; return true;}
+function enterBase():boolean {baseSawDerived = derivedStarted; return baseSawDerived;}
+class Base { baseValue:boolean = enterBase(); }
+class Derived extends Base {
+  own:boolean = enterDerived();
+  constructor() {super(); continued = this.baseValue;}
+}
+export function run():boolean {new Derived(); return continued;}
+export function started():boolean {return derivedStarted;}`, ["run", "started"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.run()}:{Module.started()}:{Module.run()}:{Module.started()}");'),
+    "True:True:False:False");
+});
+
 test("a lexical base invocation uses the current object after its real argument completes", async () => {
   const result = await compileReflectedSource(`
 import { InvalidOperationException } from "@tsonic/dotnet/System.js";

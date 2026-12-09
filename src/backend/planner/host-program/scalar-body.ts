@@ -972,8 +972,13 @@ export function planNativeFieldInitializer(body: MirBody, entry: Entry, signatur
     ? { kind: "field-initializer", expression: statement.expression.right } : unsupported();
 }
 
+export interface NativeBasePlacement {
+  readonly call: Call | null;
+  readonly next: MirBlock["id"];
+}
+
 export function planScalarBody(selected: Extract<PublishedBody, { readonly kind: "selected" }>, entry: Entry, signature: Signature, types: Types,
-  names: ScalarBodyNames, initializerField: string | null, base: Call | null, enclosingFormals: ReadonlySet<string> | null): ScalarBodyPlan {
+  names: ScalarBodyNames, initializerField: string | null, base: NativeBasePlacement | null, enclosingFormals: ReadonlySet<string> | null): ScalarBodyPlan {
   const { mir: body, tir } = selected;
   const { asynchronous } = tir;
   const header = body.blocks[0];
@@ -1003,9 +1008,10 @@ export function planScalarBody(selected: Extract<PublishedBody, { readonly kind:
   };
   const constructor = signature.kind === "construct" && names.receiver === signature.result && !asynchronous;
   const initial = body.blocks[entry.block];
-  const prefix = base !== null && constructor && body.tryRegions.length === 0 && initial !== undefined
-    ? basePrefix(body, entry, initial, base, types, names, selectedLocalName, generated) : null;
-  if (base !== null && prefix === null) return refuse(header.origin, "native base constructor argument prefix");
+  const baseCall = base?.call ?? null;
+  const prefix = baseCall !== null && constructor && body.tryRegions.length === 0 && initial !== undefined
+    ? basePrefix(body, entry, initial, baseCall, types, names, selectedLocalName, generated) : null;
+  if (baseCall !== null && prefix === null) return refuse(header.origin, "native base constructor argument prefix");
   const first = base?.next ?? entry.block;
   if (initializerField !== null && (names.receiver === null || asynchronous || constructor || entry.provided !== 0
     || signature.parameters.length !== 0 || body.tryRegions.length !== 0))

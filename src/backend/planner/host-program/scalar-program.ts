@@ -13,7 +13,7 @@ import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
 import { planNativeFieldInitializer, planScalarBody, scalarType } from "./scalar-body.js";
-import type { NativeFieldInitializer, ScalarBodyNames, ScalarBodyPlan, ScalarClassAllocation } from "./scalar-body.js";
+import type { NativeBasePlacement, NativeFieldInitializer, ScalarBodyNames, ScalarBodyPlan, ScalarClassAllocation } from "./scalar-body.js";
 import { exposedNominals, interfaceDeclaration, prepareAuthoredNominals } from "./authored-class.js";
 import { sourceFileModuleClassName } from "../names/module-holder.js";
 import type { AuthoredClass, AuthoredClassField, AuthoredClassMethod, AuthoredNominal, NativeDeclaration } from "./authored-class.js";
@@ -261,31 +261,34 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const signature = index.types.signatures[body.tir.signature];
     const header = body.mir.blocks[0];
     if (signature === undefined || header === undefined) throw new Error("A selected body must carry its signature and entry.");
-    let baseCall: Extract<MirBlock["terminator"], { readonly kind: "call" }> | null = null;
+    let base: NativeBasePlacement | null = null;
     if (placement?.member.kind === "constructor" && placement.owner.base !== null) {
       const first = body.mir.blocks[entry.block]?.terminator;
       const expected = classes.get(placement.owner.base);
-      if (expected == null || first?.kind !== "call" || first.receiver?.kind !== "place")
+      if (expected == null || first === undefined)
         return { kind: "unsupported", operation: "authored base constructor placement", origin: header.origin };
       const cursor = { block: entry.block, position: 0 };
-      const receiverPlace = first.receiver.place;
-      if (!fieldPlacements(body, placement.owner, cursor, first.tir, receiverPlace, entry.block, candidateOf)
-        || expected.base === null && !fieldPlacements(body, expected, cursor, first.tir, receiverPlace, entry.block, candidateOf))
-        return { kind: "unsupported", operation: "ordered pre-base field initialization", origin: first.origin };
-      const block = body.mir.blocks[cursor.block];
-      const call = block?.terminator;
-      const use = call?.kind === "call" && call.callee.kind === "construction" ? call.callee : null;
-      const selected = use === null ? undefined : candidateOf(use.execution.instance, use.execution.provided)?.placement;
-      const receiver = call?.kind === "call" && call.receiver?.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
+      const receiver = first.kind === "call" && first.receiver?.kind === "place" ? body.mir.places[first.receiver.place] : undefined;
       const local = receiver?.base.kind === "local" ? body.mir.locals[receiver.base.local] : undefined;
-      if (block?.tryPart !== null || call?.kind !== "call" || use?.placement !== cursor.position
-        || cursor.position > 0 && block.statements.length !== 0 || call.receiver?.kind !== "place" || call.receiver.place !== receiverPlace
-        || call.tir.body !== first.tir.body || call.tir.node !== first.tir.node
-        || selected?.owner !== expected || selected.member.kind !== "constructor" || call.destination !== null || call.unwind.kind !== "escape"
-        || local?.role.kind !== "receiver" || receiver?.storage !== body.tir.classReceiver?.storage
-        || call.arguments.length !== use.execution.provided)
-        return { kind: "unsupported", operation: "authored base constructor placement", origin: header.origin };
-      baseCall = call;
+      const receiverPlace = receiver !== undefined && local?.role.kind === "receiver" && receiver.storage === body.tir.classReceiver?.storage ? receiver.id : null;
+      const prefix = expected.explicitConstructor ? entry.block : null;
+      if (!fieldPlacements(body, placement.owner, cursor, first.tir, receiverPlace, prefix, candidateOf)
+        || expected.base === null && !fieldPlacements(body, expected, cursor, first.tir, receiverPlace, prefix, candidateOf))
+        return { kind: "unsupported", operation: "ordered pre-base field initialization", origin: first.origin };
+      if (!expected.explicitConstructor) base = { call: null, next: cursor.block };
+      else {
+        const block = body.mir.blocks[cursor.block];
+        const call = block?.terminator;
+        const use = call?.kind === "call" && call.callee.kind === "construction" ? call.callee : null;
+        const selected = use === null ? undefined : candidateOf(use.execution.instance, use.execution.provided)?.placement;
+        if (block?.tryPart !== null || call?.kind !== "call" || use?.placement !== cursor.position
+          || cursor.position > 0 && block.statements.length !== 0 || call.receiver?.kind !== "place" || call.receiver.place !== receiverPlace
+          || call.tir.body !== first.tir.body || call.tir.node !== first.tir.node
+          || selected?.owner !== expected || selected.member.kind !== "constructor" || call.destination !== null || call.unwind.kind !== "escape"
+          || call.arguments.length !== use.execution.provided)
+          return { kind: "unsupported", operation: "authored base constructor placement", origin: header.origin };
+        base = { call, next: call.next };
+      }
     }
     const entryOf = (instance: Body["instance"], provided: number): CsharpExpression | null => {
       const target = candidateOf(instance, provided);
@@ -367,7 +370,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     };
     if (placement?.member.kind === "initializer" && placement.owner.base !== null)
       return planNativeFieldInitializer(body.mir, entry, signature, index.types, names);
-    return planScalarBody(body, entry, signature, index.types, names, placement?.member.kind === "initializer" ? placement.member.field.name : null, baseCall,
+    return planScalarBody(body, entry, signature, index.types, names, placement?.member.kind === "initializer" ? placement.member.field.name : null, base,
     placement?.member.kind === "initializer" ? placement.owner.constructorFormals : null);
   }
 
@@ -487,8 +490,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const initialize: CsharpStatement[] = [];
     let unsafeInitialization = false;
     const base = owner.base === null ? null : classes.get(owner.base);
-    if (owner.base !== null && (base == null || !emittedClasses.has(base)))
-      return declined("authored native base declaration");
+    if (owner.base !== null && base == null) return declined("authored native base declaration");
+    if (base != null) emitClass(base);
     for (const field of owner.fields.values()) {
       if (base != null) {
         if (field.inherited === undefined) return declined("selected derived instance field storage", field.origin);
@@ -580,10 +583,11 @@ function method(candidate: Candidate, plan: LocalPlan, access: "public" | "inter
 }
 
 function fieldPlacements(body: Body, owner: AuthoredClass, cursor: { block: MirBlock["id"]; position: number }, site: MirBlock["terminator"]["tir"],
-  receiver: Body["mir"]["places"][number]["id"], prefix: MirBlock["id"] | null,
+  receiver: Body["mir"]["places"][number]["id"] | null, prefix: MirBlock["id"] | null,
   candidateOf: (instance: Body["instance"], provided: number) => Candidate | undefined): boolean {
   for (const [definition, field] of owner.fields) {
     if (field.initializer === null) continue;
+    if (receiver === null) return false;
     const block = body.mir.blocks[cursor.block];
     const call = block?.terminator;
     if (block?.tryPart !== null || block.id !== prefix && block.statements.length !== 0 || call?.kind !== "call" || call.callee.kind !== "construction"
