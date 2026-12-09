@@ -2410,6 +2410,23 @@ System.Console.Write($"{before}:{first()}:{other()}:{object.ReferenceEquals(firs
     "False:True:True:True:True:True:True:True");
 });
 
+test("immutable base views preserve the constructed object and its override on direct and supplied calls", async () => {
+  const compiled = await compileReflectedSource(`
+class Base { read():boolean {return false;} }
+class Child extends Base { override read():boolean {return true;} }
+function through(value:Base):boolean {return value.read();}
+export function aliased():boolean {
+  const child=new Child(); const view:Base=child; const same=view;
+  return same.read() && through(same);
+}
+export function inline():boolean {const view:Base=new Child(); return view.read();}
+export function original():boolean {const base=new Base(); return base.read();}
+`, ["aliased", "inline", "original"], emitScalarTarget);
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const artifact = compiled.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.aliased()}:{Module.inline()}:{Module.original()}");'), "True:True:False");
+});
+
 test("implicit derived constructors forward the selected arguments and keep their own fields", async () => {
   const result = await compileReflectedSource(`
 class Base { constructor(public flag:boolean){} }
