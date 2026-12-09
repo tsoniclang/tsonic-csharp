@@ -289,6 +289,104 @@ catch (System.Exception error) { System.Console.Write(object.ReferenceEquals(ori
   "True:True:selected");
 });
 
+test("native protected exits preserve the saved return, actual unwinding and nested cleanup order", async () => {
+  const source = `import { Console } from "@tsonic/dotnet/System.js";
+import type { Exception } from "@tsonic/dotnet/System.js";
+export function keep(value:boolean):boolean {
+  Console.Write("before:");
+  try {
+    try { return value; }
+    finally { value = !value; Console.Write(value); }
+  } finally { Console.Write(":outer:"); }
+}
+export function fail(error:Exception):void {
+  try { throw error; }
+  finally { Console.Write("escape:"); }
+}
+export function recover(error:Exception):boolean {
+  try { throw error; }
+  catch (caught) { Console.Write("caught:"); return true; }
+  finally { Console.Write("finally:"); }
+}
+export function replace(error:Exception, replacement:Exception):void {
+  try { throw error; }
+  finally { throw replacement; }
+}
+export function complete(value:boolean):boolean {
+  try { value = !value; }
+  catch { return true; }
+  return value;
+}
+export function advance(again:boolean):boolean {
+  let cleaned = false;
+  outer: for (; again; again = false) {
+    try { continue outer; }
+    finally { cleaned = true; }
+  }
+  return cleaned;
+}`;
+  const names = ["keep", "fail", "recover", "replace", "complete", "advance"];
+  const result = await compileReflectedSource(source, names, (program, options, target) => {
+    const entries = program.index.initialization.external;
+    for (const name of names) {
+      const entry = entries.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies)
+        .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const { blocks, tryRegions } = body.mir;
+      assert.equal(tryRegions.length, name === "keep" ? 2 : 1);
+      for (const { entry, handler, cleanup } of tryRegions) {
+        assert.deepEqual(blocks[entry].tryPart, { kind: "try", region: entry });
+        if (cleanup !== null) assert.deepEqual(blocks[cleanup].tryPart, { kind: "finally", region: entry });
+        if (handler !== null) assert.equal(blocks[handler].tryPart.kind, "catch");
+      }
+      if (name === "keep") {
+        assert.equal(blocks.find(block => block.terminator.kind === "call").tryPart, null, "the prelude is outside the protected region");
+      } else if (name === "fail") {
+        assert.equal(tryRegions[0].entry, body.mir.entries[0].block, "an empty entrance reuses the physical block");
+        const thrown = blocks.find(block => block.terminator.kind === "throw").terminator;
+        assert.equal(thrown.unwind.route, "lexical");
+        assert.equal(blocks[thrown.unwind.target].tryPart, null, "the synthetic unwind landing is not emitted as source");
+      }
+    }
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal((artifact.text.match(/\bfinally\b(?=\s*\{)/gu) ?? []).length, 6);
+  assert.equal(runNative(artifact, `var original = new System.InvalidOperationException("selected");
+System.Console.Write(Module.keep(true) + ":");
+try { Module.fail(original); }
+catch (System.Exception error) { System.Console.Write(object.ReferenceEquals(original, error) + ":"); }
+System.Console.Write(Module.recover(original) + ":");
+var replacement = new System.InvalidOperationException("replacement");
+try { Module.replace(original, replacement); }
+catch (System.Exception error) { System.Console.Write(object.ReferenceEquals(replacement, error) + ":"); }
+System.Console.Write(Module.complete(true) + ":" + Module.advance(true) + ":" + Module.advance(false));`, { nullable: true }),
+  "before:False:outer:True:escape:True:caught:finally:True:True:False:True:False");
+});
+
+test("a native await runs its authored finally after resumption, including a fault", async () => {
+  const source = `import { Console } from "@tsonic/dotnet/System.js";
+export async function receive(task:Promise<boolean>):Promise<boolean> {
+  try { return await task; }
+  finally { Console.Write("cleanup:"); }
+}`;
+  const result = await compileReflectedSource(source, ["receive"], emitScalarTarget, [], { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /try\s*\{[^}]*\bawait\b[^}]*\}\s*finally\b/u);
+  assert.equal(runNative(artifact, `using System.Threading.Tasks;
+var signal = new TaskCompletionSource<bool>();
+var pending = Module.receive(signal.Task);
+System.Console.Write(pending.IsCompleted + ":");
+signal.SetResult(true);
+System.Console.Write(await pending);
+var original = new System.InvalidOperationException("selected");
+try { await Module.receive(Task.FromException<bool>(original)); }
+catch (System.Exception error) { System.Console.Write(object.ReferenceEquals(original, error)); }`, { nullable: true }),
+  "False:cleanup:Truecleanup:True");
+});
+
 test("a selected native Promise awaits the supplied Task without an adapter", async () => {
   const source = `
 export async function receive(task:Promise<boolean>):Promise<boolean> { return await task; }
