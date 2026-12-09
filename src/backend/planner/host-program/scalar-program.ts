@@ -330,6 +330,16 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         if (instance === null) return actual.kind === "direct"
           ? native.callee(body.mir, call, actual.resolution.decision)
           : null;
+        if (actual.kind === "direct" && call.receiver !== null) {
+          const base = placement?.owner.base;
+          const owner = base == null ? null : classes.get(base);
+          const target = candidateOf(instance, provided)?.placement;
+          const receiver = call.receiver.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
+          if (target?.member.kind !== "method" || owner == null || receiver?.base.kind !== "local"
+            || body.mir.locals[receiver.base.local]?.role.kind !== "receiver" || receiver.storage !== body.tir.classReceiver?.storage
+            || declaringClass(owner, candidate => candidate.methods.has(actual.resolution.decision.api.declaration)) !== target.owner) return null;
+          return { kind: "base-invoke", name: target.member.name };
+        }
         const selected = entryOf(instance, provided);
         return selected === null ? null : { kind: "invoke", member: selected };
       },

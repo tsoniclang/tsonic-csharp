@@ -2189,6 +2189,41 @@ System.Console.Write($"{Module.flipped(true)}:{Module.flipped(false)}:{Module.ec
     "False:True:True:False:True");
 });
 
+test("a lexical base invocation uses the current object after its real argument completes", async () => {
+  const result = await compileReflectedSource(`
+import { InvalidOperationException } from "@tsonic/dotnet/System.js";
+let evaluated=false;
+let entered=false;
+function argument(fail:boolean):boolean {
+  evaluated=!evaluated;
+  if (fail) throw new InvalidOperationException();
+  return evaluated;
+}
+class Base {
+  constructor(readonly flag:boolean) {}
+  read(value:boolean):boolean { entered=true; return this.value()===value; }
+  value():boolean { throw new InvalidOperationException(); }
+}
+class Middle extends Base { constructor(flag:boolean) { super(flag); } }
+class Derived extends Middle {
+  constructor(flag:boolean) { super(flag); }
+  override read(value:boolean):boolean { return !super.read(argument(value)); }
+  override value():boolean { return this.flag; }
+}
+export function run(flag:boolean, fail:boolean):boolean { return new Derived(flag).read(fail); }
+export function argumentState():boolean { return evaluated; }
+export function baseState():boolean { return entered; }`, ["run", "argumentState", "baseState"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal([...artifact.text.matchAll(/\bbase\.read\(/gu)].length, 1);
+  assert.equal(runNative(artifact, `
+try { Module.run(true, true); } catch (System.InvalidOperationException) {
+  System.Console.Write($"{Module.argumentState()}:{Module.baseState()}:");
+}
+System.Console.Write($"{Module.run(true, false)}:{Module.argumentState()}:{Module.baseState()}:{Module.run(true, false)}");`),
+    "True:False:True:False:True:False");
+});
+
 test("an inherited class uses its native base initializer and continues only after a normal exit", async () => {
   const result = await compileReflectedSource(`
 import { InvalidOperationException } from "@tsonic/dotnet/System.js";
