@@ -1788,6 +1788,28 @@ export function call(): boolean { return (Family.Before, Family).Choose(Family.N
   }
 });
 
+test("a reflected Task property retains the actual declaring variant and native value", async () => {
+  const source = `import { Task } from "@tsonic/dotnet/System.Threading.Tasks.js";
+export function read(): Task { return Task.CompletedTask; }`;
+  const result = await compileReflectedSource(source, ["read"], (program, options, target) => {
+    const entry = program.index.initialization.external.find(row => row.name === "read");
+    const selected = program.modules.flatMap(module => module.bodies)
+      .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const calls = selected.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
+    assert.equal(calls.length, 1);
+    const [{ callee, receiver, arguments: arguments_ }] = calls;
+    assert.equal(callee.kind, "accessor");
+    assert.equal(callee.role, "getter");
+    assert.equal(receiver, null);
+    assert.equal(arguments_.length, 0);
+    return target.handoff(program, options);
+  }, [], { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /global::System\.Threading\.Tasks\.Task\.CompletedTask/u);
+  assert.equal(runNative(artifact, "System.Console.Write(Module.read().IsCompletedSuccessfully);"), "True");
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
