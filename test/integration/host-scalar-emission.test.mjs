@@ -2668,6 +2668,25 @@ test("inferred generic results keep the selected argument carrier at each native
   `), "second:True");
 });
 
+test("generic callbacks use native parameter types from written binders and independent arguments", async () => {
+  const result = await compileReflectedSource(`
+    function apply<Left, Right>(fn: (input: Right) => Left, value: Right): Left { return fn(value); }
+    function pair<T>(first: T, fn: (input: T) => T, last: T): T { return fn(last); }
+    function word(input: boolean): string { if (input) return "on"; return "off"; }
+    export function truth(value: boolean): string { return apply<string, boolean>(input => word(input), value); }
+    export function text(value: string): boolean { return apply<boolean, string>(input => input === "on", value); }
+    export function reverse(value: boolean): boolean { const next = !value; return pair(value, input => !input, next); }
+    export function repeat(value: string): string { return pair(value, input => input + "!", value); }
+  `, ["truth", "text", "reverse", "repeat"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /global::System\.Func<bool, string>/u);
+  assert.match(artifact.text, /global::System\.Func<string, bool>/u);
+  assert.equal(runNative(artifact, `string off = Module.truth(false); bool on = Module.text("on");
+    System.Console.Write($"{off}:{on}:{Module.reverse(false)}:{Module.repeat("word")}");
+  `), "off:True:False:word!");
+});
+
 test("inferred callable locals invoke the actual saved delegate after assignment or a call result", async () => {
   const source = `
 function select(callback:(input:boolean)=>boolean):(output:boolean)=>boolean {return callback;}
