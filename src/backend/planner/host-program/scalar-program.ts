@@ -207,9 +207,35 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
 
   const candidateOf = (instance: Body["instance"], provided: number) => candidates.get(instanceKey(instance))?.get(provided);
   const classOf = (storage: Storage) => declaredClass(index.types.terms[storage]);
+  function declaringClass(owner: AuthoredClass, owns: (candidate: AuthoredClass) => boolean): AuthoredClass | null {
+    let current: AuthoredClass | null = owner;
+    let remaining = classes.size;
+    while (current !== null && remaining-- > 0) {
+      if (owns(current)) return current;
+      current = current.base === null ? null : classes.get(current.base) ?? null;
+    }
+    return null;
+  }
   function bodyOf({ body, entry, placement }: Candidate): ScalarBodyPlan {
     const signature = index.types.signatures[body.tir.signature];
-    if (signature === undefined) throw new Error("A selected body must carry its signature.");
+    const header = body.mir.blocks[0];
+    if (signature === undefined || header === undefined) throw new Error("A selected body must carry its signature and entry.");
+    let baseCall: Extract<MirBlock["terminator"], { readonly kind: "call" }> | null = null;
+    if (placement?.member.kind === "constructor" && placement.owner.base !== null) {
+      const block = body.mir.blocks[entry.block];
+      const call = block?.terminator;
+      const expected = classes.get(placement.owner.base);
+      const use = call?.kind === "call" && call.callee.kind === "construction" ? call.callee : null;
+      const selected = use === null ? undefined : candidateOf(use.execution.instance, use.execution.provided)?.placement;
+      const receiver = call?.kind === "call" && call.receiver?.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
+      const local = receiver?.base.kind === "local" ? body.mir.locals[receiver.base.local] : undefined;
+      if (block === undefined || expected == null || call?.kind !== "call" || use?.placement !== 0
+        || selected?.owner !== expected || selected.member.kind !== "constructor" || call.destination !== null || call.unwind.kind !== "escape"
+        || local?.role.kind !== "receiver" || receiver?.storage !== body.tir.classReceiver?.storage
+        || call.arguments.length !== use.execution.provided)
+        return { kind: "unsupported", operation: "authored base constructor placement", origin: header.origin };
+      baseCall = call;
+    }
     const entryOf = (instance: Body["instance"], provided: number): CsharpExpression | null => {
       const target = candidateOf(instance, provided);
       return target === undefined || target.placement !== null ? null : member(target.name);
@@ -238,7 +264,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         const owner = classOf(receiver);
         if (owner === null) return native.field(projection, receiver, storage);
         const declaration = projection.member.decision.primary;
-        const field = declaration === null ? undefined : owner.fields.get(declaration);
+        const actual = declaration === null ? null : declaringClass(owner, candidate => candidate.fields.has(declaration));
+        const field = declaration === null ? undefined : actual?.fields.get(declaration);
         return field?.storage === storage ? field.name : null;
       },
       formalField(projection, receiver, storage) {
@@ -257,7 +284,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         const actual = call.callee;
         if (actual.kind === "virtual") {
           const owner = classOf(actual.slot.carrier);
-          const selected = owner?.methods.get(actual.slot.decision.advertised.declaration);
+          const declaration = actual.slot.decision.advertised.declaration;
+          const declaring = owner === null ? null : declaringClass(owner, candidate => candidate.methods.has(declaration));
+          const selected = declaring?.methods.get(declaration);
           return selected?.kind === "method" ? { kind: "receiver-invoke", name: selected.name, typeArguments: [] } : null;
         }
         if (actual.kind === "accessor") return native.accessor(body.mir, call, actual);
@@ -270,7 +299,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         return selected === null ? null : { kind: "invoke", member: selected };
       },
       entry: entryOf,
-    }, placement?.member.kind === "initializer" ? placement.member.field.name : null);
+    }, placement?.member.kind === "initializer" ? placement.member.field.name : null, baseCall);
   }
 
   const initializers = new Map<Candidate, boolean>();
@@ -387,7 +416,11 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       entry.kind !== "ConstructorDeclaration" ? entry : { ...entry,
         modifiers: unsafeInitialization && !entry.modifiers.includes("unsafe") ? [...entry.modifiers, "unsafe"] : entry.modifiers,
         body: { kind: "Block", statements: [...initialize, { kind: "Block", body: entry.body }] } });
-    declarations.push({ kind: "ClassDeclaration", name: owner.name, modifiers: ["internal"], members: [...fields, ...placed] });
+    const base = owner.base === null ? null : classes.get(owner.base);
+    if (owner.base !== null && (base == null || !emittedClasses.has(base)))
+      return declined("authored native base declaration");
+    declarations.push({ kind: "ClassDeclaration", name: owner.name, modifiers: ["internal"],
+      ...(base == null ? null : { baseType: base.type }), members: [...fields, ...placed] });
   }
   if (entryMode.kind === "generated-executable" && entryMode.driver !== undefined) {
     const { driver } = entryMode;
@@ -418,6 +451,7 @@ function method(candidate: Candidate, plan: LocalPlan, access: "public" | "inter
   if (plan.unsafe) modifiers.push("unsafe");
   if (candidate.placement?.member.kind === "constructor") return {
     kind: "ConstructorDeclaration", name: candidate.name, modifiers, parameters: plan.parameters, body: plan.block,
+    ...(plan.baseArguments === null ? null : { baseArguments: plan.baseArguments }),
   };
   if (candidate.placement !== null && access !== "private") modifiers.push("virtual");
   if (plan.async !== "none") modifiers.push("async");

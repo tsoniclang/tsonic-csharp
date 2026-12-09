@@ -2093,6 +2093,33 @@ catch (System.InvalidOperationException) { System.Console.Write(Module.laterRan(
   assert.equal(output, "False");
 });
 
+test("an inherited class uses its native base initializer and continues only after a normal exit", async () => {
+  const result = await compileReflectedSource(`
+import { InvalidOperationException } from "@tsonic/dotnet/System.js";
+let continued = false;
+class Base {
+  constructor(readonly flag:boolean) { if (flag) throw new InvalidOperationException(); }
+  read():boolean { return this.flag; }
+}
+class Derived extends Base {
+  constructor(flag:boolean) { super(!flag); continued = true; }
+}
+export function run(flag:boolean):boolean { return new Derived(flag).read(); }
+export function afterBase():boolean { return continued; }`, ["run", "afterBase"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /class Derived\s*:\s*global::Base/u);
+  assert.match(artifact.text, /:\s*base\(!local\d+\)/u);
+  assert.equal([...artifact.text.matchAll(/new global::Derived\(/gu)].length, 1);
+  assert.doesNotMatch(artifact.text, /new global::Base\(/u);
+  const output = runNative(artifact, `
+try { Module.run(false); System.Console.Write("returned"); }
+catch (System.InvalidOperationException) { System.Console.Write(Module.afterBase()); }
+System.Console.Write($":{Module.run(true)}:{Module.afterBase()}");
+`);
+  assert.equal(output, "False:False:True");
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });

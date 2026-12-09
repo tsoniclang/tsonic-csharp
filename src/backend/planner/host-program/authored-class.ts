@@ -28,6 +28,7 @@ type AllocateClassName = (stem: string, memberNames: ReadonlySet<string>) => str
 export interface AuthoredClass {
   readonly name: string;
   readonly type: CsharpTypeNode;
+  readonly base: Definition | null;
   readonly fields: ReadonlyMap<Definition, AuthoredClassField>;
   readonly methods: ReadonlyMap<Definition, AuthoredClassMethod>;
   readonly explicitConstructor: boolean;
@@ -41,7 +42,7 @@ function access(node: Pick<Field | Method, "modifiers">): Access {
   return "public";
 }
 
-function selectedClass(declaration: Class, originalName: string, allocate: AllocateClassName,
+function selectedClass(declaration: Class, originalName: string, base: Definition | null, allocate: AllocateClassName,
   qualify: (name: string) => CsharpTypeNode): AuthoredClass | null {
   const fields = new Map<Definition, AuthoredClassField>();
   const methods = new Map<Definition, AuthoredClassMethod>();
@@ -83,8 +84,9 @@ function selectedClass(declaration: Class, originalName: string, allocate: Alloc
     methods.set(member.tsonic.definition, { kind: "method", name: method, access: access(member) });
     memberNames.add(method);
   }
+  if (base !== null && (!explicitConstructor || methods.size !== 1 || fields.size !== 0)) return null;
   const name = allocate(originalName, memberNames);
-  return { name, type: qualify(name), fields, methods, explicitConstructor };
+  return { name, type: qualify(name), base, fields, methods, explicitConstructor };
 }
 
 export function prepareAuthoredClasses(program: HostProgram, allocate: AllocateClassName,
@@ -96,11 +98,25 @@ export function prepareAuthoredClasses(program: HostProgram, allocate: AllocateC
       if (slot.kind !== "ready-statement" || slot.node.kind !== "ClassDeclaration") continue;
       const declaration = slot.node;
       const original = declaration.name === null ? undefined : tryCsharpIdentifier(declaration.name.text);
-      if (original === undefined || declaration.tsonic.parameters.length !== 0 || declaration.tsonic.heritage.length !== 0) {
+      if (original === undefined || declaration.tsonic.parameters.length !== 0) {
         result.set(declaration.tsonic.definition, null);
         continue;
       }
-      result.set(declaration.tsonic.definition, selectedClass(declaration, original, allocate, qualify));
+      let base: Definition | null = null;
+      const clauses = declaration.heritageClauses?.nodes ?? [];
+      if (clauses.length !== 0) {
+        const [clause] = clauses;
+        const type = clause?.tsonic.types[0];
+        const selected = type === undefined ? undefined : program.index.types.terms[type];
+        if (clauses.length !== 1 || clause?.token !== "ExtendsKeyword" || clause.tsonic.types.length !== 1
+          || selected?.kind !== "declared" || selected.facet !== "instance" || selected.arguments.length !== 0
+          || selected.extent !== null || selected.definition === declaration.tsonic.definition) {
+          result.set(declaration.tsonic.definition, null);
+          continue;
+        }
+        base = selected.definition;
+      }
+      result.set(declaration.tsonic.definition, selectedClass(declaration, original, base, allocate, qualify));
     }
   }
   return result;
