@@ -2490,7 +2490,8 @@ export function original(values: readonly number[]): readonly number[] { return 
   `), "0:4:2:True");
 });
 
-test("selected array iteration uses its saved receiver and one private native cursor", async () => {
+for (const library of ["native", "es5"])
+test(`selected array iteration uses its saved receiver and one private native cursor (${library})`, async () => {
   const source = `
 export function sum(values: readonly int[]):int {
   let total:int = 0;
@@ -2524,7 +2525,7 @@ export function walked(values:boolean[], replacement:boolean[]):boolean {
       assert.deepEqual([receiver.local, cursor.local].map(local => mir.locals[local].role.kind), ["temporary", "temporary"]);
     }
     return target.handoff(program, options);
-  }, defaultOptions, { library: "es5" });
+  }, defaultOptions, { library });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
   assert.match(artifact.text, /local\d+\s*<\s*local\d+\.Length/u);

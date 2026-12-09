@@ -10,6 +10,7 @@ export function csharpNativeFacts(): HostAnalysisInputs["snapshot"]["nativeFacts
       { carrier: "int64", holding: "in-place" },
     ],
     arrayExtents: [{ carrier: "array", result: "int32" }],
+    arrayIteration: "indexed",
     arrayConstruction: { kind: "exact-length", extentFailure: "unwind", rangeCopy: "contiguous" },
     nativeIntegerWidths: [],
     floatingFormats: [
