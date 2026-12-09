@@ -4,9 +4,12 @@ import { instanceKey } from "@tsonic/host";
 import type { ExtensionDiagnostic } from "@tsonic/tsts";
 import type { CsharpClassDeclaration, CsharpCompilationUnit, CsharpExpression, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
+import type { CsharpTargetBinaryExecutionDriver } from "../../../target-model/types/model.js";
 import type { DotnetReflectionTypeDataProvider } from "../../../providers/native/reflection/provider.js";
+import { binaryExecutionDriverStatement } from "../program/binary-driver.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
+import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
 import { planScalarBody, scalarType } from "./scalar-body.js";
 import type { ScalarBodyPlan } from "./scalar-body.js";
 import { selectedNativeMembers } from "./native-call.js";
@@ -18,6 +21,8 @@ type Definition = Body["tir"]["owner"];
 type LocalPlan = Extract<ScalarBodyPlan, { readonly kind: "complete" }>;
 type Rejected = Extract<ScalarBodyPlan, { readonly kind: "unsupported" }>;
 type Candidate = { readonly name: string; readonly body: Body; readonly entry: Body["mir"]["entries"][number]; readonly exposed: boolean };
+type EntryMode = { readonly kind: "module-initialization" }
+  | { readonly kind: "generated-executable"; readonly driver: CsharpTargetBinaryExecutionDriver | undefined };
 
 export type ScalarProgramPlan =
   | { readonly kind: "complete"; readonly syntax: CsharpCompilationUnit; readonly startupType: string | null }
@@ -36,7 +41,7 @@ function available(stem: string, used: Set<string>): string {
 }
 
 export function planScalarProgram(program: HostProgram, reflectionOf: ReflectionOf,
-  namespace: string | null, entryMode: "generated-executable" | "module-initialization"): ScalarProgramPlan {
+  namespace: string | null, entryMode: EntryMode): ScalarProgramPlan {
   const { index } = program;
   const selectedModules = new Set<HostProgram["modules"][number]["module"]>();
   const ready = new Map<string, Body>();
@@ -225,21 +230,36 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       });
     }
   }
-  if (entryMode === "module-initialization")
+  if (entryMode.kind === "module-initialization")
     members.push({ kind: "StaticConstructorDeclaration", name: moduleClass, body: { kind: "Block", statements: startup } });
   for (const entries of candidates.values()) for (const row of entries.values()) {
     const plan = bodyOf(row);
     if (plan.kind !== "complete") return rejected(plan);
     if (initializers.has(row) && (plan.returnType.kind !== "PredefinedType" || plan.returnType.name !== "void" || plan.parameters.length !== 0))
       return declined("scalar module completion", row.body.mir.blocks[0]?.origin);
-    members.push(method(row, plan, row.exposed ? "public" : entryMode === "generated-executable" && initializers.has(row) ? "internal" : "private"));
+    members.push(method(row, plan, row.exposed ? "public" : entryMode.kind === "generated-executable" && initializers.has(row) ? "internal" : "private"));
   }
   for (const forwarder of native.forwarders()) members.push(forwarder);
   const holder: CsharpClassDeclaration = {
     kind: "ClassDeclaration", name: moduleClass, modifiers: ["public", "static"], members,
   };
   const declarations: CsharpClassDeclaration[] = [holder];
-  const startupType = entryMode === "generated-executable" ? "TsonicEntrypoint" : null;
+  if (entryMode.kind === "generated-executable" && entryMode.driver !== undefined) {
+    const { driver } = entryMode;
+    const type = driver.declaringType;
+    const arguments_: CsharpTypeNode[] = [];
+    if (type.kind !== "target-named") return declined("the provider binary execution driver's declaring type");
+    for (const argument of type.typeArguments ?? []) {
+      const syntax = csharpTypeFromTargetTypeRef(argument, undefined);
+      if (syntax === undefined) return declined("the provider binary execution driver's type argument");
+      arguments_.push(syntax);
+    }
+    const owner = csharpQualifiedStaticOwner(type, arguments_);
+    const method = tryCsharpIdentifier(driver.runMethodName);
+    if (owner === undefined || method === undefined) return declined("the provider binary execution driver's entrypoint");
+    startup.push(binaryExecutionDriverStatement({ runMethodName: method, runWithEntrypointMethodName: driver.runWithEntrypointMethodName }, owner));
+  }
+  const startupType = entryMode.kind === "generated-executable" ? "TsonicEntrypoint" : null;
   if (startupType !== null) declarations.push({ kind: "ClassDeclaration", name: startupType, modifiers: ["internal", "static"], members: [{
     kind: "MethodDeclaration", name: "Main", modifiers: ["private", "static"], returnType: { kind: "PredefinedType", name: "void" },
     parameters: [], body: { kind: "Block", statements: startup },

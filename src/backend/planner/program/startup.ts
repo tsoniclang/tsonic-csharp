@@ -13,6 +13,7 @@ import {
 import { csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
 import { readNamespace } from "../project/project-artifacts.js";
 import { targetPolicyDiagnostic } from "../diagnostics.js";
+import { binaryExecutionDriverStatement } from "./binary-driver.js";
 import type {
   CsharpExpression,
   CsharpStatement,
@@ -327,7 +328,7 @@ function planCsharpModuleInitializationStatement(
 ): CsharpStatement {
   const initialization = moduleInitializerCall(source);
   if (source.asyncModuleInitializer && driver !== undefined) {
-    return binaryExecutionDriverStatement(driver, initialization);
+    return binaryExecutionDriverStatement(driver, driver.declaringType, initialization);
   }
   return {
     kind: "ExpressionStatement",
@@ -353,29 +354,7 @@ function planStandaloneBinaryExecutionDriver(
   ) {
     return [];
   }
-  return [binaryExecutionDriverStatement(driver)];
-}
-
-function binaryExecutionDriverStatement(
-  driver: PlannedCsharpBinaryExecutionDriver,
-  entryTask?: CsharpExpression,
-): CsharpStatement {
-  return {
-    kind: "ExpressionStatement",
-    expression: {
-      kind: "InvocationExpression",
-      callee: {
-        kind: "SimpleMemberAccessExpression",
-        receiver: driver.declaringType,
-        name: entryTask === undefined
-          ? driver.runMethodName
-          : driver.runWithEntrypointMethodName,
-      },
-      arguments: entryTask === undefined
-        ? []
-        : [{ kind: "Argument", expression: entryTask }],
-    },
-  };
+  return [binaryExecutionDriverStatement(driver, driver.declaringType)];
 }
 
 function moduleInitializerCall(

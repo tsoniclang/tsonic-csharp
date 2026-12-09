@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { TstsSourceProviderContractVersion } from "@tsonic/tsts";
@@ -18,7 +19,7 @@ test("a selected installed capability owns its source declaration and runtime co
   const directory = mkdtempSync(resolve(repo, ".temp/selected-capability-"));
   const id = "measurement-units";
   const moduleSpecifier = "measure/units";
-  function install(name, kind) {
+  function install(name, kind, driver = null) {
     const packageRoot = resolve(directory, name);
     mkdirSync(packageRoot);
     writeFileSync(resolve(packageRoot, "package.json"), JSON.stringify({ name, type: "module", version: "2.0.0",
@@ -34,8 +35,10 @@ test("a selected installed capability owns its source declaration and runtime co
           moduleSpecifiers: [{ moduleSpecifier: "measure/units", canonicalModuleSpecifier: "measure/units" }],
           virtualDeclarationFileName: () => "tsts-provider://measure/units.d.ts",
           moduleDiagnostic: kind => ({ extensionId: owner, extensionCode: kind, numericCode: 9380001, category: "error", message: kind }),
-          createPolicy: () => csharpProviderPolicyContribution(owner, "2.0.0", [], []),
-          runtime: { artifacts: [{ kind: "asset", path: "measure.txt", text: owner }] }
+          createPolicy: () => csharpProviderPolicyContribution(owner, "2.0.0", [], [], ${JSON.stringify(driver)} ?? undefined),
+          runtime: { artifacts: ${JSON.stringify(driver === null ? [{ kind: "asset", path: "measure.txt", text: name }] : [
+            { kind: "source", path: "StartupDriver.cs", text: 'namespace StartupFixture; public static class Driver { public static void Run() => System.Console.Write("driver"); }' },
+          ])} }
         });
       }`);
     return { packageRoot, entry, packageName: name, package: fixture.packageOf(packageRoot) };
@@ -45,13 +48,13 @@ test("a selected installed capability owns its source declaration and runtime co
     const second = install("string-measures", "string");
     const paths = { projectDirectory: repo, targetOutputRoot: resolve(directory, "out"), cacheRoot: resolve(repo, ".temp/selected-cache") };
     let preparations = 0;
-    const compile = (pack, requested, ids, fields = []) => compileCsharpSession({ limits: analysisLimits(), targetModule: fixture.packageOf(csharpPackageRoot),
+    const compile = (pack, requested, ids, fields = [], entry = "") => compileCsharpSession({ limits: analysisLimits(), targetModule: fixture.packageOf(csharpPackageRoot),
       capabilityModules: requested.map(row => row.package), selection: { providerId: "csharp-provider", capabilityIds: ids,
         surfaceIds: [], target: { id: "csharp", surfaces: [], options: { kind: "record", fields } } } }, paths, target => {
       preparations++;
       const { declarationProviders, semanticModules, requiredProviderModules, extensions } = target.checker;
       const snapshot = fixture.projectSnapshot({ libraries: [], sourceFiles: { "main.ts":
-        `import type { Flag } from "${moduleSpecifier}"; export function keep(value: Flag): Flag { return value; }` },
+        `import type { Flag } from "${moduleSpecifier}"; export function keep(value: Flag): Flag { return value; }${entry}` },
         providerPackages: [csharpPackageInput(target.declarations), ...requested.map(row => ({
           root: row.packageRoot, name: row.packageName, version: "2.0.0", pluginEntry: row.entry,
         }))], declarationProviders, semanticModules, requiredProviderModules, safetyProviders: target.safetyProviders,
@@ -99,6 +102,28 @@ test("a selected installed capability owns its source declaration and runtime co
       assert.ok(user.value.artifacts[0].text.includes(`${expected} keep(${expected} `));
       assert.equal(readFileSync(userProject, "utf8"), original);
     }
+    const driven = install("driver-measures", "boolean", { id: "driver", declaringType: {
+      kind: "target-named", id: "StartupFixture.Driver", csharpRender: { kind: "named", namespace: ["StartupFixture"], name: "Driver" },
+    }, runMethodName: "Run", runWithEntrypointMethodName: "RunWithEntrypoint" });
+    const loaded = await loadSelectedCsharpTarget([driven]);
+    assert.equal(loaded.kind, "ok", loaded.diagnostics[0]?.message);
+    const entry = '\nimport { Console } from "@tsonic/dotnet/System.js"; Console.Write("entry:");';
+    const executable = compile(loaded.value, [driven], [id], [["assemblyName", "Driven"], ["outputType", "Exe"]], entry);
+    assert.equal(executable.kind, "ok", executable.diagnostics[0]?.message);
+    const emitted = resolve(directory, "emitted");
+    for (const artifact of executable.value.artifacts) {
+      const target = resolve(emitted, artifact.path);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, artifact.text);
+    }
+    assert.equal(execFileSync("dotnet", ["run", "--project", "Driven.csproj", "--disable-build-servers"],
+      { cwd: emitted, encoding: "utf8" }), "entry:driver");
+    const projectFile = resolve(directory, "Own.csproj");
+    writeFileSync(projectFile, '<Project Sdk="Microsoft.NET.Sdk" />');
+    const userOwned = compile(loaded.value, [driven], [id], [["projectFile", projectFile]], entry);
+    assert.equal(userOwned.kind, "ok", userOwned.diagnostics[0]?.message);
+    assert.deepEqual(userOwned.value.artifacts.map(row => row.kind), ["source"]);
+    assert.doesNotMatch(userOwned.value.artifacts[0].text, /StartupFixture|TsonicEntrypoint/u);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
