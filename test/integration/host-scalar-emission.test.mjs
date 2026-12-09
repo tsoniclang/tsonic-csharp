@@ -2709,8 +2709,10 @@ export function signed64(value: long, count: long): long { return value >> count
       const [shift] = body.mir.blocks.flatMap(block => block.statements).filter(statement => statement.kind === "assign" &&
         statement.value.kind === "binary");
       const carrier = index < 3 ? "int32" : "int64";
+      const operator = ["<<", ">>", ">>>", "<<", ">>"][index];
       assert.deepEqual(shift.value.operation.decision.operation,
-        { kind: "native-operator", operator: ["<<", ">>", ">>>", "<<", ">>"][index], carrier });
+        { kind: "integer-shift", operator, carrier, count: { kind: "mask", mask: index < 3 ? 31n : 63n },
+          ...(operator === "<<" ? { overflow: "wrap" } : {}) });
       assert.equal(shift.value.operation.decision.execution.kind, "pure");
       assert.equal(program.index.types.terms[shift.value.operation.decision.result].primitive, carrier);
     }
@@ -2724,6 +2726,19 @@ export function signed64(value: long, count: long): long { return value >> count
 System.Console.Write($"{Module.left32(1, -1)}:{Module.signed32(int.MinValue, 32)}:{Module.zero32(-1, 1)}:" +
   $"{Module.left64(1L, 4294967359L)}:{Module.signed64(long.MinValue, 4294967360L)}");
 `), "-2147483648:-2147483648:2147483647:-9223372036854775808:-9223372036854775808");
+  let reached = false;
+  const crossed = await compileSource(source, ["left32"], (program, options, target) => {
+    const entry = program.index.initialization.external.find(row => row.name === "left32");
+    const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const { operation } = body.mir.blocks.flatMap(block => block.statements).find(row => row.value?.kind === "binary").value.operation.decision;
+    assert.deepEqual(operation, { kind: "integer-shift", operator: "<<", carrier: "int32", overflow: "wrap", count: { kind: "mask", mask: 7n } });
+    reached = true;
+    return emitScalarTarget(program, options, target);
+  }, defaultOptions, { selectNativeFacts: facts => ({ ...facts, invalidShiftCount: facts.invalidShiftCount.map(row =>
+    row.carrier === "int32" ? { carrier: row.carrier, law: { kind: "mask", mask: 7n } } : row) }) });
+  assert.equal(reached, true);
+  assert.equal(crossed.kind, "refused");
+  assert.match(crossed.diagnostics[0].message, /selected integer shift law/u);
 });
 
 test("selected signed division and remainder retain the complete native law and actual unwind", async () => {

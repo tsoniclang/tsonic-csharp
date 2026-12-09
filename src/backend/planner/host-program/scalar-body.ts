@@ -457,7 +457,14 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   const wrapping = integer === null ? null : arithmeticToken(integer.operator);
   const floating = operation.kind === "floating-arithmetic" && operation.carrier === "float64" && operation.law === "target-runtime"
     && result?.kind === "primitive" && result.primitive === "float64" ? floatingArithmeticToken(operation.operator) : null;
-  const bitwise = integer === null ? null : integerBitwiseToken(integer.operator);
+  const shift = operation.kind === "integer-shift" ? operation : null;
+  if (shift !== null) {
+    const { carrier, count } = shift;
+    if (!signedInteger(carrier) || result?.kind !== "primitive" || result.primitive !== carrier || count.kind !== "mask"
+      || count.mask !== (carrier === "int32" ? 31n : 63n) || shift.operator === "<<" && shift.overflow !== "wrap")
+      return refuse(statement.origin, "the selected integer shift law");
+  }
+  const bitwise = shift !== null ? integerBitwiseToken(shift.operator) : integer === null ? null : integerBitwiseToken(integer.operator);
   const comparison = operation.kind === "boolean-operator" || operation.kind === "string-operator"
     ? equalityToken(operation.operator)
     : operation.kind === "native-operator" && (signedInteger(operation.carrier) || operation.carrier === "float64") ||
@@ -473,8 +480,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   const left = operandOf(body, types, names, value.left);
   const right = operandOf(body, types, names, value.right);
   if (left === null || right === null) return refuse(statement.origin, "binary operands");
-  const wideShift = integer?.carrier === "int64" && (operatorToken.kind === "LessThanLessThanToken" ||
-    operatorToken.kind === "GreaterThanGreaterThanToken" || operatorToken.kind === "GreaterThanGreaterThanGreaterThanToken");
+  const wideShift = shift?.carrier === "int64";
   const expression: CsharpExpression = { kind: "BinaryExpression", left, operatorToken,
     right: wideShift ? { kind: "UncheckedExpression", expression: { kind: "CastExpression", type: { kind: "PredefinedType", name: "int" },
       expression: right } } : right };
