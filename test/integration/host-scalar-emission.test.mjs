@@ -2593,6 +2593,19 @@ export function notify(flag: boolean, action: (value: boolean) => void): void { 
   `), "False:True:True:3");
 });
 
+test("singleton-returning delegates call through a boolean formal without an adapter", async () => {
+  const result = await compileReflectedSource(`
+    function through(code: () => boolean): boolean { return code(); }
+    export function yes(): boolean { return through(() => true); }
+    export function no(): boolean { return through(() => false); }
+  `, ["yes", "no"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /global::System\.Func<bool>/u);
+  assert.doesNotMatch(artifact.text, /DynamicInvoke|Convert\.ToBoolean/u);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.yes()}:{Module.no()}");'), "True:False");
+});
+
 test("returning a supplied delegate through its equal native ABI preserves reference identity", async () => {
   const source = `
 type Original = (original: boolean) => boolean;
