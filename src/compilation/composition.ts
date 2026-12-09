@@ -7,7 +7,7 @@ import type {
 } from "@tsonic/target-api/artifacts";
 import {
   csharpJsSurfaceSourceProfileContributions,
-} from "../source/profiles/source-profile-declarations.js";
+} from "../source/profiles/js-source-profile-declarations.js";
 import {
   createJsSourceSemanticsExtension,
   jsSourceSemanticsModules,

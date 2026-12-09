@@ -108,7 +108,7 @@ export function createCsharpCompilationSession(
     sourceProfileContributions(): TargetSourceProfileContributions {
       requireState(state, "created", "sourceProfileContributions");
       state = "profile-contributed";
-      return csharpSourceProfileContributions(context);
+      return csharpSourceProfileContributions(context.selectedSurfaceIds);
     },
     sourceCompilerContributions(): TargetSourceCompilerContributions {
       requireState(state, "profile-contributed", "sourceCompilerContributions");

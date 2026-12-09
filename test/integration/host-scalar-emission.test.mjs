@@ -4,9 +4,10 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { compilePreparedTarget, createCheckerExtensions, prepareImports } from "@tsonic/host";
+import { compilePreparedTarget, createCheckerExtensions } from "@tsonic/host";
 import { createSelectedCsharpReceiver } from "../../dist/backend/selected-program.js";
 import { csharpNativeFacts } from "../../dist/compilation/native-facts.js";
+import { prepareNativeProfile } from "../helpers/native-source-profile.mjs";
 import { csharpSourceSemanticsModules } from "../../dist/source/profiles/source-modules.js";
 import { createCsharpSourceVirtualModulesProvider } from "../../dist/source/profiles/source-virtual-modules.js";
 import { createDotnetReflectionTypeDataProvider, createDotnetSourceDeclarationProvider } from "../../dist/public/provider-dotnet.js";
@@ -21,7 +22,7 @@ const emitScalarTarget = createSelectedCsharpReceiver(null, selectedPaths);
 
 async function compileReflectedSource(source, names, handoff, references = [], { options = defaultOptions, sources = {} } = {}) {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
-  const { analysisInput } = await import(fixtureFiles("front/analysis-input.mjs"));
+  const { analysisLimits } = await import(fixtureFiles("front/analysis-input.mjs"));
   const fixture = await loadFrontFixture();
   const providerRoot = "/project/node_modules/@tsonic/target-csharp";
   const providerPackage = fixture.packageOf(providerRoot);
@@ -35,18 +36,17 @@ async function compileReflectedSource(source, names, handoff, references = [], {
       resultLocationOf: reflection.resultLocationOf },
     { reference: language, value: { kind: "declaration-provider", value: createCsharpSourceVirtualModulesProvider() } },
   ]);
-  const { limits } = analysisInput(fixture, "sdk-minimal", source, names);
+  const limits = analysisLimits();
   const snapshot = fixture.projectSnapshot({
     sourceFiles: { "main.ts": source, ...sources },
-    libraries: [{ name: "lib.es5.d.ts", text: fixture.sdk.barebonesLibContent }],
+    libraries: [],
     providerPackages: [{ root: providerRoot, name: "@tsonic/target-csharp" }],
     declarationProviders: [reference, language],
     externalEntries: names.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })),
   });
-  const prepared = prepareImports({ navigationCapture: limits.navigationCapture }, snapshot.source.input);
-  assert.equal(prepared.kind, "ok", prepared.diagnostics[0]?.message);
-  const selection = { ...snapshot.selection, target: { ...snapshot.selection.target, options } };
-  return compilePreparedTarget({ snapshot: { ...snapshot, selection, source: prepared.value, nativeFacts: csharpNativeFacts() }, limits, extensions },
+  const prepared = prepareNativeProfile(fixture, snapshot, providerRoot, limits.navigationCapture);
+  const selection = { ...snapshot.selection, providerId: "csharp-provider", target: { ...snapshot.selection.target, id: "csharp", options } };
+  return compilePreparedTarget({ snapshot: { ...snapshot, selection, source: prepared, nativeFacts: csharpNativeFacts() }, limits, extensions },
     (program, options) => handoff(program, options, reflection, providerPackage));
 }
 
@@ -1611,14 +1611,13 @@ attribute<Item>().property(owner => owner.flag).target("return").add(() => new O
     [quote, null], [quote.replace(".target(", ".unavailableTarget("), 2339],
   ]) {
     const captured = fixture.projectSnapshot({
-      sourceFiles: { "main.ts": source }, libraries: [{ name: "lib.es5.d.ts", text: fixture.sdk.barebonesLibContent }],
+      sourceFiles: { "main.ts": source }, libraries: [],
       providerPackages: [{ root: providerRoot, name: "@tsonic/target-csharp" }], declarationProviders: [language, reflected],
     });
-    const prepared = prepareImports({ navigationCapture }, captured.source.input);
-    assert.equal(prepared.kind, "ok", prepared.diagnostics[0]?.message);
+    const prepared = prepareNativeProfile(fixture, captured, providerRoot, navigationCapture);
     const opened = openProgram({ extensions, navigationCapture, literalCapture: {
       maximumIntermediateBits: 4096, maximumResultBits: 4096, maximumArithmeticWork: 100000,
-    } }, { ...captured, nativeFacts: csharpNativeFacts(), source: prepared.value });
+    } }, { ...captured, nativeFacts: csharpNativeFacts(), source: prepared });
     assert.equal(opened.kind, "ok", opened.diagnostics[0]?.message);
     const checked = OpenedProgram.checked(opened.value);
     assert.deepEqual(checked.diagnostics.map(row => row.code), code === null ? [] : [code]);
@@ -1635,22 +1634,21 @@ attribute<Item>().property(owner => owner.flag).target("return").add(() => new O
   }
 });
 
-async function compileSource(text, entries, handoff, options = defaultOptions, { sources = {}, packages = {}, library = "minimal" } = {}) {
+async function compileSource(text, entries, handoff, options = defaultOptions, { sources = {}, packages = {}, library = "native" } = {}) {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
-  const { analysisInput } = await import(fixtureFiles("front/analysis-input.mjs"));
+  const { analysisLimits } = await import(fixtureFiles("front/analysis-input.mjs"));
   const fixture = await loadFrontFixture();
   const semantics = csharpSourceSemanticsModules().find(row => row.moduleSpecifier === "@tsonic/csharp/types.js");
   assert.ok(semantics);
   const source = `import type { int } from "${semantics.moduleSpecifier}";\n${text}`;
-  const { limits } = analysisInput(fixture, "sdk-minimal", source, entries);
+  const limits = analysisLimits();
   const provider = "/project/node_modules/@tsonic/target-csharp";
   const declarations = createCsharpSourceVirtualModulesProvider();
   const reference = { package: fixture.packageOf(provider), version: "1.0.0", moduleSpecifier: "./plugin.js", exportId: "primitive-types" };
   const declarationReference = { ...reference, exportId: "source-declarations" };
   const snapshot = fixture.projectSnapshot({
     sourceFiles: { "main.ts": source, ...sources },
-    libraries: library === "es5" ? fixture.sdk.getBundledLibraryClosure(["lib.es5.d.ts"])
-      : [{ name: "lib.es5.d.ts", text: fixture.sdk.barebonesLibContent }],
+    libraries: library === "es5" ? fixture.sdk.getBundledLibraryClosure(["lib.es5.d.ts"]) : [],
     externalEntries: entries.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })),
     providerPackages: [{ root: provider, name: "@tsonic/target-csharp" }],
     semanticModules: [reference],
@@ -1668,10 +1666,10 @@ async function compileSource(text, entries, handoff, options = defaultOptions, {
     { reference: declarationReference, value: { kind: "declaration-provider", value: declarations } },
     { reference, value: { kind: "semantics-module", value: semantics } },
   ]);
-  const actual = prepareImports({ navigationCapture: limits.navigationCapture }, snapshot.source.input);
-  assert.equal(actual.kind, "ok", actual.diagnostics[0]?.message);
-  const selection = { ...snapshot.selection, target: { ...snapshot.selection.target, options } };
-  return compilePreparedTarget({ extensions, limits, snapshot: { ...snapshot, selection, source: actual.value,
+  const prepared = library === "native" ? prepareNativeProfile(fixture, snapshot, provider, limits.navigationCapture)
+    : snapshot.source;
+  const selection = { ...snapshot.selection, providerId: "csharp-provider", target: { ...snapshot.selection.target, id: "csharp", options } };
+  return compilePreparedTarget({ extensions, limits, snapshot: { ...snapshot, selection, source: prepared,
     nativeFacts: csharpNativeFacts() } }, (program, targetOptions) => {
     assert.equal(program.index.modules.some(module => module.package === declarationReference.package), true,
       "the actual declaration provider's captured module reaches the Host handoff");

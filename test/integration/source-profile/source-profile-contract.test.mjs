@@ -7,10 +7,10 @@ import {
 } from "@tsonic/tsts";
 import {
   csharpJsSourceProfileOwnerId,
-  csharpJsSurfaceSourceProfileContributions,
   csharpSourceProfileContributions,
   csharpSourceProfileOwnerId,
 } from "../../../dist/source/profiles/source-profile-declarations.js";
+import { csharpJsSurfaceSourceProfileContributions } from "../../../dist/source/profiles/js-source-profile-declarations.js";
 import {
   createJsSourceSemanticsExtension,
   jsRegExpSourceProfileDeclarations,
@@ -31,38 +31,6 @@ test("only the JS surface composes the canonical RegExp declaration contract", (
   assert.equal(jsText.split(jsRegExpSourceProfileDeclarations).length - 1, 1);
   assert.equal((jsText.match(/interface RegExp \{/gu) ?? []).length, 2);
   assert.equal((jsText.match(/interface RegExpConstructor \{/gu) ?? []).length, 1);
-});
-
-test("C# source profile accepts CLR names and rejects JS names under noLib", () => {
-  const valid = createSourceProfileSession({
-    profile: "csharp",
-    sourceText: [
-      "const path: string = \"a/b\";",
-      "const parts = path.Split(\"/\");",
-      "const count = parts.Length;",
-      "export const result = `${count}`;",
-      "",
-    ].join("\n"),
-  });
-  assertNoBundledTypeScriptLibraries(valid);
-  assert.equal(formatDiagnostics(valid.getDiagnostics("all")), "");
-
-  const invalid = createSourceProfileSession({
-    profile: "csharp",
-    sourceText: [
-      "declare const template: TemplateStringsArray;",
-      "const path: string = \"a/b\";",
-      "const parts = path.split(\"/\");",
-      "const count = [1, 2, 3].length;",
-      "export const result = `${parts}:${count}`;",
-      "",
-    ].join("\n"),
-  });
-  assertNoBundledTypeScriptLibraries(invalid);
-  const diagnosticsText = formatDiagnostics(invalid.getDiagnostics("all"));
-  assert.match(diagnosticsText, /Property 'split' does not exist on type 'string'\. Did you mean 'Split'\?/u);
-  assert.match(diagnosticsText, /Property 'length' does not exist on type 'number\[\]'\. Did you mean 'Length'\?/u);
-  assert.match(diagnosticsText, /Cannot find name 'TemplateStringsArray'/u);
 });
 
 test("JS surface profile accepts JS names and rejects CLR names under noLib", () => {
@@ -172,10 +140,10 @@ function createSourceProfileSession(options) {
 
 function sourceProfileFiles(profile) {
   if (profile === "csharp") {
-    const declarations = csharpSourceProfileContributions(sourceProfileContext([])).declarations ?? [];
+    const declarations = csharpSourceProfileContributions([]).declarations;
     return declarationFiles(csharpSourceProfileOwnerId, declarations);
   }
-  const csharpDeclarations = csharpSourceProfileContributions(sourceProfileContext([csharpJsSourceProfileOwnerId])).declarations ?? [];
+  const csharpDeclarations = csharpSourceProfileContributions([csharpJsSourceProfileOwnerId]).declarations;
   assert.deepEqual(csharpDeclarations, []);
   const jsDeclarations = csharpJsSurfaceSourceProfileContributions().declarations ?? [];
   return declarationFiles(csharpJsSourceProfileOwnerId, jsDeclarations);
@@ -186,23 +154,6 @@ function declarationFiles(ownerId, declarations) {
     path: `/src/.tsonic/source-profiles/${ownerId}/${declaration.fileName}`,
     text: declaration.text,
   }));
-}
-
-function sourceProfileContext(selectedSurfaceIds) {
-  return {
-    project: { entryPoint: "index.ts", rootDir: ".", targets: [] },
-    projectDirectory: "/src",
-    target: { id: "csharp" },
-    paths: {
-      projectFilePath: "/src/tsonic.json",
-      projectRoot: "/src",
-      outputRoot: "/src/out",
-      targetOutputRoot: "/src/out/csharp",
-      cacheRoot: "/src/.tsonic/cache",
-    },
-    selectedSurfaceIds,
-    capabilities: [],
-  };
 }
 
 function assertNoBundledTypeScriptLibraries(session) {

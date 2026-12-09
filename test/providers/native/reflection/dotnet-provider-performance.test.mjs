@@ -274,20 +274,7 @@ test(".NET target binding provider receives requested export slices from TSTS na
       };
     },
   };
-  const sourceProfileDeclarations = csharpSourceProfileContributions({
-    project: { entryPoint: "index.ts", rootDir: ".", targets: [] },
-    projectDirectory: "/src",
-    target: { id: "csharp" },
-    paths: {
-      projectFilePath: "/src/tsonic.json",
-      projectRoot: "/src",
-      outputRoot: "/src/out",
-      targetOutputRoot: "/src/out/csharp",
-      cacheRoot: "/src/.tsonic/cache",
-    },
-    selectedSurfaceIds: [],
-    capabilities: [],
-  }).declarations ?? [];
+  const sourceProfileDeclarations = csharpSourceProfileContributions([]).declarations;
   const session = createCompilerSessionFromFiles({
     currentDirectory: "/src",
     files: new Map([
