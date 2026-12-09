@@ -126,32 +126,34 @@ export function selectedNativeMembers(index: Index, reflectionOf: ReflectionOf,
     else signatures.set(key, signatures.has(key) ? null : record);
   }
   const methods = new Map<string, CsharpMethodDeclaration>();
-  function instanceMember(instance: SelectedNominal, provider: NonNullable<Candidate["provider"]>, kind: "property" | "field",
+  function selectedMember(instance: SelectedNominal | null, provider: NonNullable<Candidate["provider"]>, kind: "property" | "field",
     storage: Type, write: boolean): NativeMember | null {
     const reflection = reflectionOf(provider.module);
     if (reflection === undefined) return null;
     const projections = reflection.qualifiedMember(provider);
     const [projection] = projections;
-    if (projections.length !== 1 || projection === undefined || projection.targetBinding.id !== instance.identity) return null;
+    if (projections.length !== 1 || projection === undefined || instance !== null && projection.targetBinding.id !== instance.identity) return null;
     const member = projection.targetMember;
-    if (member.kind !== kind || member.static === true || member.parameters.length !== 0
+    if (member.kind !== kind || (member.static === true) !== (instance === null) || member.parameters.length !== 0
       || (member.typeParameters?.length ?? 0) !== 0 || member.declaringType === undefined || member.returnType === undefined
       || write && member.readonly === true || !directNativeMember(member)) return null;
-    const bindings = nativeArgumentTypes(projection.targetBinding.typeParameters ?? [], instance.source.arguments);
+    const bindings = nativeArgumentTypes(projection.targetBinding.typeParameters ?? [], instance?.source.arguments ?? []);
     if (bindings === null) return null;
     const matches = nativeValueMatch(index, reflection, nominal, bindings);
-    return matchesNativeNominal(instance, member.declaringType, matches) && matches(storage, member.returnType)
+    const declaring = instance === null ? member.declaringType.kind === "target-named" && member.declaringType.id === projection.targetBinding.id
+      : matchesNativeNominal(instance, member.declaringType, matches);
+    return declaring && matches(storage, member.returnType)
       && admitReferences(reflection) ? member : null;
   }
   return {
     forwarders: () => methods.values(),
     accessor(body, call, callee) {
       const { endpoint, application, role } = callee;
-      if (endpoint.role !== "api-signature" || endpoint.body !== null || call.receiver?.kind !== "place") return null;
-      const storage = body.places[call.receiver.place]?.storage;
-      const term = storage === undefined ? undefined : index.types.terms[storage];
+      if (endpoint.role !== "api-signature" || endpoint.body !== null || call.receiver !== null && call.receiver.kind !== "place") return null;
+      const storage = call.receiver === null ? null : body.places[call.receiver.place]?.storage;
+      const term = storage == null ? undefined : index.types.terms[storage];
       const instance = term?.kind === "declared" ? nominal(term) : null;
-      if (instance === null || storage === undefined || application.bindings.methodBindings.length !== 0
+      if (storage === undefined || storage !== null && instance === null || application.bindings.methodBindings.length !== 0
         || !nativeBindings(application.bindings, storage, instance)) return null;
       const record = byDeclaration.get(endpoint.declaration)?.get(`${application.signature}:${bindingVectorKey(application.bindings)}`);
       const signature = index.types.signatures[application.signature];
@@ -171,12 +173,13 @@ export function selectedNativeMembers(index: Index, reflectionOf: ReflectionOf,
         const actual = argument.operand.kind === "place" ? body.places[argument.operand.place]?.storage : body.constants[argument.operand.constant]?.type;
         if (actual !== value) return null;
       } else if (call.destination !== null && body.places[call.destination]?.storage !== value) return null;
-      const member = instanceMember(instance, record.provider, "property", value, writing);
+      const member = selectedMember(instance, record.provider, "property", value, writing);
       if (member === null || member.csharpReturnPassing !== undefined) return null;
+      const receiver = instance !== null ? null : member.declaringType === undefined ? undefined : csharpQualifiedStaticOwner(member.declaringType);
       const name = tryCsharpIdentifier(member.targetName);
       const discarded = !writing && call.destination === null ? scalarType(index.types, value, nominal) : null;
-      if (name === undefined || !writing && call.destination === null && discarded === null) return null;
-      return { kind: "member", receiver: null, name, discarded, invocation: writing
+      if (name === undefined || receiver === undefined || !writing && call.destination === null && discarded === null) return null;
+      return { kind: "member", receiver, name, discarded, invocation: writing
         ? { operation: "property-set", valueParameterIndex: 0 } : { operation: "property-get" } };
     },
     field({ member, provider }, receiver, storage) {
@@ -186,7 +189,7 @@ export function selectedNativeMembers(index: Index, reflectionOf: ReflectionOf,
       const term = index.types.terms[receiver];
       const instance = term?.kind === "declared" ? nominal(term) : null;
       if (instance === null) return null;
-      const targetMember = instanceMember(instance, provider, "field", storage, decision.write !== null);
+      const targetMember = selectedMember(instance, provider, "field", storage, decision.write !== null);
       if (targetMember === null || decision.key.kind !== "text" || decision.key.value !== targetMember.sourceName
         || instance.holding !== decision.location.receiver) return null;
       return tryCsharpIdentifier(targetMember.targetName) ?? null;

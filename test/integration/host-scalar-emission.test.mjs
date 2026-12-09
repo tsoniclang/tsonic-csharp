@@ -1649,6 +1649,70 @@ export function copied(value: Slot<boolean>): boolean { value.Item = true; retur
   `, { reference: assembly }), "True:False:24|True:False:True:1234|True:True:12|125:True:False");
 });
 
+test("a selected static property has no instance receiver and preserves each reached effect", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-native-static-property-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `namespace StaticPropertyFixture;
+public static class Api {
+    private static bool current;
+    public static int Trace;
+    public static void Reset(bool value) { current = value; Trace = 0; }
+    public static bool Mark() { Trace = Trace * 10 + 1; return false; }
+    public static bool Ready { get { Trace = Trace * 10 + 2; return current; } set { Trace = Trace * 10 + 4; current = !value; } }
+    public static bool Next() { Trace = Trace * 10 + 3; return true; }
+    public static bool Peer { get { Trace = Trace * 10 + 5; return !current; } }
+}`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const source = `import { Api } from "@tsonic/dotnet/StaticPropertyFixture.js";
+export function read(): boolean { return Api.Ready; }
+export function prefix(): boolean { return (Api.Mark(), Api).Ready; }
+export function write(value: boolean): void { Api.Ready = value; }
+export function update(): boolean { return Api.Ready ||= Api.Next(); }
+export function discard(): void { Api.Peer; }`;
+  const result = await compileReflectedSource(source, ["read", "prefix", "write", "update", "discard"], (program, options, target) => {
+    const index = program.index;
+    const calls = program.modules.flatMap(module => module.bodies).flatMap(row => row.kind === "selected"
+      ? row.mir.blocks.flatMap(block => block.terminator.kind === "call" && block.terminator.callee.kind === "accessor"
+        ? [block.terminator] : []) : []);
+    assert.equal(calls.length, 6);
+    assert.ok(calls.every(call => call.receiver === null && call.arguments.length === (call.callee.role === "getter" ? 0 : 1)));
+    const peer = index.signatures.find(row => row.kind === "api-signature" && row.provider?.memberId?.endsWith("#Peer"));
+    const own = index.signatures.find(row => row.kind === "api-signature" && row.provider?.memberId?.endsWith("#Ready") && row.ordinal === 0);
+    assert.ok(peer && own);
+    assert.notEqual(peer.definition, own.definition);
+    assert.equal(index.types.signatures[peer.signature].result, index.types.signatures[own.signature].result);
+    const crossed = target.handoff({ ...program, index: { ...index, signatures: index.signatures.map(row =>
+      row === own ? { ...row, signature: peer.signature } : row) } }, options);
+    assert.equal(crossed.kind, "refused");
+    return target.handoff(program, options);
+  }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+    StaticPropertyFixture.Api.Reset(false);
+    var read = Module.read();
+    System.Console.Write($"{read}:{StaticPropertyFixture.Api.Trace}|");
+    StaticPropertyFixture.Api.Reset(false);
+    var prefixed = Module.prefix();
+    System.Console.Write($"{prefixed}:{StaticPropertyFixture.Api.Trace}|");
+    StaticPropertyFixture.Api.Reset(false);
+    Module.write(false);
+    System.Console.Write($"{StaticPropertyFixture.Api.Trace}:{Module.read()}|");
+    StaticPropertyFixture.Api.Reset(false);
+    var changed = Module.update();
+    System.Console.Write($"{changed}:{StaticPropertyFixture.Api.Trace}|");
+    StaticPropertyFixture.Api.Reset(true);
+    var skipped = Module.update();
+    System.Console.Write($"{skipped}:{StaticPropertyFixture.Api.Trace}|");
+    Module.discard();
+    System.Console.Write(StaticPropertyFixture.Api.Trace);
+  `, { reference: assembly }), "False:2|False:12|4:True|True:234|True:2|25");
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
