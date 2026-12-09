@@ -1,16 +1,42 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compileCsharpSource, assertCsharpCompilationSucceeded } from "../../helpers/direct-csharp-session.mjs";
-import { executeCsharpConstruction } from "../../helpers/native-construction.mjs";
-import { receiverFieldInitializationSource } from "../../../../tsonic/test/fixtures/receiver-field-initialization.mjs";
+import { receiverFieldInitializationSource } from "../../fixtures/receiver-field-initialization.mjs";
+import { compileReflectedSource, runNative } from "../../helpers/native-source-package.mjs";
 
-for (const surface of ["native", "js"]) {
-  test(`receiver field initialization retains ordered construction and live callbacks (${surface})`, { timeout: 300_000 }, () => {
-    const compiled = compileCsharpSource({ surface, sourceText: receiverFieldInitializationSource });
-    assertCsharpCompilationSucceeded(compiled);
-    const source = [...compiled.artifacts.values()].join("\n");
-    assert.doesNotMatch(source, /double snapshot\s*=\s*this\./);
-    assert.match(source, /this\.snapshot\s*=/);
-    executeCsharpConstruction(compiled, `receiver-field-initialization-${surface}`);
+for (const library of ["native", "es5"]) {
+  test(`derived initializers cannot read base storage before its initializer runs (${library})`, async () => {
+    const result = await compileReflectedSource(receiverFieldInitializationSource, ["run"],
+      () => assert.fail("A read before base initialization must not reach the emitter."), [], { library });
+    assert.equal(result.kind, "refused");
+    const reads = [...receiverFieldInitializationSource.matchAll(/this\.base/gu)];
+    assert.equal(reads.length, 2);
+    assert.deepEqual(result.diagnostics.map(row => [row.code.rendered, row.site.kind, row.site.origin.start, row.site.origin.length]),
+      reads.map(match => ["TSONIC_READ_BEFORE_INITIALIZATION", "source", match.index, match[0].length]));
+  });
+
+  test(`the same inherited field is readable after base initialization (${library})`, async () => {
+    const result = await compileReflectedSource(`
+class Base {base:boolean=true;}
+class Child extends Base {read():boolean{return this.base;}}
+export function run():boolean {return new Child().read();}`, ["run"],
+    (program, options, target) => target.handoff(program, options), [], { library });
+    assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+    const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+    assert.equal(runNative(artifact, "System.Console.Write(Module.run());"), "True");
+  });
+
+  test(`a callable field initializer stores the delegate bound to that object (${library})`, async () => {
+    const result = await compileReflectedSource(`
+class Holder {value:boolean=false; read:()=>boolean=()=>this.value;}
+export function held(value:boolean):()=>boolean {
+  const holder=new Holder(); const saved=holder.read; holder.value=value; return saved;
+}`, ["held"], (program, options, target) => target.handoff(program, options), [], { library });
+    assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+    const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+    assert.equal(runNative(artifact, `
+var first=Module.held(false); var second=Module.held(true);
+var before=first(); ((Holder)first.Target!).value=true;
+System.Console.Write($"{before}:{first()}:{second()}:{object.ReferenceEquals(first.Target,second.Target)}");`),
+    "False:True:True:False");
   });
 }

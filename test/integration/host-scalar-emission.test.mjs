@@ -4,20 +4,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { compileCsharpInput, compileCsharpSession, csharpPackageInput, csharpPackageRoot, withSelectedCsharpTarget } from "../helpers/native-source-package.mjs";
+import { compileCsharpInput, compileCsharpSession, compileReflectedSource, csharpPackageInput, csharpPackageRoot, defaultOptions, fixtureFiles, hostRoot, repoRoot, runNative, selectedPaths, withSelectedCsharpTarget } from "../helpers/native-source-package.mjs";
 import { createCsharpSourceVirtualModulesProvider } from "@tsonic/target-csharp/source";
 import { createDotnetSourceDeclarationProvider } from "@tsonic/target-csharp/provider/dotnet";
 import { createDotnetReflectionTypeDataProvider } from "../helpers/dotnet-reflection-provider.mjs";
 
-const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
-const hostRoot = resolve(repoRoot, process.env.TSONIC_ROOT ?? "../tsonic");
-const fixtureFiles = name => pathToFileURL(resolve(hostRoot, "test/host-units/fixtures", name)).href;
-
-const defaultOptions = { kind: "record", fields: [] };
 const nativeSelection = options => ({ providerId: "csharp-provider", capabilityIds: [], surfaceIds: [],
   target: { id: "csharp", surfaces: [], options } });
-const selectedPaths = { projectDirectory: repoRoot, targetOutputRoot: resolve(repoRoot, ".temp", "selected-output"),
-  cacheRoot: resolve(repoRoot, ".temp", "selected-cache") };
 const emitScalarTarget = (program, options, target) => target.handoff(program, options);
 
 function reflectedOwner(moduleSpecifier, exportedNames, references = []) {
@@ -40,41 +33,6 @@ function writeReturnedArtifacts(directory, artifacts) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, artifact.text);
   }
-}
-
-async function compileReflectedSource(source, names, handoff, references = [], {
-  options = defaultOptions, sources = {}, paths = selectedPaths, packages = {}, library = "native", selectNativeFacts = null,
-} = {}) {
-  const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
-  const { analysisLimits } = await import(fixtureFiles("front/analysis-input.mjs"));
-  const fixture = await loadFrontFixture();
-  const providerPackage = fixture.packageOf(csharpPackageRoot);
-  const limits = analysisLimits();
-  const fields = references.length === 0 ? options.fields : [...options.fields,
-    ["providerReferences", { kind: "record", fields: [["assemblies", references.map(path => relative(paths.projectDirectory, path))]] }]];
-  const surfaceIds = library === "es5" ? ["js"] : [];
-  const selection = { providerId: "csharp-provider", capabilityIds: [], surfaceIds,
-    target: { id: "csharp", surfaces: surfaceIds, options: { kind: "record", fields } } };
-  return compileCsharpSession({ limits, selection, targetModule: providerPackage, capabilityModules: [] }, paths, () =>
-    fixture.captureProject({
-      sourceFiles: { "main.ts": source, ...sources }, libraries: library === "es5" ? fixture.sdk.getBundledLibraryClosure(["lib.es5.d.ts"]) : [],
-      providerPackages: [csharpPackageInput()],
-      otherPackages: Object.entries(packages).map(([name, text]) => ({
-        root: `/project/node_modules/${name}`, name, modules: { "index.ts": ["source", text, false] },
-      })),
-      extraFiles: Object.fromEntries(Object.keys(packages).map(name => [
-        `/project/node_modules/${name}/package.json`, JSON.stringify({ name, version: "1.0.0", types: "index.ts" }),
-      ])),
-      externalEntries: names.map(entry => ({
-        module: fixture.moduleOf(fixture.packageOf("/project"), typeof entry === "string" ? "src/main.ts" : entry.path),
-        name: typeof entry === "string" ? entry : entry.name,
-      })),
-    }), (program, options, target) => handoff(program, options, target, providerPackage, fixture.ids.decodeModuleId), undefined,
-  selectNativeFacts === null ? undefined : target => {
-    const supplied = target.supplySource();
-    assert.equal(supplied.kind, "ok", supplied.diagnostics[0]?.message);
-    return { ...supplied, value: { ...supplied.value, nativeFacts: selectNativeFacts(supplied.value.nativeFacts) } };
-  });
 }
 
 test("compound assignment materializes an exact literal in the actual binary64 field", async () => {
@@ -3187,25 +3145,6 @@ function compileSource(text, entries, handoff, options = defaultOptions, inputs 
       "the actual declaration provider's captured module reaches the Host handoff");
     return handoff(program, targetOptions, target);
   }, [], { ...inputs, options });
-}
-
-function runNative(artifact, driver, { allowUnsafe = false, nullable = false, reference = null, platform = null } = {}) {
-  const parent = resolve(repoRoot, ".temp");
-  mkdirSync(parent, { recursive: true });
-  const project = mkdtempSync(resolve(parent, "host-scalar-emission-"));
-  writeFileSync(resolve(project, artifact.path), artifact.text);
-  writeFileSync(resolve(project, "Test.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
-<OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
-<AllowUnsafeBlocks>${allowUnsafe}</AllowUnsafeBlocks>
-${nullable ? "<Nullable>enable</Nullable>" : ""}
-${platform === null ? "" : `<PlatformTarget>${platform}</PlatformTarget>`}
-<TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
-${reference === null ? "" : `<ItemGroup><Reference Include="ScopedProvider"><HintPath>${reference}</HintPath></Reference></ItemGroup>`}
-</Project>`);
-  writeFileSync(resolve(project, "Program.cs"), driver);
-  return execFileSync("dotnet", ["run", "--configuration", "Release", "--nologo", "--disable-build-servers"], {
-    cwd: project, encoding: "utf8", env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" },
-  }).trim();
 }
 
 async function csharpMemoryInput(fixture, source, entries, permission) {
