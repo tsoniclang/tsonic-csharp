@@ -29,7 +29,7 @@ function writeReturnedArtifacts(directory, artifacts) {
 }
 
 async function compileReflectedSource(source, names, handoff, references = [], {
-  options = defaultOptions, sources = {}, paths = selectedPaths, packages = {}, library = "native", selectNativeFacts = facts => facts,
+  options = defaultOptions, sources = {}, paths = selectedPaths, packages = {}, library = "native", selectNativeFacts = null,
 } = {}) {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { analysisLimits } = await import(fixtureFiles("front/analysis-input.mjs"));
@@ -41,13 +41,10 @@ async function compileReflectedSource(source, names, handoff, references = [], {
   const surfaceIds = library === "es5" ? ["js"] : [];
   const selection = { providerId: "csharp-provider", capabilityIds: [], surfaceIds,
     target: { id: "csharp", surfaces: surfaceIds, options: { kind: "record", fields } } };
-  let snapshot;
-  return compileCsharpSession({ limits, selection, targetModule: providerPackage, capabilityModules: [] }, paths, target => {
-    const { extensions, declarationProviders, semanticModules, requiredProviderModules } = target.checker;
-    snapshot = fixture.projectSnapshot({
+  return compileCsharpSession({ limits, selection, targetModule: providerPackage, capabilityModules: [] }, paths, () =>
+    fixture.captureProject({
       sourceFiles: { "main.ts": source, ...sources }, libraries: library === "es5" ? fixture.sdk.getBundledLibraryClosure(["lib.es5.d.ts"]) : [],
-      providerPackages: [csharpPackageInput(target.declarations)], declarationProviders, semanticModules, requiredProviderModules,
-      safetyProviders: target.safetyProviders,
+      providerPackages: [csharpPackageInput()],
       otherPackages: Object.entries(packages).map(([name, text]) => ({
         root: `/project/node_modules/${name}`, name, modules: { "index.ts": ["source", text, false] },
       })),
@@ -55,9 +52,12 @@ async function compileReflectedSource(source, names, handoff, references = [], {
         `/project/node_modules/${name}/package.json`, JSON.stringify({ name, version: "1.0.0", types: "index.ts" }),
       ])),
       externalEntries: names.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })),
-    });
-    return { snapshot: { ...snapshot, nativeFacts: selectNativeFacts(target.nativeFacts) }, extensions };
-  }, (program, options, target) => handoff(program, options, target, providerPackage, snapshot));
+    }), (program, options, target) => handoff(program, options, target, providerPackage, fixture.ids.decodeModuleId), undefined,
+  selectNativeFacts === null ? undefined : target => {
+    const supplied = target.supplySource();
+    assert.equal(supplied.kind, "ok", supplied.diagnostics[0]?.message);
+    return { ...supplied, value: { ...supplied.value, nativeFacts: selectNativeFacts(supplied.value.nativeFacts) } };
+  });
 }
 
 test("the C# package's qualified unsafe marker scopes its operand or block without a runtime call", async () => {
@@ -2480,15 +2480,16 @@ attribute<Item>().property(owner => owner.flag).target("return").add(() => new O
     [quote, null], [quote.replace(".target(", ".unavailableTarget("), 2339],
   ]) {
     const result = withSelectedCsharpTarget(nativeSelection(defaultOptions), selectedPaths, target => {
-      const { extensions, declarationProviders, semanticModules, requiredProviderModules } = target.checker;
+      const supplied = target.supplySource();
+      assert.equal(supplied.kind, "ok", supplied.diagnostics[0]?.message);
+      const { extensions, declarations, contributions, nativeFacts } = supplied.value;
       const captured = fixture.projectSnapshot({
         sourceFiles: { "main.ts": source }, libraries: [],
-        providerPackages: [csharpPackageInput(target.declarations)], declarationProviders, semanticModules, requiredProviderModules,
-        safetyProviders: target.safetyProviders,
+        providerPackages: [{ ...csharpPackageInput(), declarations }], ...contributions,
       });
       return openProgram({ extensions, navigationCapture, literalCapture: {
         maximumIntermediateBits: 4096, maximumResultBits: 4096, maximumArithmeticWork: 100000,
-      } }, { ...captured, nativeFacts: target.nativeFacts });
+      } }, { ...captured, nativeFacts });
     });
     assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
     const checked = OpenedProgram.checked(result.value);
@@ -2508,9 +2509,12 @@ attribute<Item>().property(owner => owner.flag).target("return").add(() => new O
 
 function compileSource(text, entries, handoff, options = defaultOptions, inputs = {}) {
   const source = `import type { int } from "@tsonic/csharp/types.js";\n${text}`;
-  return compileReflectedSource(source, entries, (program, targetOptions, target, providerPackage, snapshot) => {
-    assert.equal(program.index.modules.some(module => module.package === providerPackage &&
-      !snapshot.source.input.packages.modules.some(input => input.id === module.module)), true,
+  return compileReflectedSource(source, entries, (program, targetOptions, target, providerPackage, decodeModuleId) => {
+    assert.equal(program.index.modules.some(module => {
+      if (module.package !== providerPackage) return false;
+      const qualified = decodeModuleId(module.module);
+      return qualified.kind === "decoded" && qualified.value.path.startsWith("tsts-provider://");
+    }), true,
       "the actual declaration provider's captured module reaches the Host handoff");
     return handoff(program, targetOptions, target);
   }, [], { ...inputs, options });

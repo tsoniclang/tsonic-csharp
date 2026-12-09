@@ -50,16 +50,14 @@ test("a selected installed capability owns its source declaration and runtime co
     let preparations = 0;
     const compile = (pack, requested, ids, fields = [], entry = "") => compileCsharpSession({ limits: analysisLimits(), targetModule: fixture.packageOf(csharpPackageRoot),
       capabilityModules: requested.map(row => row.package), selection: { providerId: "csharp-provider", capabilityIds: ids,
-        surfaceIds: [], target: { id: "csharp", surfaces: [], options: { kind: "record", fields } } } }, paths, target => {
+        surfaceIds: [], target: { id: "csharp", surfaces: [], options: { kind: "record", fields } } } }, paths, () => {
       preparations++;
-      const { declarationProviders, semanticModules, requiredProviderModules, extensions } = target.checker;
-      const snapshot = fixture.projectSnapshot({ libraries: [], sourceFiles: { "main.ts":
+      return fixture.captureProject({ libraries: [], sourceFiles: { "main.ts":
         `import type { Flag } from "${moduleSpecifier}"; export function keep(value: Flag): Flag { return value; }${entry}` },
-        providerPackages: [csharpPackageInput(target.declarations), ...requested.map(row => ({
+        providerPackages: [csharpPackageInput(), ...requested.map(row => ({
           root: row.packageRoot, name: row.packageName, version: "2.0.0", pluginEntry: row.entry,
-        }))], declarationProviders, semanticModules, requiredProviderModules, safetyProviders: target.safetyProviders,
+        }))],
         externalEntries: [{ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name: "keep" }] });
-      return { snapshot: { ...snapshot, nativeFacts: target.nativeFacts }, extensions };
     }, (program, options, target) => target.handoff(program, options), pack);
     const native = await loadSelectedCsharpTarget([]);
     assert.equal(native.kind, "ok");

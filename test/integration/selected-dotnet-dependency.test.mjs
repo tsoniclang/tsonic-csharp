@@ -59,15 +59,12 @@ export function preserve(value: BrokenConsumer) { return value; }`;
       const selection = { providerId: "csharp-provider", capabilityIds: packages.map(row => row.packageName), surfaceIds: [],
         target: { id: "csharp", surfaces: [], options: { kind: "record", fields: [["projectFile", projectFile]] } } };
       return compileCsharpSession({ limits: analysisLimits(), targetModule: fixture.packageOf(csharpPackageRoot),
-        capabilityModules: packages.map(row => row.package), selection }, paths, target => {
-        const { declarationProviders, semanticModules, requiredProviderModules, extensions } = target.checker;
-        const snapshot = fixture.projectSnapshot({ libraries: [], sourceFiles: { "main.ts": source },
-          providerPackages: [csharpPackageInput(target.declarations), ...packages.map(row => ({
+        capabilityModules: packages.map(row => row.package), selection }, paths, () =>
+        fixture.captureProject({ libraries: [], sourceFiles: { "main.ts": source },
+          providerPackages: [csharpPackageInput(), ...packages.map(row => ({
             root: row.packageRoot, name: row.packageName, version: "1.0.0", pluginEntry: row.entry,
-          }))], declarationProviders, semanticModules, requiredProviderModules, safetyProviders: target.safetyProviders,
-          externalEntries: [{ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name: "preserve" }] });
-        return { snapshot: { ...snapshot, nativeFacts: target.nativeFacts }, extensions };
-      }, receive, loaded.value);
+          }))],
+          externalEntries: [{ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name: "preserve" }] }), receive, loaded.value);
     };
     const accepted = await compile([consumer, dependency], (program, options, target) => {
       assert.ok(program.index.nativeNominals.some(row => row.provider.module.providerId === consumer.packageName));

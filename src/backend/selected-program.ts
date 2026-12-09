@@ -1,5 +1,5 @@
 import { hostDiagnosticCode } from "@tsonic/host";
-import type { PluginLoadRequest, PreparedTargetPack, Result, SelectedTarget, TargetHandoff } from "@tsonic/host";
+import type { PluginLoadRequest, PreparedTargetPack, PreparedTargetSession, Result, SelectedTarget, TargetHandoff } from "@tsonic/host";
 import { loadCsharpProviderPackages, selectedProviderInputs } from "../compilation/capability-inputs.js";
 import type { SelectedProviderPackage } from "../compilation/capability-inputs.js";
 import { resolve } from "node:path";
@@ -41,33 +41,34 @@ function refuseCsharp(code: string, message: string, origin: SelectedSourceOrigi
   return { kind: "refused", diagnostics: [csharpDiagnostic(code, message, origin)] };
 }
 
-interface SelectedCsharpTarget {
+interface SelectedCsharpTarget extends PreparedTargetSession {
   readonly reflection: DotnetReflectionTypeDataProvider;
-  readonly handoff: TargetHandoff;
-  readonly targetFramework: string;
-  readonly declarations: ReturnType<typeof csharpSourceProfileContributions>["declarations"];
-  readonly nativeFacts: ReturnType<typeof csharpNativeFacts>;
-  readonly safetyProviders: typeof csharpSourceSafetyProviders;
-  readonly checker: CsharpCheckerInputs;
 }
 
-type WithSelectedCsharpTarget = <Value>(selection: SelectedTarget,
-  paths: { readonly projectDirectory: string; readonly targetOutputRoot: string; readonly cacheRoot: string },
-  use: (target: SelectedCsharpTarget) => Result<Value>) => Result<Value>;
+interface CsharpSessionPaths {
+  readonly projectDirectory: string;
+  readonly targetOutputRoot: string;
+  readonly cacheRoot: string;
+}
 
-export async function loadSelectedCsharpTarget(requests: readonly PluginLoadRequest[]): Promise<Result<
-  Pick<PreparedTargetPack, "package" | "capabilityModules"> & { readonly open: WithSelectedCsharpTarget }>> {
+interface SelectedCsharpPack extends PreparedTargetPack {
+  readonly withSession: <Value>(selection: SelectedTarget, use: (target: SelectedCsharpTarget) => Result<Value>) => Result<Value>;
+}
+
+type PrepareSelectedCsharpPack = (paths: CsharpSessionPaths) => SelectedCsharpPack;
+
+export async function loadSelectedCsharpTarget(requests: readonly PluginLoadRequest[]): Promise<Result<PrepareSelectedCsharpPack>> {
   const modules = await loadCsharpSourceModules();
   if (modules.kind === "refused") return modules;
   const capabilities = await loadCsharpProviderPackages(requests);
   if (capabilities.kind === "refused") return capabilities;
-  return { kind: "ok", diagnostics: [], value: { package: modules.value.language.package,
-    capabilityModules: Object.freeze(capabilities.value.map(row => row.reference.package)), open: (selection, paths, use) =>
-      withSelectedCsharpTarget(modules.value, capabilities.value, selection, paths, use) } };
+  const capabilityModules = Object.freeze(capabilities.value.map(row => row.reference.package));
+  return { kind: "ok", diagnostics: [], value: paths => ({ package: modules.value.language.package, capabilityModules,
+    withSession: (selection, use) => withSelectedCsharpTarget(modules.value, capabilities.value, selection, paths, use) }) };
 }
 
 function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, packages: readonly SelectedProviderPackage[], selection: SelectedTarget,
-  paths: Parameters<WithSelectedCsharpTarget>[1], use: (target: SelectedCsharpTarget) => Result<Value>): Result<Value> {
+  paths: CsharpSessionPaths, use: (target: SelectedCsharpTarget) => Result<Value>): Result<Value> {
   const { target } = selection;
   if (target.id !== csharpTargetId)
     return refuseCsharp(invalidOption, "The selected target is not C#.", null);
@@ -128,6 +129,7 @@ function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, packages:
     return refuseCsharp("CSHARP_CAPABILITY_INPUT_INVALID", error.message, null);
   }
   if (checker.kind === "refused") return checker;
+  const { extensions, declarationProviders, semanticModules, requiredProviderModules } = checker.value;
   const reflectionOf = selectedReflectionOf([reflection, ...external.map(row => row.provider)]);
   const addressWidth = configuration.project.kind === "generated" ? csharpProjectAddressWidth(classified.value.properties) : null;
   let closed = false;
@@ -155,9 +157,12 @@ function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, packages:
     return { kind: "ok", value: materializeCsharpOutputPlan({ sources, project, runtimeArtifacts: inputs.value.artifacts }), diagnostics: [] };
   };
   try {
-    return use({ reflection, handoff, checker: checker.value, targetFramework: configuration.targetFramework,
-      declarations: csharpSourceProfileContributions(selection.surfaceIds).declarations,
-      nativeFacts: csharpNativeFacts(), safetyProviders: csharpSourceSafetyProviders });
+    return use({ reflection, handoff, supplySource: () => closed ? refuseCsharp(invalidOption, "The C# session is closed.", null)
+      : { kind: "ok", diagnostics: [], value: {
+        declarations: csharpSourceProfileContributions(selection.surfaceIds).declarations, nativeFacts: csharpNativeFacts(), extensions,
+        contributions: { declarationProviders, semanticModules, requiredProviderModules,
+          compilerExtensions: [], safetyProviders: csharpSourceSafetyProviders, dataLayouts: [] },
+      } } });
   } finally {
     closed = true;
   }

@@ -42,16 +42,17 @@ test("Host checks with the selected pack's contributed native declarations, not 
     const limits = analysisLimits();
     const selection = { target: { id: "csharp", surfaces: surfaceIds, options: { kind: "record", fields: [] } },
       providerId: "csharp-provider", surfaceIds, capabilityIds: [] };
-    return compileCsharpSession({ limits, selection, targetModule: owner, capabilityModules: [] }, paths, target => {
-      const native = surfaceIds.length === 0;
-      assert.deepEqual(target.declarations.map(row => row.fileName), native ? profile.map(row => row.fileName) : []);
-      const { extensions, declarationProviders, semanticModules, requiredProviderModules } = target.checker;
-      const snapshot = fixture.projectSnapshot({ sourceFiles: { "main.ts": source }, declarationProviders, semanticModules, requiredProviderModules,
+    const native = surfaceIds.length === 0;
+    return compileCsharpSession({ limits, selection, targetModule: owner, capabilityModules: [] }, paths, () =>
+      fixture.captureProject({ sourceFiles: { "main.ts": source },
         libraries: native ? [] : fixture.sdk.getBundledLibraryClosure(["lib.es5.d.ts"]),
-        providerPackages: [csharpPackageInput(target.declarations)],
-        externalEntries: [{ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name: "answer" }] });
-      return { snapshot: { ...snapshot, nativeFacts: target.nativeFacts }, extensions };
-    }, receive);
+        providerPackages: [csharpPackageInput()],
+        externalEntries: [{ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name: "answer" }] }), receive, undefined, target => {
+      const supplied = target.supplySource();
+      assert.equal(supplied.kind, "ok", supplied.diagnostics[0]?.message);
+      assert.deepEqual(supplied.value.declarations.map(row => row.fileName), native ? profile.map(row => row.fileName) : []);
+      return supplied;
+    });
   };
   const accepted = run("export function answer(value: boolean): boolean { return value; }", (program, options, target) => {
     assert.equal(program.index.modules.filter(row => row.package === owner).length, profile.length);
@@ -75,8 +76,8 @@ test("a package reference cannot borrow an equal primitive registration from ano
   const { loadFrontFixture } = await import(pathToFileURL(resolve(fixtureRoot, "checked-module.mjs")).href);
   const { analysisLimits } = await import(pathToFileURL(resolve(fixtureRoot, "analysis-input.mjs")).href);
   const fixture = await loadFrontFixture();
-  const pack = csharpPackageInput(profile);
-  const peer = { ...pack, root: "/isolated/node_modules/@tsonic/target-csharp", declarations: [],
+  const pack = csharpPackageInput();
+  const peer = { ...pack, root: "/isolated/node_modules/@tsonic/target-csharp",
     pluginEntry: "/isolated/node_modules/@tsonic/target-csharp/dist/index.js" };
   const loaded = await loadPackageSourceModule(pack.root, import.meta.resolve("@tsonic/target-csharp/source"));
   assert.equal(loaded.kind, "ok", loaded.diagnostics[0]?.message);
@@ -90,16 +91,19 @@ test("a package reference cannot borrow an equal primitive registration from ano
     + ' export function narrow(value: int): int { return value; } export function wide(value: Ordinary): Ordinary { return value; }';
   const selection = { target: { id: "csharp", surfaces: [], options: { kind: "record", fields: [] } },
     providerId: "csharp-provider", surfaceIds: [], capabilityIds: [] };
-  const run = (cross, emit) => compileCsharpSession({ limits: analysisLimits(), selection, targetModule: loaded.value.package, capabilityModules: [] }, paths, target => {
-    const { declarationProviders, semanticModules, requiredProviderModules, extensions } = target.checker;
+  const run = (cross, emit) => compileCsharpSession({ limits: analysisLimits(), selection, targetModule: loaded.value.package, capabilityModules: [] }, paths, () =>
+    fixture.captureProject({ sourceFiles: { "main.ts": source }, libraries: [], providerPackages: [pack, peer],
+      externalEntries: ["narrow", "wide"].map(name => ({ name, module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts") })) }),
+  emit, undefined, target => {
+    const supplied = target.supplySource();
+    assert.equal(supplied.kind, "ok", supplied.diagnostics[0]?.message);
+    const { contributions } = supplied.value;
+    const { semanticModules } = contributions;
     assert.deepEqual(semanticModules.find(row => row.exportId === "createCsharpPrimitiveSemantics"), issued.value.reference);
     const expected = semanticModules.map(row => cross && row.exportId === "createCsharpPrimitiveSemantics"
       ? { ...row, package: fixture.packageOf(peer.root) } : row);
-    const snapshot = fixture.projectSnapshot({ sourceFiles: { "main.ts": source }, libraries: [], providerPackages: [pack, peer],
-      declarationProviders, semanticModules: expected, requiredProviderModules,
-      externalEntries: ["narrow", "wide"].map(name => ({ name, module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts") })) });
-    return { snapshot: { ...snapshot, nativeFacts: target.nativeFacts }, extensions };
-  }, emit);
+    return { ...supplied, value: { ...supplied.value, contributions: { ...contributions, semanticModules: expected } } };
+  });
   const accepted = run(false, receive);
   assert.equal(accepted.kind, "ok", accepted.diagnostics[0]?.message);
   const emitted = accepted.value.artifacts.find(row => row.path === "Module.cs").text;

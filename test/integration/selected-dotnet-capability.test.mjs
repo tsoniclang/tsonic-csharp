@@ -66,24 +66,24 @@ test("an installed .NET capability supplies the selected external nominal and me
       target: { id: "csharp", surfaces: [], options: { kind: "record", fields: [["projectFile", projectFile]] } } };
     const paths = { projectDirectory: repo, targetOutputRoot: resolve(root, "generated"), cacheRoot: resolve(repo, ".temp/selected-cache") };
     const result = compileCsharpSession({ limits: analysisLimits(), targetModule: fixture.packageOf(csharpPackageRoot),
-      capabilityModules: [request.package], selection }, paths, target => {
-      const { declarationProviders, semanticModules, requiredProviderModules, extensions } = target.checker;
-      assert.equal(declarationProviders.filter(row => row.package === request.package).length, 1);
-      const snapshot = fixture.projectSnapshot({ libraries: [], sourceFiles: { "main.ts":
+      capabilityModules: [request.package], selection }, paths, () =>
+      fixture.captureProject({ libraries: [], sourceFiles: { "main.ts":
         'import type { Widget } from "@acme/contracts/Shared.js"; import type { Widget as Peer } from "@acme/peer/Shared.js";'
         + 'export function count(value: Widget) { return value.Count(); } export function other(value: Peer) { return value.Count(); }' },
-        providerPackages: [csharpPackageInput(target.declarations), { root: packageRoot, name: packageName, version: "1.0.0", pluginEntry: entry }],
-        declarationProviders, semanticModules, requiredProviderModules, safetyProviders: target.safetyProviders,
-        externalEntries: ["count", "other"].map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })) });
-      return { snapshot: { ...snapshot, nativeFacts: target.nativeFacts }, extensions };
-    }, (program, options, target) => {
+        providerPackages: [csharpPackageInput(), { root: packageRoot, name: packageName, version: "1.0.0", pluginEntry: entry }],
+        externalEntries: ["count", "other"].map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })) }), (program, options, target) => {
       for (const [providerId, specifier] of [["acme.contracts.provider", "@acme/contracts/Shared.js"], ["acme.peer.provider", "@acme/peer/Shared.js"]]) {
         const selected = program.index.nativeNominals.find(row => row.provider.module.providerId === providerId);
         assert.equal(selected?.provider.module.moduleSpecifier, specifier);
         assert.ok(program.index.signatures.some(row => row.provider?.module.providerId === providerId));
       }
       return target.handoff(program, options);
-    }, loaded.value);
+    }, loaded.value, target => {
+      const supplied = target.supplySource();
+      assert.equal(supplied.kind, "ok", supplied.diagnostics[0]?.message);
+      assert.equal(supplied.value.contributions.declarationProviders.filter(row => row.package === request.package).length, 1);
+      return supplied;
+    });
     assert.equal(result.kind, "ok", result.diagnostics.map(issue => issue.message).join("; "));
     assert.deepEqual(result.value.artifacts.map(row => row.kind), ["source"]);
     writeFileSync(resolve(root, "Module.cs"), result.value.artifacts[0].text);
@@ -111,7 +111,7 @@ test("an installed .NET capability supplies the selected external nominal and me
       for (const pair of [[request, conflicting], [conflicting, request]]) {
         const both = await loadSelectedCsharpTarget(pair);
         assert.equal(both.kind, "ok");
-        const refused = both.value.open({ ...selection, capabilityIds: pair.map(item => item.packageName) }, paths,
+        const refused = both.value(paths).withSession({ ...selection, capabilityIds: pair.map(item => item.packageName) },
           () => assert.fail("Overlapping .NET sources started checking."));
         assert.equal(refused.kind, "refused");
         assert.equal(refused.diagnostics[0].code.rendered, "CSHARP_CAPABILITY_INPUT_INVALID");

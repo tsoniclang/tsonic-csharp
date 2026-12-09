@@ -79,14 +79,11 @@ test("installed policy selects the actual checked signature, not a peer with the
       target: { id: "csharp", surfaces: [], options: { kind: "record", fields: [["assemblyName", "Policy"]] } } };
     const paths = { projectDirectory: repo, targetOutputRoot: resolve(root, "generated"), cacheRoot: resolve(repo, ".temp/selected-cache") };
     const compile = (source, entries) => compileCsharpSession({ limits: analysisLimits(), targetModule: fixture.packageOf(csharpPackageRoot),
-      capabilityModules: [request.package], selection }, paths, target => {
-      const { declarationProviders, semanticModules, requiredProviderModules, extensions } = target.checker;
-      const snapshot = fixture.projectSnapshot({ libraries: [], sourceFiles: { "main.ts": source },
-        providerPackages: [csharpPackageInput(target.declarations), { root: packageRoot, name: packageName, version: "1.0.0", pluginEntry: entry }],
-        declarationProviders, semanticModules, requiredProviderModules, safetyProviders: target.safetyProviders,
-        externalEntries: entries.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })) });
-      return { snapshot: { ...snapshot, nativeFacts: target.nativeFacts }, extensions };
-    }, (program, options, target) => target.handoff(program, options), loaded.value);
+      capabilityModules: [request.package], selection }, paths, () =>
+      fixture.captureProject({ libraries: [], sourceFiles: { "main.ts": source },
+        providerPackages: [csharpPackageInput(), { root: packageRoot, name: packageName, version: "1.0.0", pluginEntry: entry }],
+        externalEntries: entries.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })) }),
+    (program, options, target) => target.handoff(program, options), loaded.value);
     const wrong = 'import { refused } from "@fixture/policy"; export function test(value:boolean) { return refused(value); }';
     const refusal = compile(wrong, ["test"]);
     assert.equal(refusal.kind, "refused");
