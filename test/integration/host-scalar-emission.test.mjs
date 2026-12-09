@@ -77,6 +77,23 @@ async function compileReflectedSource(source, names, handoff, references = [], {
   });
 }
 
+test("compound assignment materializes an exact literal in the actual binary64 field", async () => {
+  const source = `class Counter {
+    constructor(public value:number) {}
+    advance():number { this.value += 0.5; return this.value; }
+  }
+  export function run(start:number):number { const counter = new Counter(start); return counter.advance(); }`;
+  const compiled = await compileReflectedSource(source, ["run"], emitScalarTarget);
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const emitted = compiled.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(emitted, 'System.Console.Write(Module.run(2.75) == 3.25 && Module.run(-0.5) == 0.0);'), "True");
+  const invalid = source.replace("+= 0.5", "+= 9_007_199_254_740_993");
+  const cut = await compileReflectedSource(invalid, ["run"], () => assert.fail("Inexact literal reached target emission."));
+  assert.equal(cut.kind, "refused");
+  assert.deepEqual(cut.diagnostics.map(row => [row.code.rendered, row.site.origin.start]),
+    [["TSONIC_NATIVE_STORAGE_LITERAL_INEXACT", invalid.indexOf("9_007")]]);
+});
+
 test("the C# package's qualified unsafe marker scopes its operand or block without a runtime call", async () => {
   const source = `import { unsafe as permit } from "@tsonic/csharp/lang.js";
 function unsafe(): void {}
@@ -2586,6 +2603,33 @@ export function relay(code: Original, flag: boolean): boolean { return retain(co
     Func<bool, bool> invert = value => { ++calls; return !value; };
     Console.Write($"{ReferenceEquals(Module.retain(invert), invert)}:{Module.relay(invert, true)}:{calls}");
   `), "True:False:1");
+});
+
+test("inferred callable locals invoke the actual saved delegate after assignment or a call result", async () => {
+  const source = `
+function select(callback:(input:boolean)=>boolean):(output:boolean)=>boolean {return callback;}
+export function local(callback:(input:boolean)=>boolean, flag:boolean):boolean {const saved=callback; return saved(flag);}
+export function returned(callback:(flag:boolean)=>boolean, flag:boolean):boolean {const saved=select(callback); return saved(flag);}`;
+  const result = await compileReflectedSource(source, ["local", "returned"], (program, options, target) => {
+    for (const name of ["local", "returned"]) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      const indirect = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call" && end.callee.kind === "indirect");
+      assert.equal(indirect.length, 1, name);
+      assert.equal(indirect[0].callee.operand.kind, "place");
+    }
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.doesNotMatch(artifact.text, /new global::System\.Func|\.DynamicInvoke\b/u);
+  assert.equal(runNative(artifact, `using System;
+    int calls = 0;
+    Func<bool,bool> invert = value => { ++calls; return !value; };
+    var original = new InvalidOperationException();
+    Console.Write($"{Module.local(invert, true)}:{Module.returned(invert, false)}:{calls}:");
+    try { Module.returned(_ => throw original, true); }
+    catch (InvalidOperationException error) { Console.Write(ReferenceEquals(error, original)); }`), "False:True:2:True");
 });
 
 test("an authored managed delegate forms a fresh reference and does not execute its code", async () => {
