@@ -51,11 +51,11 @@ export function nativeForwardingParameters(parameters: readonly TargetTypeParame
 
 export function nativeForwardingMethod(
   name: string, typeParameters: readonly CsharpTypeParameter[], parameters: readonly CsharpParameter[],
-  returnType: CsharpTypeNode, returnRef: CsharpMethodDeclaration["returnRef"], invocation: CsharpExpression,
+  returnType: CsharpTypeNode, returnRef: CsharpMethodDeclaration["returnRef"], invocation: CsharpExpression, access: "private" | "internal",
 ): CsharpMethodDeclaration {
   const needsUnsafe = parameters.some(parameter => csharpTypeRequiresUnsafe(parameter.type)) || csharpTypeRequiresUnsafe(returnType);
   return {
-    kind: "MethodDeclaration", name, modifiers: needsUnsafe ? ["private", "static", "unsafe"] : ["private", "static"],
+    kind: "MethodDeclaration", name, modifiers: needsUnsafe ? [access, "static", "unsafe"] : [access, "static"],
     typeParameters, parameters, returnType, ...(returnRef === undefined ? {} : { returnRef }),
     body: { kind: "Block", statements: [returnType.kind === "PredefinedType" && returnType.name === "void"
       ? { kind: "ExpressionStatement", expression: invocation }

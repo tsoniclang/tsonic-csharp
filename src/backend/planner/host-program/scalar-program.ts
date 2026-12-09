@@ -15,7 +15,7 @@ import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../type
 import { planScalarBody, scalarType } from "./scalar-body.js";
 import type { ScalarBodyPlan, ScalarClassAllocation } from "./scalar-body.js";
 import { prepareAuthoredClasses } from "./authored-class.js";
-import type { AuthoredClass, AuthoredClassMethod } from "./authored-class.js";
+import type { AuthoredClass, AuthoredClassField, AuthoredClassMethod } from "./authored-class.js";
 import { selectedNativeMembers } from "./native-call.js";
 import { selectedNativeNominals } from "./native-nominal.js";
 import { selectedNativeTasks } from "./native-task.js";
@@ -29,7 +29,12 @@ type Term = HostProgram["index"]["types"]["terms"][number];
 type Nominal = Extract<Term, { readonly kind: "declared" }>;
 type LocalPlan = Extract<ScalarBodyPlan, { readonly kind: "complete" }>;
 type Rejected = Extract<ScalarBodyPlan, { readonly kind: "unsupported" }>;
-type ClassEntry = { readonly owner: AuthoredClass; readonly member: AuthoredClassMethod };
+type ClassEntry = { readonly owner: AuthoredClass; readonly member: AuthoredClassMethod |
+  { readonly kind: "initializer"; readonly field: AuthoredClassField } };
+interface ClassRender {
+  readonly members: CsharpTypeMember[];
+  initializers: Map<AuthoredClassField, LocalPlan> | null;
+}
 type Candidate = { readonly name: string; readonly body: Body; readonly entry: Body["mir"]["entries"][number]; readonly exposed: boolean;
   readonly placement: ClassEntry | null };
 type EntryMode = { readonly kind: "user-owned" | "generated-library" }
@@ -125,11 +130,11 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const rejected = (failure: Rejected): ScalarProgramPlan => referenceFailure === undefined
     ? failure : { kind: "provider-refused", origin: failure.origin, diagnostic: referenceFailure };
   const classes = prepareAuthoredClasses(program, (name, members) => available(name, used, members), qualify);
-  const emittedClasses = new Map<AuthoredClass, CsharpTypeMember[]>();
-  const emitClass = (owner: AuthoredClass): CsharpTypeMember[] => {
+  const emittedClasses = new Map<AuthoredClass, ClassRender>();
+  const emitClass = (owner: AuthoredClass): ClassRender => {
     const existing = emittedClasses.get(owner);
     if (existing !== undefined) return existing;
-    const rows: CsharpTypeMember[] = [];
+    const rows: ClassRender = { members: [], initializers: null };
     emittedClasses.set(owner, rows);
     return rows;
   };
@@ -156,16 +161,23 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     if (body.tir.classReceiver !== undefined) {
       const owner = classes.get(body.tir.classReceiver.declaration.owner);
       const member = owner?.methods.get(body.tir.owner);
-      if (owner == null || member === undefined || exterior !== undefined)
+      if (owner == null || exterior !== undefined)
         return declined("authored class entry placement", body.mir.blocks[0]?.origin);
-      placement = { owner, member };
+      if (member !== undefined) placement = { owner, member };
+      else {
+        const field = owner.fields.get(body.tir.owner);
+        if (field === undefined || field.initializer !== body.instance.body || field.storage !== body.mir.result)
+          return declined("authored class field initializer placement", body.mir.blocks[0]?.origin);
+        placement = { owner, member: { kind: "initializer", field } };
+      }
     }
     const entries = new Map<number, Candidate>();
     for (const entry of body.mir.entries) {
       if (entries.has(entry.provided)) return declined("unique scalar entry", body.mir.blocks[0]?.origin);
       const publicName = exterior?.provided.has(entry.provided) ? exterior.name : undefined;
       const name = placement === null ? publicName ?? available("body", used)
-        : placement.member.kind === "constructor" ? placement.owner.name : placement.member.name;
+        : placement.member.kind === "constructor" ? placement.owner.name
+          : placement.member.kind === "initializer" ? placement.member.field.name : placement.member.name;
       entries.set(entry.provided, { name, body, entry,
         exposed: publicName !== undefined, placement });
     }
@@ -258,7 +270,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         return selected === null ? null : { kind: "invoke", member: selected };
       },
       entry: entryOf,
-    });
+    }, placement?.member.kind === "initializer" ? placement.member.field.name : null);
   }
 
   const initializers = new Map<Candidate, boolean>();
@@ -274,7 +286,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const members: CsharpTypeMember[] = [];
   for (const field of definitions.values()) members.push({
     kind: "FieldDeclaration", name: field.name,
-    modifiers: csharpTypeRequiresUnsafe(field.type) ? ["private", "static", "unsafe"] : ["private", "static"],
+    modifiers: csharpTypeRequiresUnsafe(field.type) ? ["internal", "static", "unsafe"] : ["internal", "static"],
     type: field.type,
   });
   if (exposedStorage.size !== 0) {
@@ -322,8 +334,17 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       initializers.set(row, true);
     }
     if (row.placement === null)
-      members.push(method(row, plan, row.exposed ? "public" : entryMode.kind === "generated-executable" && initializer ? "internal" : "private"));
-    else emitClass(row.placement.owner).push(method(row, plan, row.placement.member.access));
+      members.push(method(row, plan, row.exposed ? "public" : "internal"));
+    else {
+      const rendered = emitClass(row.placement.owner);
+      const member = row.placement.member;
+      if (member.kind === "initializer") {
+        const initializers = rendered.initializers ??= new Map();
+        if (initializers.has(member.field) || plan.parameters.length !== 0 || plan.async !== "none")
+          return declined("one selected execution for an authored field initializer", row.body.mir.blocks[0]?.origin);
+        initializers.set(member.field, plan);
+      } else rendered.members.push(method(row, plan, member.access));
+    }
   }
   const startup: CsharpStatement[] = [];
   for (const [entry, needed] of initializers) if (needed) startup.push({ kind: "ExpressionStatement", expression: {
@@ -339,17 +360,34 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     kind: "ClassDeclaration", name: moduleClass, modifiers: ["public", "static"], members,
   };
   const declarations: CsharpClassDeclaration[] = [holder];
-  for (const [owner, entries] of emittedClasses) {
+  for (const [owner, render] of emittedClasses) {
+    const entries = render.members;
     if (owner.explicitConstructor && !entries.some(entry => entry.kind === "ConstructorDeclaration"))
       return declined("selected authored class constructor entry");
     const fields: CsharpTypeMember[] = [];
+    const initialize: CsharpStatement[] = [];
+    let unsafeInitialization = false;
     for (const field of owner.fields.values()) {
       const type = tasks.type(field.storage);
       if (type === null) return declined("authored class field carrier");
       fields.push({ kind: "FieldDeclaration", name: field.name, type,
         modifiers: csharpTypeRequiresUnsafe(type) ? [...field.modifiers, "unsafe"] : field.modifiers });
+      if (field.initializer === null) continue;
+      const plan = render.initializers?.get(field);
+      if (plan === undefined) return declined("selected authored field initializer entry");
+      initialize.push({ kind: "Block", body: plan.block });
+      unsafeInitialization ||= plan.unsafe;
     }
-    declarations.push({ kind: "ClassDeclaration", name: owner.name, modifiers: ["internal"], members: [...fields, ...entries] });
+    if (initialize.length !== 0 && !owner.explicitConstructor) entries.push({
+      kind: "ConstructorDeclaration", name: owner.name, parameters: [],
+      modifiers: unsafeInitialization ? ["public", "unsafe"] : ["public"],
+      body: { kind: "Block", statements: initialize },
+    });
+    const placed = initialize.length === 0 || !owner.explicitConstructor ? entries : entries.map((entry): CsharpTypeMember =>
+      entry.kind !== "ConstructorDeclaration" ? entry : { ...entry,
+        modifiers: unsafeInitialization && !entry.modifiers.includes("unsafe") ? [...entry.modifiers, "unsafe"] : entry.modifiers,
+        body: { kind: "Block", statements: [...initialize, { kind: "Block", body: entry.body }] } });
+    declarations.push({ kind: "ClassDeclaration", name: owner.name, modifiers: ["internal"], members: [...fields, ...placed] });
   }
   if (entryMode.kind === "generated-executable" && entryMode.driver !== undefined) {
     const { driver } = entryMode;
@@ -396,16 +434,36 @@ function authoredAllocation(body: Body, block: MirBlock, classOf: (storage: Stor
   const location = body.mir.places[allocation.destination];
   const owner = location === undefined ? null : classOf(location.storage);
   if (owner === null || location?.base.kind !== "local") return null;
-  const continuation = body.mir.blocks[allocation.next];
-  if (continuation === undefined) return null;
-  const place = continuation.terminator;
-  const matched = place.kind === "call" && place.callee.kind === "construction"
-    && place.tir.body === allocation.tir.body && place.tir.node === allocation.tir.node;
-  if (!matched) return owner.explicitConstructor ? null : { type: owner.type, arguments: [], next: allocation.next };
-  if (continuation.tryPart !== null || continuation.statements.length !== 0 || place.unwind.kind !== "escape"
-    || place.receiver?.kind !== "place" || place.receiver.place !== allocation.destination || place.destination !== null || place.callee.placement !== 0)
-    return null;
-  const execution = place.callee.execution;
+  let next = allocation.next;
+  let position = 0;
+  const placement = () => {
+    const block = body.mir.blocks[next];
+    const call = block?.terminator;
+    if (call?.kind !== "call" || call.callee.kind !== "construction" || call.tir.body !== allocation.tir.body
+      || call.tir.node !== allocation.tir.node) return undefined;
+    if (block?.tryPart !== null || block.statements.length !== 0 || call.unwind.kind !== "escape"
+      || call.receiver?.kind !== "place" || call.receiver.place !== allocation.destination || call.callee.placement !== position) return null;
+    return { call, execution: call.callee.execution };
+  };
+  for (const [definition, field] of owner.fields) {
+    if (field.initializer === null) continue;
+    const step = placement();
+    if (step == null || step.call.destination === null || step.call.arguments.length !== 0 || step.execution.provided !== 0) return null;
+    const destination = body.mir.places[step.call.destination];
+    const base = destination?.base;
+    const initializer = candidateOf(step.execution.instance, step.execution.provided)?.placement;
+    if (base?.kind !== "place" || base.place !== allocation.destination || base.projection.kind !== "initialization-field"
+      || base.projection.placement !== position || base.projection.field.owner !== definition || base.projection.field.node !== field.node
+      || destination?.storage !== field.storage || initializer?.owner !== owner || initializer.member.kind !== "initializer"
+      || initializer.member.field !== field) return null;
+    next = step.call.next;
+    position += 1;
+  }
+  const written = placement();
+  if (!owner.explicitConstructor)
+    return written === undefined && body.mir.blocks[next] !== undefined ? { type: owner.type, arguments: [], next } : null;
+  if (written == null || written.call.destination !== null) return null;
+  const { call: place, execution } = written;
   const selected = candidateOf(execution.instance, execution.provided);
   if (selected?.placement?.owner !== owner || selected.placement.member.kind !== "constructor") return null;
   const arguments_: MirOperand[] = [];

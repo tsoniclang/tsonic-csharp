@@ -2040,6 +2040,59 @@ export function runReadonly(flag:boolean):boolean { return new Box(flag).read();
     'System.Console.Write($"{Module.runReadonly(false)}:{Module.runReadonly(true)}");'), "True:False");
 });
 
+test("selected field initializer bodies run in order on the object under construction", async () => {
+  const result = await compileSource(`
+let ready = false;
+function mark():boolean { ready = true; return true; }
+function observe(seed:boolean):boolean { return seed && ready; }
+class Implicit {
+  readonly first:boolean = mark();
+  readonly second:boolean = observe(this.first);
+  read():boolean { return this.second; }
+}
+class Explicit {
+  readonly first:boolean = mark();
+  readonly second:boolean = observe(this.first);
+  constructor(readonly input:boolean) { ready = input; }
+  read():boolean { return this.second !== ready; }
+}
+export function runImplicit():boolean {
+  ready = false;
+  const first = new Implicit().read();
+  ready = false;
+  return first && new Implicit().read();
+}
+export function runExplicit():boolean { ready = false; return new Explicit(false).read(); }`,
+  ["runImplicit", "runExplicit"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal([...artifact.text.matchAll(/this\.first =/gu)].length, 2);
+  assert.equal([...artifact.text.matchAll(/this\.second =/gu)].length, 2);
+  assert.equal([...artifact.text.matchAll(/readonly bool second;/gu)].length, 2);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.runImplicit()}:{Module.runExplicit()}");'), "True:True");
+});
+
+test("a failed field initializer skips the remaining selected field bodies", async () => {
+  const result = await compileReflectedSource(`
+import { InvalidOperationException } from "@tsonic/dotnet/System.js";
+let reached = false;
+function fails():boolean { throw new InvalidOperationException(); }
+function marks():boolean { reached = true; return true; }
+class Box {
+  readonly first:boolean = fails();
+  readonly second:boolean = marks();
+}
+export function construct():void { new Box(); }
+export function laterRan():boolean { return reached; }`, ["construct", "laterRan"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  const output = runNative(artifact, `
+try { Module.construct(); System.Console.Write("returned"); }
+catch (System.InvalidOperationException) { System.Console.Write(Module.laterRan()); }
+`);
+  assert.equal(output, "False");
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
@@ -3563,8 +3616,8 @@ export function booleanValue(value:boolean):boolean { return echo(value); }
 export function numericValue(value:number):number { return echo(value); }`, ["booleanValue", "numericValue"], emit);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  const boolean = /private static bool (body\w*)\(bool \w+\)/u.exec(artifact.text);
-  const numeric = /private static double (body\w*)\(double \w+\)/u.exec(artifact.text);
+  const boolean = /internal static bool (body\w*)\(bool \w+\)/u.exec(artifact.text);
+  const numeric = /internal static double (body\w*)\(double \w+\)/u.exec(artifact.text);
   assert.ok(boolean && numeric);
   assert.notEqual(boolean[1], numeric[1]);
   assert.match(artifact.text, new RegExp(`= global::Module\\.${boolean[1]}\\(local\\d+\\);`, "u"));

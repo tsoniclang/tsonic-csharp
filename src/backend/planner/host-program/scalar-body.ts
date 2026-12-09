@@ -54,7 +54,10 @@ export interface ScalarBodyNames {
   readonly entry: (instance: Extract<PublishedBody, { readonly kind: "selected" }>["instance"], provided: number) => CsharpExpression | null;
 }
 
-type ScalarAccess = ScalarBodyNames & { readonly local: (local: MirLocal["id"], access: LocalAccess) => string };
+type ScalarAccess = ScalarBodyNames & {
+  readonly local: (local: MirLocal["id"], access: LocalAccess) => string;
+  readonly localName: (local: MirLocal["id"]) => string;
+};
 
 export type ScalarCallTarget =
   | { readonly kind: "invoke"; readonly member: CsharpExpression; readonly defaults?: readonly CsharpArgument[];
@@ -543,7 +546,8 @@ interface ScalarTransfer {
 }
 
 function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAccess,
-  protection: NativeProtection | null, next: MirBlock["id"] | undefined, indexed: IndexedAccess | null): ScalarTransfer | Refused {
+  protection: NativeProtection | null, next: MirBlock["id"] | undefined, indexed: IndexedAccess | null,
+  initializerField: string | null): ScalarTransfer | Refused {
   const end = block.terminator;
   const jump = (target: MirBlock["id"]) => jumpTo(protection?.branchLabel(block, target) ?? blockLabel(target));
   const transfer = (target: MirBlock["id"], before: readonly CsharpStatement[] = []): ScalarTransfer => ({
@@ -627,10 +631,14 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       return transfer(end.next, begin);
     }
     case "return": {
-      if (end.value === null) return { statements: [{ kind: "ReturnStatement" }], successors: [] };
+      if (end.value === null) return initializerField === null ? { statements: [{ kind: "ReturnStatement" }], successors: [] }
+        : refuse(end.origin, "authored field initializer result");
       const operand = operandOf(body, types, names, end.value);
-      return operand === null ? refuse(end.origin, "return operand")
-        : { statements: [{ kind: "ReturnStatement", expression: operand }], successors: [] };
+      if (operand === null) return refuse(end.origin, "return operand");
+      if (initializerField === null) return { statements: [{ kind: "ReturnStatement", expression: operand }], successors: [] };
+      const field: CsharpExpression = { kind: "SimpleMemberAccessExpression", receiver: name("this"), name: initializerField };
+      const store = assignment(field, operand);
+      return { statements: next === undefined ? [store] : [store, jumpTo("initializerDone")], successors: [] };
     }
     case "await": {
       if (end.route !== "native-promise" || !unwinds(end.unwind)) return refuse(end.origin, "native task await transfer");
@@ -759,7 +767,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
         const type = names.type(location.storage);
         if (end.callee.kind !== "direct" || end.callee.resolution.activation !== null || type === null)
           return refuse(end.origin, "managed result location carrier");
-        return transfer(end.next, [{ kind: "LocalDeclarationStatement", name: localName(location.id), type,
+        return transfer(end.next, [{ kind: "LocalDeclarationStatement", name: names.localName(location.id), type,
           initializer: expression, refKind: location.mode === "byref-readonly" ? "ref-readonly" : "ref" }]);
       }
       return transfer(end.next, [destination === null ? { kind: "ExpressionStatement", expression } : assignment(destination, expression)]);
@@ -875,11 +883,15 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
 }
 
 export function planScalarBody(body: MirBody, entry: Entry, signature: Signature, types: Types,
-  asynchronous: boolean, names: ScalarBodyNames): ScalarBodyPlan {
+  asynchronous: boolean, names: ScalarBodyNames, initializerField: string | null): ScalarBodyPlan {
   const header = body.blocks[0];
   if (header === undefined) throw new Error("A selected body must carry its entry.");
   const fixed = fixedFormalCount(signature);
   const constructor = signature.kind === "construct" && names.receiver === signature.result && !asynchronous;
+  if (initializerField !== null && (names.receiver === null || asynchronous || constructor || entry.provided !== 0
+    || signature.parameters.length !== 0 || body.tryRegions.length !== 0))
+    return refuse(header.origin, "authored field initializer entry");
+  const selectedLocalName = initializerField === null ? localName : (local: MirLocal["id"]) => `initial_${localName(local)}`;
   if (entry.provided > fixed ||
     signature.typeParameters.length !== 0 || signature.kind !== "call" && !constructor || signature.receiver !== null)
     return refuse(header.origin, "scalar call signature");
@@ -910,17 +922,17 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
         return refuse(local.origin, "scalar formal storage");
       if (formal.kind === "rest") {
         if (local.role.index !== fixed || type.kind !== "ArrayType") return refuse(local.origin, "scalar rest formal storage");
-        formals.set(fixed, { name: localName(local.id), type, isParams: true });
-      } else if (local.role.index < entry.provided) formals.set(local.role.index, { name: localName(local.id), type });
-      else if (formal.acceptsOmission) variables.push({ kind: "LocalDeclarationStatement", name: localName(local.id), type });
+        formals.set(fixed, { name: selectedLocalName(local.id), type, isParams: true });
+      } else if (local.role.index < entry.provided) formals.set(local.role.index, { name: selectedLocalName(local.id), type });
+      else if (formal.acceptsOmission) variables.push({ kind: "LocalDeclarationStatement", name: selectedLocalName(local.id), type });
       else return refuse(local.origin, "scalar omitted formal storage");
     } else if (local.role.kind === "capture" && (local.mode === "captured-value" || local.mode === "captured-location")) {
-      const name = localName(local.id);
+      const name = selectedLocalName(local.id);
       captures[local.role.index] = local.mode === "captured-location" ? { name, type, passing: "ref" } : { name, type };
     } else if (local.role.kind === "returned-location") {
       if (!isReturnedLocationLocal(local)) return refuse(local.origin, "managed result location mode");
     } else if (local.mode === "local") {
-      variables.push({ kind: "LocalDeclarationStatement", name: localName(local.id), type });
+      variables.push({ kind: "LocalDeclarationStatement", name: selectedLocalName(local.id), type });
     } else return refuse(local.origin, "scalar local passing mode");
   }
   if ((receiver === null) !== (names.receiver === null)) return refuse(header.origin, "authored class receiver");
@@ -940,15 +952,15 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
     parameters.push(rest);
   }
   const targets = new Set<string>();
-  const protection = body.tryRegions.length === 0 ? null : nativeProtectionOf(body, localName);
+  const protection = body.tryRegions.length === 0 ? null : nativeProtectionOf(body, selectedLocalName);
   const usedExceptions = protection === null ? null : new Set<MirLocal["id"]>();
   const storage = protection?.storage ?? null;
   let emitting = header;
-  const access: ScalarAccess = { ...names, local: (local, role) => {
+  const access: ScalarAccess = { ...names, localName: selectedLocalName, local: (local, role) => {
     if (local === receiver) return "this";
     if (body.locals[local]?.role.kind === "exception") usedExceptions?.add(local);
     storage?.note(emitting, local, role);
-    return localName(local);
+    return selectedLocalName(local);
   } };
   let awaiting = false;
   const statements = new Map<MirBlock["id"], { readonly incomingIndex: MirPlace["id"] | null; readonly emitted: readonly CsharpStatement[] }>();
@@ -975,7 +987,7 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
       }
     }
     const next = protection === null ? body.blocks[id + 1]?.id : protection.next(id);
-    const end = scalarEnd(block, body, types, access, protection, next, indexed);
+    const end = scalarEnd(block, body, types, access, protection, next, indexed, initializerField);
     if ("kind" in end) return end;
     if (block.terminator.kind === "await") awaiting = true;
     if (block.terminator.kind === "invoke") {
@@ -1025,6 +1037,8 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
     variables.length = retained;
   }
   for (const statement of assembleNativeBlocks(roots, entryLabel, statementAt, targets, regions)) variables.push(statement);
+  if (targets.has("initializerDone"))
+    variables.push({ kind: "LabeledStatement", name: "initializerDone", statement: { kind: "EmptyStatement" } });
   return { kind: "complete", parameters, returnType: result, block: content(variables), unsafe,
     async: !asynchronous ? "none" : awaiting ? "with-await" : "without-await" };
 }

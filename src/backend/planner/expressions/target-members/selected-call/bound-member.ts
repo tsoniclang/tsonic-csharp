@@ -107,7 +107,7 @@ export function planBoundMemberCall(
   const name = input.names.temporaryName(`__tsonic_bound_${ast.pos(node)}_${ast.end(node)}`);
   const returnRef = member.csharpReturnPassing === undefined ? undefined
     : member.csharpReturnPassing === "byref-readonly" ? "ref readonly" : "ref";
-  methods.set(node, nativeForwardingMethod(name, typeParameters, parameters, returnType, returnRef, expression));
+  methods.set(node, nativeForwardingMethod(name, typeParameters, parameters, returnType, returnRef, expression, "private"));
   args.push(...actualArguments);
   return { kind: "InvocationExpression", callee: { kind: "IdentifierName", name, typeArguments }, arguments: args };
 }

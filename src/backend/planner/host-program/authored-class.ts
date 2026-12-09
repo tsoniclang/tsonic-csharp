@@ -16,6 +16,7 @@ export interface AuthoredClassField {
   readonly node: Field["id"];
   readonly storage: Field["tsonic"]["storage"];
   readonly modifiers: readonly CsharpModifier[];
+  readonly initializer: Field["tsonic"]["initializer"];
 }
 
 export type AuthoredClassMethod =
@@ -52,10 +53,11 @@ function selectedClass(declaration: Class, originalName: string, allocate: Alloc
       || modifier.kind === "AbstractKeyword" || modifier.kind === "DeclareKeyword") === true) return null;
     if (member.kind === "PropertyDeclaration") {
       const field = member.name.kind === "Identifier" ? tryCsharpIdentifier(member.name.text) : undefined;
-      if (field === undefined || member.tsonic.initializer !== null || member.postfixToken?.kind === "QuestionToken") return null;
+      if (field === undefined || member.postfixToken?.kind === "QuestionToken") return null;
       const modifiers: CsharpModifier[] = [access(member)];
       if (member.modifiers?.nodes.some(modifier => modifier.kind === "ReadonlyKeyword") === true) modifiers.push("readonly");
-      fields.set(member.tsonic.definition, { name: field, node: member.id, storage: member.tsonic.storage, modifiers });
+      fields.set(member.tsonic.definition, { name: field, node: member.id, storage: member.tsonic.storage, modifiers,
+        initializer: member.tsonic.initializer });
       memberNames.add(field);
       continue;
     }
@@ -69,7 +71,7 @@ function selectedClass(declaration: Class, originalName: string, allocate: Alloc
         if (field === undefined) return null;
         const modifiers: CsharpModifier[] = [access(parameter)];
         if (parameter.modifiers?.nodes.some(modifier => modifier.kind === "ReadonlyKeyword") === true) modifiers.push("readonly");
-        fields.set(parameter.tsonic.declaration, { name: field, node: parameter.id, storage: parameter.tsonic.storage, modifiers });
+        fields.set(parameter.tsonic.declaration, { name: field, node: parameter.id, storage: parameter.tsonic.storage, modifiers, initializer: null });
         memberNames.add(field);
       }
       continue;

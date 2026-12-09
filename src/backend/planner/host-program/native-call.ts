@@ -470,7 +470,7 @@ function forwardNativeMember(name: string, member: NativeMember, binders: readon
     arguments_.push({ kind: "Argument", expression: { kind: "IdentifierName", name }, ...mode });
   }
   if (target.kind === "construction") return nativeForwardingMethod(name, typeParameters, parameters, returnType, undefined,
-    { kind: "ObjectCreationExpression", type: returnType, arguments: arguments_ });
+    { kind: "ObjectCreationExpression", type: returnType, arguments: arguments_ }, "internal");
   let receiver: CsharpTypeNode | undefined;
   if (target.kind === "declaring-type")
     receiver = csharpQualifiedStaticOwner(target.declaring, typeArguments.slice(0, target.methodStart));
@@ -488,7 +488,7 @@ function forwardNativeMember(name: string, member: NativeMember, binders: readon
     invocation?.kind === "static-member" ? invocation : undefined);
   if (expression === undefined) return undefined;
   const returnRef = member.csharpReturnPassing === "byref-readonly" ? "ref readonly" : member.csharpReturnPassing === "byref-readwrite" ? "ref" : undefined;
-  return nativeForwardingMethod(name, typeParameters, parameters, returnType, returnRef, expression);
+  return nativeForwardingMethod(name, typeParameters, parameters, returnType, returnRef, expression, "internal");
 }
 
 function nativeArgumentTypes(binders: readonly TargetTypeParameter[], arguments_: readonly Type[]): ReadonlyMap<string, Type> | null {
