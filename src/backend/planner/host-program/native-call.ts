@@ -46,6 +46,10 @@ type ForwardingScope = {
   readonly qualify: (name: string) => Extract<CsharpExpression, { readonly kind: "SimpleMemberAccessExpression" }>;
 };
 
+function nativeStorageType(index: Index, type: Type, nominal: SelectedNominalOf): CsharpTypeNode | null {
+  return scalarType(index.types, type, term => nominal(term)?.type ?? null);
+}
+
 function nativeBindings(bindings: Decision["bindings"], receiver: Type | null, instance: SelectedNominal | null): boolean {
   if (bindings.classBindings.length !== (instance?.source.arguments.length ?? 0) || bindings.capturedBindings.length !== 0) return false;
   if (receiver === null) return bindings.selfBindings.length === 0;
@@ -64,7 +68,7 @@ function methodArguments(index: Index, decision: Decision, nominal: SelectedNomi
   for (const binder of binders) {
     const binding = actual.get(binder.declaration);
     if (binding?.kind !== "bound") return null;
-    const syntax = scalarType(index.types, binding.type, nominal);
+    const syntax = nativeStorageType(index, binding.type, nominal);
     if (syntax === null) return null;
     result.push({ type: binding.type, syntax });
   }
@@ -77,7 +81,7 @@ function sameScalar(index: Index, source: Type, native: TargetTypeRef, nominal: 
   const term = index.types.terms[source];
   if (term?.kind === "declared") return matchesNativeNominal(nominal(term), native, matches);
   if (term?.kind === "array") return native.kind === "array" && (native.rank ?? 1) === 1 && matches(term.element, native.element);
-  let emitted = scalarType(index.types, source, nominal);
+  let emitted = nativeStorageType(index, source, nominal);
   let required = csharpTypeFromTargetTypeRef(native, undefined);
   if (emitted?.kind === "NullableType" && required?.kind === "NullableType") {
     emitted = emitted.inner;
@@ -94,7 +98,7 @@ function matchesNativeValue(index: Index, source: Type, native: TargetTypeRef, r
   const element = getCsharpNullableElementTargetType(native);
   const nominal = element ?? native;
   if ((offered?.kind === "optional") !== (element !== undefined) || nominal.kind !== "target-named"
-    || callable.calls.length !== 1 || callable.constructs.length !== 0 || scalarType(index.types, source, nominalOf) === null) return false;
+    || callable.calls.length !== 1 || callable.constructs.length !== 0 || nativeStorageType(index, source, nominalOf) === null) return false;
   const [endpoint] = callable.calls;
   const signature = endpoint === undefined ? undefined : index.types.signatures[endpoint];
   if (signature?.kind !== "call") return false;
@@ -177,7 +181,7 @@ export function selectedNativeMembers(index: Index, reflectionOf: ReflectionOf,
       if (member === null || member.csharpReturnPassing !== undefined) return null;
       const receiver = instance !== null ? null : member.declaringType === undefined ? undefined : csharpQualifiedStaticOwner(member.declaringType);
       const name = tryCsharpIdentifier(member.targetName);
-      const discarded = !writing && call.destination === null ? scalarType(index.types, value, nominal) : null;
+      const discarded = !writing && call.destination === null ? nativeStorageType(index, value, nominal) : null;
       if (name === undefined || receiver === undefined || !writing && call.destination === null && discarded === null) return null;
       return { kind: "member", receiver, name, discarded, invocation: writing
         ? { operation: "property-set", valueParameterIndex: 0 } : { operation: "property-get" } };
@@ -329,7 +333,7 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
       if (peer) {
         const typeArguments: CsharpTypeNode[] = [];
         for (const argument of instance.source.arguments) {
-          const syntax = scalarType(index.types, argument, nominal);
+          const syntax = nativeStorageType(index, argument, nominal);
           if (syntax === null) return null;
           typeArguments.push(syntax);
         }
@@ -434,7 +438,7 @@ function selectedStaticAdapter(index: Index, body: Body, call: Call, signature: 
     if (receiver === undefined) return null;
     if (invocation.operation === "property-set") return invocation.valueParameterIndex === 0
       ? { kind: "member", receiver, name: method, discarded: null, invocation: { operation: "property-set", valueParameterIndex: 0 } } : null;
-    const discarded = call.destination === null ? scalarType(index.types, signature.result, nominal) : null;
+    const discarded = call.destination === null ? nativeStorageType(index, signature.result, nominal) : null;
     return invocation.valueParameterIndex !== undefined || call.destination === null && discarded === null ? null
       : { kind: "member", receiver, name: method, discarded, invocation: { operation: "property-get" } };
   }
@@ -544,7 +548,7 @@ function nativeDefaults(index: Index, call: Call, signature: Signature, member: 
     const formal = signature.parameters[position];
     const target = parameterAt(position);
     if (selected?.kind !== "native-default" || selected.parameter !== position || formal?.type !== selected.type || target === undefined) return null;
-    const type = target.type.kind === "type-parameter" ? scalarType(index.types, formal.type, nominal)
+    const type = target.type.kind === "type-parameter" ? nativeStorageType(index, formal.type, nominal)
       : csharpTypeFromTargetTypeRef(target.type, undefined);
     const expression = type == null ? undefined : nativeDefaultExpression(target, type);
     if (expression === undefined) return null;

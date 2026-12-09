@@ -1,0 +1,105 @@
+import type { HostProgram } from "@tsonic/host";
+import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
+import type { CsharpModifier, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+
+type Chapter = Extract<HostProgram["modules"][number]["tree"], { readonly kind: "ready-root" }>;
+type Statement = Extract<Chapter["root"]["statements"]["nodes"][number], { readonly kind: "ready-statement" }>["node"];
+type Class = Extract<Statement, { readonly kind: "ClassDeclaration" }>;
+type Field = Extract<Class["members"]["nodes"][number], { readonly kind: "PropertyDeclaration" }>;
+type Method = Extract<Class["members"]["nodes"][number], { readonly kind: "MethodDeclaration" }>;
+type Nominal = Extract<HostProgram["index"]["types"]["terms"][number], { readonly kind: "declared" }>;
+type Definition = Nominal["definition"];
+type Access = "public" | "protected" | "private";
+
+export interface AuthoredClassField {
+  readonly name: string;
+  readonly node: Field["id"];
+  readonly storage: Field["tsonic"]["storage"];
+  readonly modifiers: readonly CsharpModifier[];
+}
+
+export type AuthoredClassMethod =
+  | { readonly kind: "constructor"; readonly access: Access }
+  | { readonly kind: "method"; readonly name: string; readonly access: Access };
+
+type AllocateClassName = (stem: string, memberNames: ReadonlySet<string>) => string;
+
+export interface AuthoredClass {
+  readonly name: string;
+  readonly type: CsharpTypeNode;
+  readonly fields: ReadonlyMap<Definition, AuthoredClassField>;
+  readonly methods: ReadonlyMap<Definition, AuthoredClassMethod>;
+  readonly explicitConstructor: boolean;
+}
+
+function access(node: Pick<Field | Method, "modifiers">): Access {
+  for (const modifier of node.modifiers?.nodes ?? []) {
+    if (modifier.kind === "PrivateKeyword") return "private";
+    if (modifier.kind === "ProtectedKeyword") return "protected";
+  }
+  return "public";
+}
+
+function selectedClass(declaration: Class, originalName: string, allocate: AllocateClassName,
+  qualify: (name: string) => CsharpTypeNode): AuthoredClass | null {
+  const fields = new Map<Definition, AuthoredClassField>();
+  const methods = new Map<Definition, AuthoredClassMethod>();
+  const memberNames = new Set<string>();
+  let explicitConstructor = false;
+  for (const member of declaration.members.nodes) {
+    if (member.kind === "SemicolonClassElement") continue;
+    if (member.modifiers?.nodes.some(modifier => modifier.kind === "StaticKeyword"
+      || modifier.kind === "AbstractKeyword" || modifier.kind === "DeclareKeyword") === true) return null;
+    if (member.kind === "PropertyDeclaration") {
+      const field = member.name.kind === "Identifier" ? tryCsharpIdentifier(member.name.text) : undefined;
+      if (field === undefined || member.tsonic.initializer !== null || member.postfixToken?.kind === "QuestionToken") return null;
+      const modifiers: CsharpModifier[] = [access(member)];
+      if (member.modifiers?.nodes.some(modifier => modifier.kind === "ReadonlyKeyword") === true) modifiers.push("readonly");
+      fields.set(member.tsonic.definition, { name: field, node: member.id, storage: member.tsonic.storage, modifiers });
+      memberNames.add(field);
+      continue;
+    }
+    if (member.kind === "Constructor") {
+      if (member.body === null) continue;
+      explicitConstructor = true;
+      methods.set(member.tsonic.definition, { kind: "constructor", access: access(member) });
+      for (const parameter of member.parameters.nodes) {
+        if (parameter.tsonic.receiverField === undefined) continue;
+        const field = parameter.name.kind === "Identifier" ? tryCsharpIdentifier(parameter.name.text) : undefined;
+        if (field === undefined) return null;
+        const modifiers: CsharpModifier[] = [access(parameter)];
+        if (parameter.modifiers?.nodes.some(modifier => modifier.kind === "ReadonlyKeyword") === true) modifiers.push("readonly");
+        fields.set(parameter.tsonic.declaration, { name: field, node: parameter.id, storage: parameter.tsonic.storage, modifiers });
+        memberNames.add(field);
+      }
+      continue;
+    }
+    if (member.kind !== "MethodDeclaration" || member.typeParameters !== null || member.name.kind !== "Identifier") return null;
+    if (member.body === null) continue;
+    const method = tryCsharpIdentifier(member.name.text);
+    if (method === undefined) return null;
+    methods.set(member.tsonic.definition, { kind: "method", name: method, access: access(member) });
+    memberNames.add(method);
+  }
+  const name = allocate(originalName, memberNames);
+  return { name, type: qualify(name), fields, methods, explicitConstructor };
+}
+
+export function prepareAuthoredClasses(program: HostProgram, allocate: AllocateClassName,
+  qualify: (name: string) => CsharpTypeNode): ReadonlyMap<Definition, AuthoredClass | null> {
+  const result = new Map<Definition, AuthoredClass | null>();
+  for (const module of program.modules) {
+    if (module.tree.kind !== "ready-root") continue;
+    for (const slot of module.tree.root.statements.nodes) {
+      if (slot.kind !== "ready-statement" || slot.node.kind !== "ClassDeclaration") continue;
+      const declaration = slot.node;
+      const original = declaration.name === null ? undefined : tryCsharpIdentifier(declaration.name.text);
+      if (original === undefined || declaration.tsonic.parameters.length !== 0 || declaration.tsonic.heritage.length !== 0) {
+        result.set(declaration.tsonic.definition, null);
+        continue;
+      }
+      result.set(declaration.tsonic.definition, selectedClass(declaration, original, allocate, qualify));
+    }
+  }
+  return result;
+}

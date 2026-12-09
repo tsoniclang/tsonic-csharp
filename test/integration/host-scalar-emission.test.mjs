@@ -1991,6 +1991,39 @@ export function wideUnsigned():ulong { return 18446744073709551615n; }`;
     "127:255:32767:65535:4294967295:9223372036854775807:18446744073709551615");
 });
 
+test("authored classes use native allocation, constructor fields and the selected instance slot", async () => {
+  const source = `
+class Box { constructor(readonly flag:boolean) {} read():boolean { return this.flag; } }
+class Inverter { constructor(readonly flag:boolean) {} read():boolean { return !this.flag; } }
+class Fieldless { read(flag:boolean):boolean { return flag; } }
+export function direct(flag:boolean):boolean { return new Box(flag).read(); }
+export function inverted(flag:boolean):boolean { return new Inverter(flag).read(); }
+export function plain(flag:boolean):boolean { return new Fieldless().read(flag); }`;
+  const result = await compileSource(source, ["direct", "inverted", "plain"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  for (const name of ["Box", "Inverter", "Fieldless"]) {
+    assert.ok(artifact.text.includes(`class ${name}`), name);
+    assert.equal([...artifact.text.matchAll(new RegExp(`new global::${name}\\(`, "gu"))].length, 1, name);
+  }
+  assert.match(artifact.text, /readonly bool flag;/u);
+  assert.match(artifact.text, /this\.flag = local\d+;/u);
+  assert.match(artifact.text, /\.read\(/u);
+  assert.equal(runNative(artifact,
+    'System.Console.Write($"{Module.direct(true)}:{Module.direct(false)}:{Module.inverted(true)}:{Module.plain(false)}");'),
+    "True:False:False:False");
+});
+
+test("an authored method can keep its name when it also names its declaring source class", async () => {
+  const result = await compileSource(`
+class Stamp { Stamp(flag:boolean):boolean { return !flag; } }
+export function runName(flag:boolean):boolean { return new Stamp().Stamp(flag); }`, ["runName"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /bool Stamp\(/u);
+  assert.equal(runNative(artifact, 'System.Console.Write(Module.runName(false));'), "True");
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
@@ -3729,6 +3762,26 @@ export function step(): void { Console.WriteLine("step"); }` };
   const invalid = await compileReflectedSource(source + "\nunresolved;", ["Main"], () =>
     assert.fail("an invalid entry source must not emit or invoke dotnet"), [], { options, sources });
   assert.deepEqual(invalid.diagnostics.map(row => row.code.rendered), ["TS2304"]);
+});
+
+test("an authored class cannot capture the generated executable entry type", async () => {
+  const source = `
+import { Console } from "@tsonic/dotnet/System.js";
+class TsonicEntrypoint { ready(flag:boolean):boolean { return !flag; } }
+if (new TsonicEntrypoint().ready(false)) { Console.WriteLine("selected"); }`;
+  const options = { kind: "record", fields: [["assemblyName", "NamedExecutable"], ["outputType", "Exe"]] };
+  const result = await compileReflectedSource(source, [], emitScalarTarget, [], { options });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [sourceFile, projectFile] = result.value.artifacts;
+  assert.match(projectFile.text, /<StartupObject>TsonicEntrypoint<\/StartupObject>/u);
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "selected-executable-name-"));
+  writeReturnedArtifacts(project, result.value.artifacts);
+  const output = execFileSync("dotnet", ["run", "--project", projectFile.path, "--configuration", "Release", "--disable-build-servers"],
+    { cwd: project, encoding: "utf8", env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" } }).trim();
+  assert.equal(output, "selected");
+  assert.match(sourceFile.text, /new global::TsonicEntrypoint_1\(\)/u);
 });
 
 test("the admitted C# namespace qualifies generated declarations and every selected use", async () => {
