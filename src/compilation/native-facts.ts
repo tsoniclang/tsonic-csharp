@@ -13,8 +13,9 @@ export function csharpNativeFacts(addressWidth: 32 | 64 | null): HostAnalysisInp
     arrayIteration: "indexed",
     stringIteration: "utf16-code-points",
     arrayConstruction: { kind: "exact-length", extentFailure: "unwind", rangeCopy: "contiguous" },
-    nativeIntegerWidths: addressWidth === null ? [] : [
-      { carrier: "native-int", bits: addressWidth }, { carrier: "native-uint", bits: addressWidth },
+    nativeIntegerWidths: [
+      { carrier: "native-int", bits: addressWidth ?? { minimum: 32 } },
+      { carrier: "native-uint", bits: addressWidth ?? { minimum: 32 } },
     ],
     floatingFormats: [
       { carrier: "float64", interchange: "ieee754-binary64", nanSignObservable: true, nanPayloadObservable: true, signalingNaNObservable: true },

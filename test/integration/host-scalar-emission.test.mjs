@@ -1916,6 +1916,26 @@ export function unsignedValue():nuint { return 4294967297; }`;
   assert.doesNotMatch(smallArtifact.text, /unchecked/u);
 });
 
+test("portable C# selects authored native integers without pretending to know the platform width", async () => {
+  const imports = 'import type { nint, nuint } from "@tsonic/csharp/types.js";';
+  const portable = await compileSource(`${imports}
+export function signedValue():nint { return 2147483647; }
+export function unsignedValue():nuint { return 4294967295; }`, ["signedValue", "unsignedValue"], emitScalarTarget);
+  assert.equal(portable.kind, "ok", portable.diagnostics[0]?.message);
+  const artifact = portable.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /\(nint\)2147483647L/u);
+  assert.match(artifact.text, /\(nuint\)4294967295UL/u);
+  assert.doesNotMatch(artifact.text, /unchecked/u);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.signedValue()}:{Module.unsignedValue()}");'), "2147483647:4294967295");
+
+  for (const [carrier, value] of [["nint", "2147483648"], ["nuint", "4294967296"]]) {
+    const refused = await compileSource(`${imports} export function large():${carrier} { return ${value}; }`, ["large"],
+      () => assert.fail("A value outside the admitted portable domain reached emission."));
+    assert.equal(refused.kind, "refused");
+    assert.deepEqual(refused.diagnostics.map(row => row.code.rendered), ["TSONIC_INCOMPATIBLE_NATIVE_FLOW"]);
+  }
+});
+
 test("C# emits selected whole-domain integer to binary64 conversions", async () => {
   const source = `import type { uint } from "@tsonic/csharp/types.js";
 export function signed(value:int):number { return value; }
