@@ -32,6 +32,7 @@ type Origin = MirBlock["origin"];
 
 export interface ScalarBodyNames {
   readonly type: (type: Type) => CsharpTypeNode | null;
+  readonly layoutValue: (constant: MirConstant["id"]) => bigint | undefined;
   readonly taskCompletion: (type: Type) => Type | undefined;
   readonly field: (projection: Extract<Extract<MirPlace["base"], { readonly kind: "place" }>["projection"],
     { readonly kind: "field" }>, receiver: Type, storage: Type) => string | null;
@@ -247,7 +248,13 @@ export function returnedLocationLocal(body: MirBody, destination: Call["destinat
 function operandOf(body: MirBody, types: Types, names: ScalarAccess, operand: MirOperand): CsharpExpression | null {
   if (operand.kind === "place") return placeOf(body, types, names, operand.place, "read");
   const row = body.constants[operand.constant];
-  return row === undefined ? null : constant(types, row);
+  if (row === undefined) return null;
+  if (row.value.kind !== "observation") return constant(types, row);
+  const selected = names.layoutValue(row.id);
+  if (selected === undefined) return null;
+  const carrier = scalarTypeSpelling(types, row.type);
+  return carrier === "double" ? { kind: "NumericLiteralExpression", value: selected.toString(), suffix: "D" }
+    : integerLiteral(carrier, selected);
 }
 
 function savedIterationOperand(body: MirBody, operand: MirOperand, type: Type): boolean {

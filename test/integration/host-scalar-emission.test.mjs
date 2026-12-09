@@ -1810,6 +1810,33 @@ export function read(): Task { return Task.CompletedTask; }`;
   assert.equal(runNative(artifact, "System.Console.Write(Module.read().IsCompletedSuccessfully);"), "True");
 });
 
+test("selected layout operands use the Host's completed values without runtime layout queries", async () => {
+  const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
+  const { layoutInput } = await import(fixtureFiles("front/layout-input.mjs"));
+  const fixture = await loadFrontFixture();
+  const { create } = layoutInput(fixture);
+  const input = create(`
+const narrow = make<boolean>({ datalayout: Abi, bytesize: 4, bytealignment: 4, stride: 4, fields: [] });
+const wide = make<boolean>({ datalayout: Abi, bytesize: 8, bytealignment: 8, stride: 8, fields: [] });
+export function match(expectNarrow:number, expectWide:number):boolean {
+  return measure(narrow) === expectNarrow && measure(wide) === expectWide;
+}`);
+  const result = compileCsharpInput(fixture, selectedPaths, { ...input, snapshot: { ...input.snapshot,
+    selection: nativeSelection(defaultOptions), contributions: { ...input.snapshot.contributions,
+      externalEntries: [{ module: input.snapshot.entryPoint, name: "match" }] } } }, (program, options, target) => {
+    const chapter = program.modules.find(row => row.module === input.snapshot.entryPoint);
+    const body = chapter.bodies.find(row => row.kind === "selected" && row.layoutValues !== null);
+    assert.deepEqual(body.layoutValues.map(row => row.value).sort((left, right) => Number(left - right)), [4n, 8n]);
+    assert.ok(body.layoutValues.every(row => body.mir.constants[row.constant].value.kind === "observation"));
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /4D/u);
+  assert.match(artifact.text, /8D/u);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.match(4, 8)}:{Module.match(8, 4)}");'), "True:False");
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });

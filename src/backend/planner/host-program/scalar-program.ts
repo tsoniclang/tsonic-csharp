@@ -161,6 +161,21 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     };
     return planScalarBody(body.mir, entry, signature, index.types, body.tir.asynchronous, {
       type: tasks.type,
+      layoutValue(constant) {
+        const values = body.layoutValues;
+        if (values === null) return undefined;
+        let first = 0;
+        let end = values.length;
+        while (first < end) {
+          const middle = Math.floor((first + end) / 2);
+          const row = values[middle];
+          if (row === undefined) return undefined;
+          if (row.constant === constant) return row.value;
+          if (row.constant < constant) first = middle + 1;
+          else end = middle;
+        }
+        return undefined;
+      },
       taskCompletion: tasks.completion,
       field: native.field,
       staticField(definition) {
