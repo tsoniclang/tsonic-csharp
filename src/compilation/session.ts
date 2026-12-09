@@ -86,7 +86,7 @@ export function createCsharpCompilationSession(
   ]);
   const relationResolver = createCsharpProviderRelationResolver({
     providers,
-    providerPolicies: capabilityContributions.providerPolicies,
+    providerPolicies: capabilityContributions.providerPolicies.map(row => row.policy),
   });
   let state: CsharpCompilationSessionState = "created";
   return Object.freeze({

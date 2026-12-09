@@ -44,7 +44,7 @@ interface OwnedDotnetContribution {
 
 export interface CollectedCsharpCapabilityContributions {
   readonly dotnetProviders: readonly OwnedDotnetContribution[];
-  readonly providerPolicies: readonly CsharpProviderPolicyContribution[];
+  readonly providerPolicies: readonly { readonly capabilityId: string; readonly policy: CsharpProviderPolicyContribution }[];
   readonly binaryExecutionDriver?: CsharpProviderBinaryExecutionDriver;
 }
 
@@ -64,7 +64,7 @@ export function collectCsharpCapabilityContributions(
   capabilities: Iterable<SelectedCsharpContributions>,
 ): CollectedCsharpCapabilityContributions {
   const dotnetProviders: OwnedDotnetContribution[] = [];
-  const providerPolicies: CsharpProviderPolicyContribution[] = [];
+  const providerPolicies: { readonly capabilityId: string; readonly policy: CsharpProviderPolicyContribution }[] = [];
   const binaryExecutionDrivers: CsharpProviderBinaryExecutionDriver[] = [];
   for (const capability of capabilities) {
     for (const contribution of capability.contributions) {
@@ -83,7 +83,7 @@ export function collectCsharpCapabilityContributions(
           capability.moduleOwnership,
           contribution,
         );
-        providerPolicies.push(policy);
+        providerPolicies.push({ capabilityId: capability.capabilityId, policy });
         if (policy.binaryExecutionDriver !== undefined) {
           binaryExecutionDrivers.push(policy.binaryExecutionDriver);
         }

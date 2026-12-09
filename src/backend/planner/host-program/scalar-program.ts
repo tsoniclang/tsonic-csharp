@@ -5,6 +5,7 @@ import type { ExtensionDiagnostic } from "@tsonic/tsts";
 import type { CsharpClassDeclaration, CsharpCompilationUnit, CsharpExpression, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
 import type { CsharpTargetBinaryExecutionDriver } from "../../../target-model/types/model.js";
+import type { SelectedSignaturePolicyOf } from "../../../providers/relations/selected-signatures.js";
 import type { DotnetReflectionTypeDataProvider } from "../../../providers/native/reflection/provider.js";
 import { binaryExecutionDriverStatement } from "../program/binary-driver.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
@@ -41,7 +42,7 @@ function available(stem: string, used: Set<string>): string {
 }
 
 export function planScalarProgram(program: HostProgram, reflectionOf: ReflectionOf,
-  namespace: string | null, entryMode: EntryMode): ScalarProgramPlan {
+  directSignatureOf: SelectedSignaturePolicyOf, namespace: string | null, entryMode: EntryMode): ScalarProgramPlan {
   const { index } = program;
   const selectedModules = new Set<HostProgram["modules"][number]["module"]>();
   const ready = new Map<string, Body>();
@@ -112,9 +113,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const rejected = (failure: Rejected): ScalarProgramPlan => referenceFailure === undefined
     ? failure : { kind: "provider-refused", origin: failure.origin, diagnostic: referenceFailure };
   const nominal = selectedNativeNominals(index, reflectionOf, admitReferences, (type, selected) => scalarType(index.types, type, selected));
-  const native = selectedNativeMembers(index, reflectionOf, nominal, {
+  const native = selectedNativeMembers(index, reflectionOf, directSignatureOf, nominal, {
     newName: () => available("native", used), qualify: member,
-  }, admitReferences);
+  }, admitReferences, diagnostic => { referenceFailure ??= diagnostic; });
   const candidates = new Map<string, ReadonlyMap<number, Candidate>>();
   for (const [identity, body] of ready) {
     const exterior = exposed.get(identity);

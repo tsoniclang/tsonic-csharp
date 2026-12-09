@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import test from "node:test";
+import { TstsSourceProviderContractVersion } from "@tsonic/tsts";
+import { loadSelectedCsharpTarget } from "../../dist/backend/selected-program.js";
+import { compileCsharpSession, csharpPackageInput, csharpPackageRoot } from "../helpers/native-source-package.mjs";
+
+const repo = fileURLToPath(new URL("../../", import.meta.url));
+const host = resolve(repo, process.env.TSONIC_ROOT ?? "../tsonic");
+
+test("installed policy selects the actual checked signature, not a peer with the same ABI", async () => {
+  const { loadFrontFixture } = await import(pathToFileURL(resolve(host, "test/host-units/fixtures/front/checked-module.mjs")));
+  const { analysisLimits } = await import(pathToFileURL(resolve(host, "test/host-units/fixtures/front/analysis-input.mjs")));
+  const fixture = await loadFrontFixture();
+  const root = mkdtempSync(resolve(repo, ".temp/selected-policy-"));
+  try {
+    const packageName = "@fixture/policy";
+    const packageRoot = resolve(root, "node_modules", packageName);
+    const entry = resolve(packageRoot, "entry.js");
+    mkdirSync(packageRoot, { recursive: true });
+    writeFileSync(resolve(packageRoot, "package.json"), JSON.stringify({ name: packageName, version: "1.0.0", type: "module",
+      exports: "./entry.js", tsonic: { kind: "plugin", contractVersion: 1, entry: "." } }));
+    writeFileSync(entry, `import { createCsharpProviderPackage, csharpProviderPolicyContribution } from ${JSON.stringify(import.meta.resolve("@tsonic/target-csharp/provider"))};
+      const providerId = "fixture.policy";
+      const providerVersion = "1.0.0";
+      const moduleSpecifier = "@fixture/policy";
+      const providerModuleId = "policy-model";
+      const identity = (exportId, exportName = exportId) => ({
+        kind: "signature", providerId, providerVersion, providerModuleId, moduleSpecifier, exportId, exportName, signatureId: exportId + ".call"
+      });
+      const declaration = name => ({ id: name, name, kind: "function",
+        signatures: [{ id: name + ".call", returnType: { kind: "boolean" }, parameters: [{ name: "value", type: { kind: "boolean" } }] }] });
+      const declaringType = { kind: "target-named", id: "PolicyFixture.Ops", csharpRender: { kind: "named", namespace: ["PolicyFixture"], name: "Ops" } };
+      const nativeBool = { kind: "source-primitive", name: "bool" };
+      const relation = (name, targetName) => ({ kind: "signature", source: identity(name),
+        targetBinding: { target: "csharp", kind: "class", id: declaringType.id, sourceName: "Ops", targetName: "Ops", csharpType: declaringType },
+        targetMember: { kind: "method", id: declaringType.id + "." + targetName, declaringType, static: true, sourceName: name, targetName,
+          parameters: [{ name: "value", type: nativeBool, passingMode: "by-value" }], returnType: nativeBool },
+        receiver: { kind: "none" }, parameters: [{ sourceParameterIndex: 0, targetParameterIndex: 0, sourcePassingMode: "by-value",
+          targetPassingMode: "by-value", sourceAcceptsOmission: false, targetAcceptsOmission: false, sourceRest: false, targetParamsArray: false }],
+        bindingTypeParameters: [], methodTypeParameters: [], invocationTypeParameters: [],
+        bindingTypeArgumentSource: "selected-operation-type-arguments", selectedTypeParameterCount: 0 });
+      const diagnostic = { extensionId: providerId, extensionCode: "POLICY_OPERATION_REFUSED", numericCode: 9380123, category: "error", message: "The selected policy refuses this operation." };
+      export function createTsonicPlugin() {
+        return createCsharpProviderPackage({ id: moduleSpecifier, displayName: "Selected policy", providerIdentity: { id: providerId, version: providerVersion,
+          extensionContractVersion: ${JSON.stringify(TstsSourceProviderContractVersion)} },
+          modules: [{ moduleSpecifier, providerModuleId, getExports: () => ["keep", "flip", "refused"].map(declaration) }],
+          moduleSpecifiers: [{ moduleSpecifier, canonicalModuleSpecifier: moduleSpecifier }],
+          virtualDeclarationFileName: () => "tsts-provider://policy/operations.d.ts", moduleDiagnostic: () => diagnostic,
+          createPolicy: () => csharpProviderPolicyContribution(providerId, providerVersion, [relation("keep", "Same"), relation("flip", "Opposite")], [
+            { source: identity("refused"), diagnostic }, { source: identity("flip", "not_the_issued_name"), diagnostic },
+          ]),
+          runtime: { artifacts: [{ kind: "source", path: "PolicyOps.cs", text: 'namespace PolicyFixture; public static class Ops { public static bool Same(bool x) => x; public static bool Opposite(bool x) => !x; }' }] }
+        });
+      }`);
+    const request = { package: fixture.packageOf(packageRoot), packageName, packageRoot, entry };
+    const loaded = await loadSelectedCsharpTarget([request]);
+    assert.equal(loaded.kind, "ok", loaded.diagnostics[0]?.message);
+    const selection = { providerId: "csharp-provider", capabilityIds: [packageName], surfaceIds: [],
+      target: { id: "csharp", surfaces: [], options: { kind: "record", fields: [["assemblyName", "Policy"]] } } };
+    const paths = { projectDirectory: repo, targetOutputRoot: resolve(root, "generated"), cacheRoot: resolve(repo, ".temp/selected-cache") };
+    const compile = (source, entries) => compileCsharpSession({ limits: analysisLimits(), targetModule: fixture.packageOf(csharpPackageRoot),
+      capabilityModules: [request.package], selection }, paths, target => {
+      const { declarationProviders, semanticModules, requiredProviderModules, extensions } = target.checker;
+      const snapshot = fixture.projectSnapshot({ libraries: [], sourceFiles: { "main.ts": source },
+        providerPackages: [csharpPackageInput(target.declarations), { root: packageRoot, name: packageName, version: "1.0.0", pluginEntry: entry }],
+        declarationProviders, semanticModules, requiredProviderModules, safetyProviders: target.safetyProviders,
+        externalEntries: entries.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })) });
+      return { snapshot: { ...snapshot, nativeFacts: target.nativeFacts }, extensions };
+    }, (program, options, target) => target.handoff(program, options), loaded.value);
+    const wrong = 'import { refused } from "@fixture/policy"; export function test(value:boolean) { return refused(value); }';
+    const refusal = compile(wrong, ["test"]);
+    assert.equal(refusal.kind, "refused");
+    assert.equal(refusal.diagnostics[0].code.extensionCode, "POLICY_OPERATION_REFUSED", refusal.diagnostics[0].message);
+    assert.equal(refusal.diagnostics[0].source, "fixture.policy");
+    assert.equal(refusal.diagnostics[0].site.origin.start, wrong.indexOf("refused(value)"));
+    const accepted = compile('import { keep, flip } from "@fixture/policy"; export function first(value:boolean) { return keep(value); } export function second(value:boolean) { return flip(value); }', ["first", "second"]);
+    assert.equal(accepted.kind, "ok", accepted.diagnostics[0]?.message);
+    const emitted = resolve(root, "emitted");
+    for (const artifact of accepted.value.artifacts) {
+      const path = resolve(emitted, artifact.path);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, artifact.text);
+    }
+    const runner = resolve(root, "runner");
+    mkdirSync(runner);
+    writeFileSync(resolve(runner, "Runner.csproj"), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><ProjectReference Include="../emitted/Policy.csproj" /></ItemGroup></Project>');
+    writeFileSync(resolve(runner, "Program.cs"), 'System.Console.Write($"{Module.first(true)}:{Module.second(true)}");');
+    assert.equal(execFileSync("dotnet", ["run", "--project", "Runner.csproj", "--disable-build-servers"],
+      { cwd: runner, encoding: "utf8" }), "True:False");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

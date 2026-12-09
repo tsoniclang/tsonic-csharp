@@ -6,6 +6,8 @@ import type { CollectedCsharpCapabilityContributions } from "../providers/native
 import type { createCsharpProviderPackage } from "../providers/packages/package.js";
 import type { CsharpRuntimeReference } from "../target-model/project/runtime.js";
 import type { SourceDeclarationProvider } from "@tsonic/tsts";
+import { bindDirectSignaturePolicy } from "../providers/relations/selected-signatures.js";
+import type { SelectedSignaturePolicyOf } from "../providers/relations/selected-signatures.js";
 
 type DirectPackage = ReturnType<typeof createCsharpProviderPackage>;
 interface ProviderPackage {
@@ -33,6 +35,7 @@ interface CapabilityInputs {
   readonly requiredProviderModules: PreparedAnalysisSnapshot["contributions"]["requiredProviderModules"];
   readonly references: readonly CsharpRuntimeReference[];
   readonly artifacts: TargetArtifacts["artifacts"];
+  readonly directSignatureOf: SelectedSignaturePolicyOf;
 }
 
 function invalid(message: string): Extract<Result<never>, { kind: "refused" }> {
@@ -91,6 +94,7 @@ export function selectedProviderInputs(packages: readonly SelectedProviderPackag
   const requiredProviderModules = [];
   const references = [];
   const artifacts = [];
+  const signaturePolicies = new Map<string, SelectedSignaturePolicyOf>();
   try {
     const context = Object.freeze({ selectedSurfaceIds: Object.freeze([...selection.surfaceIds]) });
     function* targetContributions() {
@@ -104,9 +108,21 @@ export function selectedProviderInputs(packages: readonly SelectedProviderPackag
       if (inputs !== undefined && Object.keys(inputs).some(key => key !== "declarationProviders"))
         return invalid(`Capability '${plugin.id}' supplied source inputs other than its direct declaration provider.`);
       const providers = inputs?.declarationProviders;
-      const provider = providers?.[0];
+      let provider = providers?.[0];
       if (inputs !== undefined && (providers?.length !== 1 || provider === undefined))
         return invalid(`Capability '${plugin.id}' did not supply its package declaration provider.`);
+      if (provider !== undefined) {
+        const { id, version } = provider.identity;
+        const policies = target.providerPolicies.filter(row => row.capabilityId === plugin.id
+          && row.policy.providerId === id && row.policy.providerVersion === version
+          && (row.policy.relations.some(relation => relation.kind === "signature" && relation.source.memberId === undefined)
+            || row.policy.rejections.some(rejection => rejection.source.kind === "signature" && rejection.source.memberId === undefined)));
+        if (policies.length !== 0) {
+          const selected = bindDirectSignaturePolicy(provider, policies.map(row => row.policy));
+          provider = selected.provider;
+          signaturePolicies.set(JSON.stringify([id, version]), selected.signatureOf);
+        }
+      }
       declarations.push({ provider: provider ?? null, reference, capabilityId: plugin.id });
       for (const { specifierPrefix, message } of plugin.moduleOwnership) {
         const native = target.dotnetProviders.find(row => row.capabilityId === plugin.id && row.contribution.moduleSpecifierPolicy.modulePrefix === specifierPrefix);
@@ -119,7 +135,8 @@ export function selectedProviderInputs(packages: readonly SelectedProviderPackag
         for (const item of runtime.artifacts ?? []) artifacts.push(item);
       }
     }
-    return { kind: "ok", diagnostics: [], value: { declarations, requiredProviderModules, references, artifacts, target } };
+    return { kind: "ok", diagnostics: [], value: { declarations, requiredProviderModules, references, artifacts, target,
+      directSignatureOf: identity => signaturePolicies.get(JSON.stringify([identity.module.providerId, identity.module.providerVersion]))?.(identity) } };
   } catch (error) {
     if (!(error instanceof Error)) throw error;
     return invalid(error.message);

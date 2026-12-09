@@ -132,7 +132,7 @@ function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, packages:
   const handoff: TargetHandoff = (program, configured) => {
     if (closed) return refuseCsharp(invalidOption, "The C# session is closed.", null);
     if (configured !== options) return refuseCsharp(invalidOption, "The handoff options do not belong to this C# session.", null);
-    const plan = planScalarProgram(program, reflectionOf, namespace,
+    const plan = planScalarProgram(program, reflectionOf, inputs.value.directSignatureOf, namespace,
       configuration.project.kind === "generated" && configuration.outputType === "Exe"
         ? { kind: "generated-executable", driver: inputs.value.target.binaryExecutionDriver } : { kind: "module-initialization" });
     if (plan.kind === "unsupported") return refuseCsharp(unsupported, `C# scalar emission does not support ${plan.operation}.`, plan.origin);
