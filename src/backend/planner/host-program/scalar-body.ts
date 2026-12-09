@@ -467,6 +467,12 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
       return operand === null ? refuse(end.origin, "return operand")
         : { statements: [{ kind: "ReturnStatement", expression: operand }], successors: [] };
     }
+    case "throw": {
+      if (end.unwind.kind !== "escape") return refuse(end.origin, "structured throw transfer");
+      const operand = operandOf(body, types, names, end.operand);
+      return operand === null ? refuse(end.origin, "throw operand")
+        : { statements: [{ kind: "ThrowStatement", expression: operand }], successors: [] };
+    }
     case "switch": {
       if (end.targets.length === 0) return transfer(end.otherwise);
       const [target] = end.targets;

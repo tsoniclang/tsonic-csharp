@@ -267,6 +267,28 @@ export function collect(value: number): number { GC.Collect(); return value; }`;
   assert.equal(runNative(artifact, "System.Console.Write(Module.collect(42.0));"), "42");
 });
 
+test("an escaping native throw preserves the actual exception object", async () => {
+  const source = `import type { Exception } from "@tsonic/dotnet/System.js";
+export function fail(error: Exception): void { throw error; }
+export function keep(error: Exception): Exception { return error; }`;
+  const result = await compileReflectedSource(source, ["fail", "keep"], (program, options, target) => {
+    const entry = program.index.initialization.external.find(row => row.name === "fail");
+    const body = program.modules.flatMap(module => module.bodies)
+      .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const throwing = body.mir.blocks.find(block => block.terminator.kind === "throw").terminator;
+    assert.equal(throwing.unwind.kind, "escape");
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /throw local\d+;/u);
+  assert.equal(runNative(artifact, `var original = new System.InvalidOperationException("selected");
+System.Console.Write(object.ReferenceEquals(original, Module.keep(original)) + ":");
+try { Module.fail(original); }
+catch (System.Exception error) { System.Console.Write(object.ReferenceEquals(original, error) + ":" + error.Message); }`),
+  "True:True:selected");
+});
+
 test("a reflected derived class retains its imported canonical base without an executable body", async () => {
   const source = `import { Thread } from "@tsonic/dotnet/System.Threading.js";
 export function barrier(value: number): number { Thread.MemoryBarrier(); return value; }`;
