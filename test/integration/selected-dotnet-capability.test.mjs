@@ -47,7 +47,8 @@ test("an installed .NET capability supplies the selected external nominal and me
         return issued = { kind: "target-capability", id: "@acme/contracts", targetId: "csharp", displayName: "Actual contracts",
           moduleOwnership: policies.map(policy => ({ specifierPrefix: policy.modulePrefix })),
           createTargetContributions: context => {
-            if (Reflect.set(context.selectedSurfaceIds, 0, "js")) throw Error("A capability can change the selected surfaces.");
+            if (context.selectedSurfaceIds.includes("js")) throw Error("A capability changed the selected surfaces.");
+            context.selectedSurfaceIds.push("js");
             return policies.map((moduleSpecifierPolicy, index) => ({ kind: csharpDotnetProviderContributionKind,
             providerIdentity: Object.defineProperty({ version: "1.0.0", target: "csharp", displayName: "Contracts" }, "id",
               { enumerable: true, get: once(index === 0 ? "acme.contracts.provider" : "acme.peer.provider") }),
@@ -85,6 +86,8 @@ test("an installed .NET capability supplies the selected external nominal and me
       return supplied;
     });
     assert.equal(result.kind, "ok", result.diagnostics.map(issue => issue.message).join("; "));
+    assert.deepEqual(selection.surfaceIds, []);
+    assert.deepEqual(selection.target.surfaces, []);
     assert.deepEqual(result.value.artifacts.map(row => row.kind), ["source"]);
     writeFileSync(resolve(root, "Module.cs"), result.value.artifacts[0].text);
     writeFileSync(resolve(root, "Program.cs"), 'System.Console.Write($"{Module.count(new Shared.Widget())}:{Module.other(new Shared.Widget())}");');

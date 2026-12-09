@@ -2049,6 +2049,35 @@ export function runName(flag:boolean):boolean { return new Stamp().Stamp(flag); 
   assert.equal(runNative(artifact, 'System.Console.Write(Module.runName(false));'), "True");
 });
 
+test("a field read on a fresh class instance uses its selected field and evaluates its constructor once", async () => {
+  const result = await compileReflectedSource(`
+import { Console, InvalidOperationException } from "@tsonic/dotnet/System.js";
+let entered = false;
+class Box {
+  constructor(readonly value:boolean) {
+    Console.WriteLine("Box");
+    entered = !entered;
+    if (!value) throw new InvalidOperationException();
+  }
+}
+class Peer { constructor(readonly value:boolean) {} }
+class WithDefault { readonly value:boolean = true; }
+function make(flag:boolean):Box { return new Box(flag); }
+export function read(flag:boolean):boolean { return (new Box(flag)).value; }
+export function other(flag:boolean):boolean { return new Peer(!flag).value; }
+export function returned(flag:boolean):boolean { return make(flag).value; }
+export function fromDefault():boolean { return new WithDefault().value; }
+export function after():boolean { return entered; }`, ["read", "other", "returned", "fromDefault", "after"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+System.Console.WriteLine($"{Module.read(true)}:{Module.after()}:{Module.other(true)}");
+try { Module.read(false); System.Console.Write(":returned"); }
+catch (System.InvalidOperationException) { System.Console.WriteLine($"caught:{Module.after()}"); }
+System.Console.Write($"{Module.returned(true)}:{Module.after()}:{Module.fromDefault()}");
+`), "Box\nTrue:True:False\nBox\ncaught:False\nBox\nTrue:True:True");
+});
+
 test("a selected own-constructor store keeps the authored C# field readonly", async () => {
   const result = await compileSource(`
 class Box {
