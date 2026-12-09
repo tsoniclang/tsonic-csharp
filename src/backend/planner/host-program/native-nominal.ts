@@ -20,9 +20,9 @@ export interface SelectedNominal {
 export type SelectedNominalOf = (term: Nominal) => SelectedNominal | null;
 type NativeArgumentMatch = (source: SourceType, native: TargetTypeRef) => boolean;
 
-export function selectedNativeNominals(index: Index, reflection: DotnetReflectionTypeDataProvider | null,
+export function selectedNativeNominals(index: Index, reflection: DotnetReflectionTypeDataProvider,
   admitReferences: () => boolean, render: (type: SourceType, nominal: SelectedNominalOf) => CsharpTypeNode | null): SelectedNominalOf {
-  if (reflection === null || index.nativeNominals.length === 0) return () => null;
+  if (index.nativeNominals.length === 0) return () => null;
   const provider = reflection;
   const declarations = new Map<Row["definition"], Row | null>();
   for (const row of index.nativeNominals) declarations.set(row.definition, declarations.has(row.definition) ? null : row);

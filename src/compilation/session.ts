@@ -8,9 +8,8 @@ import type {
 import type {
   TargetCompileResult,
 } from "@tsonic/target-api/artifacts";
-import { resolve } from "node:path";
+import { openCsharpReflectionInputs } from "./reflection-inputs.js";
 import {
-  createDotnetReflectionTypeDataProvider,
   createDotnetSourceDeclarationProviderSet,
   dotnetModuleSpecifierPolicy,
 } from "../providers/native/index.js";
@@ -35,7 +34,6 @@ import {
   csharpSourceProfileContributions,
 } from "../source/profiles/source-profile-declarations.js";
 import { csharpCoreRuntimeSource, csharpRuntimeSourceContributions } from "../providers/runtime/source-projects.js";
-import { resolveDotnetProviderToolchain } from "../providers/native/reflection/tool/toolchain.js";
 import { createCsharpSourceVirtualModulesProvider } from "../source/profiles/source-virtual-modules.js";
 import { csharpSourceSafetyProvider } from "../target-model/identities/source.js";
 import type { CsharpRuntimeContributions } from "../target-model/project/runtime.js";
@@ -61,23 +59,8 @@ export function createCsharpCompilationSession(
   );
   const binaryExecutionDriver =
     capabilityContributions.binaryExecutionDriver;
-  const toolchain = resolveDotnetProviderToolchain(context.projectDirectory, configuration.targetFramework);
-  const providerStorage = Object.freeze({
-    toolBuildRoot: resolve(
-      context.paths.cacheRoot,
-      "csharp/dotnet-type-provider-tool",
-    ),
-    cacheRoot: resolve(
-      context.paths.cacheRoot,
-      "csharp/dotnet-reflection",
-    ),
-  });
-  const builtInProvider = createDotnetReflectionTypeDataProvider({
-    references: configuration.reflectionReferencePaths,
-    targetFramework: configuration.targetFramework,
-    toolchain,
-    storage: providerStorage,
-  });
+  const { toolchain, storage: providerStorage, reflection: builtInProvider } =
+    openCsharpReflectionInputs(configuration, context.projectDirectory, context.paths.cacheRoot);
   const capabilityProviders = createCapabilityDotnetProviders(
     capabilityContributions,
     providerStorage,

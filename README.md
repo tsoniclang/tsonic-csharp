@@ -38,6 +38,14 @@ must supply absolute, caller-owned `storage.toolBuildRoot` and
 `storage.cacheRoot` paths. Normal Tsonic projects receive project-owned cache
 paths from the compiler and do not configure these values.
 
+In the selected C# session, `providerReferences.assemblies` and
+`providerReferences.directories` supply reflection metadata for checking
+source. They do not add links to generated projects. To both check against
+and link a DLL in a generated project, use `references.assemblies` with its
+`include` and `hintPath`. Relative paths resolve from the project directory,
+not the generated output directory. In user-owned mode the pack emits source
+without editing the native project.
+
 ## Develop this target pack
 
 The sibling Tsonic packages and runtime repositories must be available through

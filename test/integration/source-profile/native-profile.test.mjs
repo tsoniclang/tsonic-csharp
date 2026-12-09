@@ -2,14 +2,15 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { compilePreparedTarget, createCheckerExtensions } from "@tsonic/host";
+import { createCheckerExtensions } from "@tsonic/host";
 import { createCompilerSessionFromFiles, formatDiagnostics } from "@tsonic/tsts";
-import { createSelectedCsharpReceiver } from "../../../dist/backend/selected-program.js";
 import { csharpNativeFacts } from "../../../dist/compilation/native-facts.js";
 import { csharpSourceProfileContributions } from "@tsonic/target-csharp/source";
-import { csharpPackageInput, csharpPackageRoot, csharpRegistrations } from "../../helpers/native-source-package.mjs";
+import { compileCsharpInput, csharpPackageInput, csharpPackageRoot, csharpRegistrations } from "../../helpers/native-source-package.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
+const paths = { projectDirectory: repoRoot, targetOutputRoot: resolve(repoRoot, ".temp/selected-output"), cacheRoot: resolve(repoRoot, ".temp/selected-cache") };
+const receive = (program, options, target) => target.handoff(program, options);
 const profile = csharpSourceProfileContributions([]).declarations;
 
 test("C# source profile accepts CLR names and rejects JS names under noLib", () => {
@@ -44,13 +45,12 @@ test("Host checks with the selected pack's contributed native declarations, not 
       providerPackages: [csharpPackageInput()],
       externalEntries: [{ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name: "answer" }] });
     const selection = { ...snapshot.selection, providerId: "csharp-provider", target: { ...snapshot.selection.target, id: "csharp" } };
-    return compilePreparedTarget({ snapshot: { ...snapshot, selection, nativeFacts: csharpNativeFacts() },
+    return compileCsharpInput(fixture, paths, { snapshot: { ...snapshot, selection, nativeFacts: csharpNativeFacts() },
       limits, extensions: createCheckerExtensions([]) }, receive);
   };
-  const receive = createSelectedCsharpReceiver(null, { projectDirectory: "/project", targetOutputRoot: "/project/out" });
-  const accepted = run("export function answer(value: boolean): boolean { return value; }", (program, options) => {
+  const accepted = run("export function answer(value: boolean): boolean { return value; }", (program, options, target) => {
     assert.equal(program.index.modules.filter(row => row.package === owner).length, profile.length);
-    return receive(program, options);
+    return receive(program, options, target);
   });
   assert.equal(accepted.kind, "ok", accepted.diagnostics[0]?.message);
   assert.ok(accepted.value.artifacts.some(row => row.path === "Module.cs"));
@@ -76,15 +76,14 @@ test("a package reference cannot borrow an equal primitive registration from ano
     externalEntries: ["narrow", "wide"].map(name => ({ name, module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts") })) });
   const selection = { ...snapshot.selection, providerId: "csharp-provider", target: { ...snapshot.selection.target, id: "csharp" } };
   const input = { snapshot: { ...snapshot, selection, nativeFacts: csharpNativeFacts() }, limits: analysisLimits() };
-  const receive = createSelectedCsharpReceiver(null, { projectDirectory: "/project", targetOutputRoot: "/project/out" });
-  const accepted = compilePreparedTarget({ ...input, extensions: createCheckerExtensions(loaded.registrations) }, receive);
+  const accepted = compileCsharpInput(fixture, paths, { ...input, extensions: createCheckerExtensions(loaded.registrations) }, receive);
   assert.equal(accepted.kind, "ok", accepted.diagnostics[0]?.message);
   const emitted = accepted.value.artifacts.find(row => row.path === "Module.cs").text;
   assert.match(emitted, /int narrow\(int /u);
   assert.match(emitted, /double wide\(double /u);
   const crossed = loaded.registrations.map(entry => entry === loaded.primitives
     ? { ...entry, reference: { ...entry.reference, package: fixture.packageOf(peer.root) } } : entry);
-  const refused = compilePreparedTarget({ ...input, extensions: createCheckerExtensions(crossed) },
+  const refused = compileCsharpInput(fixture, paths, { ...input, extensions: createCheckerExtensions(crossed) },
     () => assert.fail("Another package's registration cannot enter emission."));
   assert.equal(refused.kind, "refused");
   assert.equal(refused.diagnostics[0].message, "Invalid project snapshot: extension-table-equality.");

@@ -4,10 +4,10 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { compilePreparedTarget, createCheckerExtensions } from "@tsonic/host";
-import { createSelectedCsharpReceiver } from "../../dist/backend/selected-program.js";
+import { createCheckerExtensions } from "@tsonic/host";
+import { withSelectedCsharpTarget } from "../../dist/backend/selected-program.js";
 import { csharpNativeFacts } from "../../dist/compilation/native-facts.js";
-import { csharpPackageInput, csharpPackageRoot, csharpRegistrations } from "../helpers/native-source-package.mjs";
+import { compileCsharpInput, compileCsharpSession, csharpPackageInput, csharpPackageRoot, csharpRegistrations } from "../helpers/native-source-package.mjs";
 import { createCsharpSourceVirtualModulesProvider } from "@tsonic/target-csharp/source";
 import { createDotnetReflectionTypeDataProvider } from "@tsonic/target-csharp/provider/dotnet";
 
@@ -16,28 +16,29 @@ const hostRoot = resolve(repoRoot, process.env.TSONIC_ROOT ?? "../tsonic");
 const fixtureFiles = name => pathToFileURL(resolve(hostRoot, "test/host-units/fixtures", name)).href;
 
 const defaultOptions = { kind: "record", fields: [] };
-const selectedPaths = { projectDirectory: repoRoot, targetOutputRoot: resolve(repoRoot, ".temp", "selected-output") };
-const emitScalarTarget = createSelectedCsharpReceiver(null, selectedPaths);
+const selectedPaths = { projectDirectory: repoRoot, targetOutputRoot: resolve(repoRoot, ".temp", "selected-output"),
+  cacheRoot: resolve(repoRoot, ".temp", "selected-cache") };
+const emitScalarTarget = (program, options, target) => target.handoff(program, options);
 
-async function compileReflectedSource(source, names, handoff, references = [], { options = defaultOptions, sources = {} } = {}) {
+async function compileReflectedSource(source, names, handoff, references = [], { options = defaultOptions, sources = {}, paths = selectedPaths } = {}) {
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { analysisLimits } = await import(fixtureFiles("front/analysis-input.mjs"));
   const fixture = await loadFrontFixture();
   const providerPackage = fixture.packageOf(csharpPackageRoot);
-  const reflection = createDotnetReflectionTypeDataProvider({ projectDirectory: repoRoot, targetFramework: "net10.0", references,
-    storage: { toolBuildRoot: resolve(repoRoot, ".temp/host-reflected-tool"), cacheRoot: resolve(repoRoot, ".temp/host-reflected-cache") } });
-  const { registrations, declarationProviders, semanticModules, safetyProviders } = csharpRegistrations(fixture, reflection);
-  const extensions = createCheckerExtensions(registrations);
   const limits = analysisLimits();
-  const snapshot = fixture.projectSnapshot({
-    sourceFiles: { "main.ts": source, ...sources },
-    libraries: [],
-    providerPackages: [csharpPackageInput()], declarationProviders, semanticModules, safetyProviders,
-    externalEntries: names.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })),
-  });
-  const selection = { ...snapshot.selection, providerId: "csharp-provider", target: { ...snapshot.selection.target, id: "csharp", options } };
-  return compilePreparedTarget({ snapshot: { ...snapshot, selection, nativeFacts: csharpNativeFacts() }, limits, extensions },
-    (program, options) => handoff(program, options, reflection, providerPackage));
+  const fields = references.length === 0 ? options.fields : [...options.fields,
+    ["providerReferences", { kind: "record", fields: [["assemblies", references.map(path => relative(paths.projectDirectory, path))]] }]];
+  const selection = { providerId: "csharp-provider", capabilityIds: [], surfaceIds: [],
+    target: { id: "csharp", surfaces: [], options: { kind: "record", fields } } };
+  return compileCsharpSession({ limits, selection, targetModule: providerPackage }, paths, target => {
+    const { registrations, declarationProviders, semanticModules, safetyProviders } = csharpRegistrations(fixture, target);
+    const snapshot = fixture.projectSnapshot({
+      sourceFiles: { "main.ts": source, ...sources }, libraries: [], providerPackages: [csharpPackageInput()],
+      declarationProviders, semanticModules, safetyProviders,
+      externalEntries: names.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })),
+    });
+    return { snapshot: { ...snapshot, nativeFacts: csharpNativeFacts() }, extensions: createCheckerExtensions(registrations) };
+  }, (program, options, target) => handoff(program, options, target, providerPackage));
 }
 
 test("the C# package's qualified unsafe marker scopes its operand or block without a runtime call", async () => {
@@ -46,8 +47,8 @@ function unsafe(): void {}
 export function block(flag: boolean): boolean { permit(); unsafe(); return flag; }
 export function operand(flag: boolean): boolean { return permit(!flag); }`;
   const names = ["block", "operand"];
-  const result = await compileReflectedSource(source, names, (program, options, reflection) =>
-    createSelectedCsharpReceiver(reflection, selectedPaths)(program, options));
+  const result = await compileReflectedSource(source, names, (program, options, target) =>
+    target.handoff(program, options));
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
   assert.equal(runNative(artifact, 'System.Console.Write($"{Module.block(true)}:{Module.operand(true)}");'), "True:False");
@@ -66,7 +67,7 @@ export function natural(value: number): number { return Math.Log(value); }
 export function logarithm(value: number, radix: number): number { return Math.Log(value, radix); }`;
   const names = ["pick", "natural", "logarithm"];
   let handoffs = 0;
-  const result = await compileReflectedSource(source, names, (program, options, reflection, providerPackage) => {
+  const result = await compileReflectedSource(source, names, (program, options, target, providerPackage) => {
     handoffs += 1;
     function selected(name, width) {
       const entry = program.index.initialization.external.find(row => row.name === name);
@@ -99,25 +100,25 @@ export function logarithm(value: number, radix: number): number { return Math.Lo
     assert.equal(member.name.text, "BitIncrement");
     assert.equal(member.body, null);
     assert.deepEqual(member.tsonic.core.provider, { kind: "available", value: api.declaration });
-    assert.equal(identity.module.providerId, reflection.identity.id);
+    assert.equal(identity.module.providerId, target.reflection.identity.id);
     assert.equal(identity.module.moduleSpecifier, "@tsonic/dotnet/System.js");
     assert.match(identity.exportId, /::System\.Math$/u);
     assert.match(identity.memberId, /#static#BitIncrement$/u);
     assert.match(identity.signatureId, /::System\.Math\.BitIncrement\(.*::System\.Double\)$/u);
-    const declined = emitScalarTarget(program, options);
+    const declined = withSelectedCsharpTarget(options, selectedPaths, cold => cold.handoff(program, options));
     assert.equal(declined.kind, "refused");
     assert.match(declined.diagnostics[0].message, /scalar direct callee/u);
-    assert.equal(reflection.qualifiedMemberSignatures("@tsonic/dotnet/System.Collections.js", identity.module.providerModuleId,
+    assert.equal(target.reflection.qualifiedMemberSignatures("@tsonic/dotnet/System.Collections.js", identity.module.providerModuleId,
       identity.exportId, identity.memberId, identity.signatureId).length, 0);
-    assert.equal(reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
+    assert.equal(target.reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
       identity.exportId, identity.signatureId, identity.memberId).length, 0);
     const unary = selected("natural", 1).identity;
     const binary = selected("logarithm", 2).identity;
     assert.equal(unary.memberId, binary.memberId);
     assert.notEqual(unary.signatureId, binary.signatureId);
-    assert.equal(reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
+    assert.equal(target.reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
       identity.exportId, identity.memberId, unary.signatureId).length, 0);
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   assert.equal(handoffs, 1);
@@ -144,7 +145,7 @@ export function afterBarrier(value: number): number {
   return value;
 }`;
   const names = ["replace", "previous", "afterBarrier"];
-  const result = await compileReflectedSource(source, names, (program, options, reflection) => {
+  const result = await compileReflectedSource(source, names, (program, options, target) => {
     for (const name of ["replace", "previous"]) {
       const entry = program.index.initialization.external.find(row => row.name === name);
       const body = program.modules.flatMap(module => module.bodies)
@@ -163,11 +164,11 @@ export function afterBarrier(value: number): number {
       const { provider } = program.index.signatures.find(row => row.kind === "api-signature" &&
         row.definition === api.declaration && row.signature === api.signature);
       const { module, exportId, memberId, signatureId } = provider;
-      const group = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
+      const group = target.reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
       assert.equal(group.some(row => row.targetMember.parameters[0].type.name === "float32"), true);
       assert.equal(group.filter(row => row.targetMember.parameters[0].type.name === "float64").length, 1);
     }
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -192,7 +193,7 @@ export function parse(text: string): number {
   Double.TryParse(text, value);
   return value;
 }`;
-  const result = await compileReflectedSource(source, ["parse"], (program, options, reflection) => {
+  const result = await compileReflectedSource(source, ["parse"], (program, options, target) => {
     const entry = program.index.initialization.external.find(row => row.name === "parse");
     const body = program.modules.flatMap(module => module.bodies)
       .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
@@ -207,7 +208,7 @@ export function parse(text: string): number {
     const { provider } = program.index.signatures.find(row => row.kind === "api-signature"
       && row.definition === api.declaration && row.signature === completion.signature);
     assert.match(provider.signatureId, /::System\.Double\.TryParse\(.*::System\.String,out .*::System\.Double\)$/u);
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -225,7 +226,7 @@ export function parse(text: string): number {
 test("a reflected call retains transitive canonical declarations without a public import facade", async () => {
   const source = `import { GC } from "@tsonic/dotnet/System.js";
 export function collect(value: number): number { GC.Collect(); return value; }`;
-  const result = await compileReflectedSource(source, ["collect"], (program, options, reflection) => {
+  const result = await compileReflectedSource(source, ["collect"], (program, options, target) => {
     const entry = program.index.initialization.external.find(row => row.name === "collect");
     const execution = program.modules.flatMap(module => module.bodies)
       .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
@@ -238,7 +239,7 @@ export function collect(value: number): number { GC.Collect(); return value; }`;
     assert.match(published.provider.signatureId, /::System\.GC\.Collect\(\)$/u);
     assert.equal(api.body, null);
     assert.equal(call.destination, null);
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -250,8 +251,8 @@ export function collect(value: number): number { GC.Collect(); return value; }`;
 test("a reflected derived class retains its imported canonical base without an executable body", async () => {
   const source = `import { Thread } from "@tsonic/dotnet/System.Threading.js";
 export function barrier(value: number): number { Thread.MemoryBarrier(); return value; }`;
-  const result = await compileReflectedSource(source, ["barrier"], (program, options, reflection) =>
-    createSelectedCsharpReceiver(reflection, selectedPaths)(program, options));
+  const result = await compileReflectedSource(source, ["barrier"], (program, options, target) =>
+    target.handoff(program, options));
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
   assert.match(artifact.text, /global::System\.Threading\.Thread\.MemoryBarrier\(\);/u);
@@ -267,7 +268,7 @@ export function print(value: string): string {
   Console.WriteLine("literal");
   return value;
 }`;
-  const result = await compileReflectedSource(source, ["print"], (program, options, reflection) => {
+  const result = await compileReflectedSource(source, ["print"], (program, options, target) => {
     const entry = program.index.initialization.external.find(row => row.name === "print");
     const execution = program.modules.flatMap(module => module.bodies)
       .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
@@ -280,7 +281,7 @@ export function print(value: string): string {
       const { provider } = program.index.signatures.find(row => row.kind === "api-signature"
         && row.definition === api.declaration && row.signature === api.signature);
       const { module, exportId, memberId, signatureId } = provider;
-      const group = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
+      const group = target.reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
       const representations = group.map(row => row.targetMember.parameters.map(({ type }) =>
         type.kind === "target-named" ? type.id : type.kind === "source-primitive" ? type.name : type.kind));
       assert.equal(representations.some(types => types[0] === "System.Object" || types[0] === "object"), false);
@@ -290,7 +291,7 @@ export function print(value: string): string {
       assert.equal(formal.kind, "optional");
       assert.equal(program.index.types.terms[formal.value].kind, "string");
     }
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -304,7 +305,7 @@ import { Activator } from "@tsonic/dotnet/System.js";
 export function references(): boolean { return RuntimeHelpers.IsReferenceOrContainsReferences<string>(); }
 export function values(): boolean { return RuntimeHelpers.IsReferenceOrContainsReferences<number>(); }
 export function createValue(): number { return Activator.CreateInstance<number>(); }`;
-  const result = await compileReflectedSource(source, ["references", "values", "createValue"], (program, options, reflection) => {
+  const result = await compileReflectedSource(source, ["references", "values", "createValue"], (program, options, target) => {
     const helpers = /::System\.Runtime\.CompilerServices\.RuntimeHelpers\.IsReferenceOrContainsReferences``1\(\)$/u;
     const activator = /::System\.Activator\.CreateInstance``1\(\)$/u;
     for (const [name, kind, endpoint] of [["references", "string", helpers], ["values", "primitive", helpers], ["createValue", "primitive", activator]]) {
@@ -327,7 +328,7 @@ export function createValue(): number { return Activator.CreateInstance<number>(
       if (kind === "primitive") assert.equal(operand.primitive, "float64");
       if (name === "createValue") assert.equal(program.index.types.signatures[completion.signature].result, binding.type);
     }
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -355,19 +356,19 @@ public static class Api {
   const authored = type => `import { Api } from "@tsonic/dotnet/ScopedProvider.js";
 export function chosen(value: string): number { return Api.Choose<${type}>(value); }`;
   let selected = 0;
-  const handoff = (program, options, reflection) => {
+  const handoff = (program, options, target) => {
     const entry = program.index.initialization.external.find(row => row.name === "chosen");
     const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
     const [call] = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
     const { api, completion } = call.callee.resolution.decision;
     const { provider } = program.index.signatures.find(row => row.kind === "api-signature" &&
       row.definition === api.declaration && row.signature === completion.signature);
-    const targets = reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
+    const targets = target.reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
       provider.exportId, provider.memberId, provider.signatureId);
     assert.equal(targets.length, 1);
     assert.equal(targets[0].targetMember.typeParameters[0].constraints.some(constraint => constraint.kind === "value-type"), true);
     selected += 1;
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   };
   const repeated = authored("number") + "\nexport function native(value: string): number { return Api.Choose<number>(value); }";
   const valid = await compileReflectedSource(repeated, ["chosen", "native"], handoff, [output]);
@@ -389,6 +390,65 @@ export function chosen(value: string): number { return Api.Choose<${type}>(value
   const missing = await compileReflectedSource(authored("number").replace("(value);", "(missing);"), ["chosen"],
     () => assert.fail("A refused source call cannot reach C# native emission."), [output]);
   assert.deepEqual(missing.diagnostics.map(row => row.code.rendered), ["TS2304"]);
+
+  const paths = { ...selectedPaths };
+  const linked = await compileReflectedSource(repeated, ["chosen", "native"], (...args) => {
+    Object.defineProperty(paths, "projectDirectory", { get() { assert.fail("Emission reopened the caller's project path."); } });
+    return handoff(...args);
+  }, [], { paths, options: {
+    kind: "record", fields: [["references", { kind: "record", fields: [["assemblies", [
+      { kind: "record", fields: [["include", "ScopedProvider"], ["hintPath", relative(repoRoot, output)]] },
+    ]]] }]],
+  } });
+  assert.equal(linked.kind, "ok", linked.diagnostics[0]?.message);
+  assert.equal(linked.value.artifacts[0].text, validArtifact.text);
+  function buildEmitted(result) {
+    const directory = mkdtempSync(resolve(parent, "selected-provider-link-"));
+    for (const artifact of result.value.artifacts) writeFileSync(resolve(directory, artifact.path), artifact.text);
+    execFileSync("dotnet", ["build", result.value.artifacts[1].path, "--nologo", "--disable-build-servers"],
+      { cwd: directory, encoding: "utf8" });
+  }
+  assert.doesNotMatch(valid.value.artifacts[1].text, /<Reference\s/u);
+  assert.throws(() => buildEmitted(valid), error => error.status !== 0 && /CS0400.*ScopedProvider/u.test(error.stdout));
+  assert.ok(linked.value.artifacts[1].text.includes(`HintPath="${output}"`));
+  buildEmitted(linked);
+});
+
+test("invalid reflection settings refuse at their configured source path before checker preparation", async () => {
+  const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
+  const { analysisLimits } = await import(fixtureFiles("front/analysis-input.mjs"));
+  const fixture = await loadFrontFixture();
+  for (const [field, values, expected] of [
+    ["directories", ["absent-directory-for-r1a"], /providerReferences\.directories\[0\].*does not exist/u],
+    ["assemblies", [false], /providerReferences\.assemblies\[0\].*non-empty string/u],
+  ]) {
+    const selection = { providerId: "csharp-provider", capabilityIds: [], surfaceIds: [],
+      target: { id: "csharp", surfaces: [], options: { kind: "record", fields: [
+        ["providerReferences", { kind: "record", fields: [[field, values]] }],
+      ] } } };
+    const result = compileCsharpSession({ limits: analysisLimits(), targetModule: fixture.packageOf(csharpPackageRoot), selection },
+      selectedPaths, () => assert.fail("Invalid configuration reached source preparation."), () => assert.fail("No program was checked."));
+    assert.equal(result.kind, "refused");
+    assert.deepEqual(result.diagnostics.map(row => row.code.rendered), ["CSHARP_PROJECT_OPTION_INVALID"]);
+    assert.match(result.diagnostics[0].message, expected);
+    assert.equal("value" in result, false);
+  }
+});
+
+test("only the open C# session can emit with its own admitted options", () => {
+  const poison = { get index() { assert.fail("An unauthorized handoff read the program."); } };
+  const interrupted = new Error("source preparation interrupted");
+  let handoff;
+  assert.throws(() => withSelectedCsharpTarget(defaultOptions, selectedPaths, target => {
+    handoff = target.handoff;
+    const crossed = handoff(poison, structuredClone(defaultOptions));
+    assert.equal(crossed.kind, "refused");
+    assert.equal(crossed.diagnostics[0].message, "The handoff options do not belong to this C# session.");
+    throw interrupted;
+  }), error => error === interrupted);
+  const closed = handoff(poison, defaultOptions);
+  assert.equal(closed.kind, "refused");
+  assert.equal(closed.diagnostics[0].message, "The C# session is closed.");
 });
 
 test("a reflected static interface slot uses its constrained implementation rather than a public decoy", async () => {
@@ -453,7 +513,7 @@ public sealed class Good : ISlot { public static bool Selected() => false; }
   const compile = (adapter, implementation, formal, argument, typeArgument) => compileReflectedSource(`
 import { ${adapter.sourceName}, type ${implementation} } from "${moduleSpecifier}";
 export function read(${formal}): boolean { return ${adapter.sourceName}<${implementation}${typeArgument}>(${argument}); }
-`, ["read"], (program, options, reflection) => {
+`, ["read"], (program, options, target) => {
     const entry = program.index.initialization.external.find(row => row.name === "read");
     const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
     const [call] = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
@@ -462,14 +522,14 @@ export function read(${formal}): boolean { return ${adapter.sourceName}<${implem
       && row.signature === completion.signature);
     assert.equal(identity.exportId, adapter.targetId);
     assert.equal(identity.memberId, null);
-    const projections = reflection.qualifiedFunctionSignatures(moduleSpecifier, identity.module.providerModuleId, identity.exportId, identity.signatureId);
+    const projections = target.reflection.qualifiedFunctionSignatures(moduleSpecifier, identity.module.providerModuleId, identity.exportId, identity.signatureId);
     assert.equal(projections.length, 1);
     const [projection] = projections;
     assert.equal(projection.targetMember.targetName, adapter.targetName);
     assert.deepEqual(projection.invocationTypeParameters, [{ sourceTypeParameterIndex: 0, targetTypeParameterIndex: 0 }]);
     assert.equal(projection.methodTypeParameters.length, typeArgument === "" ? 0 : 1);
-    assert.deepEqual(reflection.qualifiedFunctionSignatures(moduleSpecifier, peerModule, identity.exportId, identity.signatureId), []);
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    assert.deepEqual(target.reflection.qualifiedFunctionSignatures(moduleSpecifier, peerModule, identity.exportId, identity.signatureId), []);
+    return target.handoff(program, options);
   }, [assembly]);
 
   const invoke = 'System.Console.Write(Module.read());';
@@ -494,10 +554,10 @@ import { ${get.sourceName}, ${set.sourceName}, type ${implementation} } from "${
 export function update(value: boolean): boolean {
   ${set.sourceName}<${implementation}>(value);
   return ${get.sourceName}<${implementation}>();
-}`, ["update"], (program, options, reflection) => {
+}`, ["update"], (program, options, target) => {
     const arm = program.index.signatures.find(row => row.kind === "api-signature" && row.provider?.exportId === set.targetId);
     assert.equal(arm.provider.signatureId, set.signatures[0].sourceId);
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   }, [assembly]);
   const assigned = await update("Good");
   assert.equal(assigned.kind, "ok", assigned.diagnostics[0]?.message);
@@ -534,7 +594,7 @@ public sealed class Peer { public bool Select(bool value) => false; }
 import { type Derived, type Peer } from "@tsonic/dotnet/InheritedFixture.js";
 export function read(value: Derived, select: boolean): boolean { return value.Select(select); }
 export function peer(value: Peer, select: boolean): boolean { return value.Select(select); }`, ["read", "peer"],
-  (program, options, reflection) => {
+  (program, options, target) => {
     const providerOf = name => {
       const entry = program.index.initialization.external.find(row => row.name === name);
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
@@ -546,16 +606,16 @@ export function peer(value: Peer, select: boolean): boolean { return value.Selec
     const exposed = providerOf("read");
     const unrelated = providerOf("peer");
     const { module, exportId, memberId, signatureId } = exposed;
-    const inherited = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
+    const inherited = target.reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
     assert.equal(inherited.length, 1);
     const [selected] = inherited;
     assert.match(exportId, /::InheritedFixture\.Derived$/u);
     assert.equal(selected.inheritedReceiver, exportId);
     assert.match(selected.targetBinding.id, /::InheritedFixture\.Base$/u);
     assert.equal(selected.targetMember.declaringType.id, selected.targetBinding.id);
-    assert.deepEqual(reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId,
+    assert.deepEqual(target.reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId,
       unrelated.exportId, unrelated.memberId, signatureId), []);
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   }, [assembly]);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -583,14 +643,14 @@ public static class Api {
   const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const provider = 'import { Api } from "@tsonic/dotnet/DefaultFixture.js";';
-  const receive = (program, options, reflection) => createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+  const receive = (program, options, target) => target.handoff(program, options);
   const result = await compileReflectedSource(`${provider}
 export function omitted(): boolean { return Api.Read(); }
 export function supplied(): boolean { return Api.Read(false); }
 export function missing(): boolean { return Api.Text(); }
 export function absent(): boolean { return Api.Text(undefined); }
 export function callerSupplied(): boolean { return Api.Caller(""); }`, ["omitted", "supplied", "missing", "absent", "callerSupplied"],
-  (program, options, reflection) => {
+  (program, options, target) => {
     const forms = new Map();
     for (const entry of program.index.initialization.external) {
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
@@ -607,7 +667,7 @@ export function callerSupplied(): boolean { return Api.Caller(""); }`, ["omitted
     assert.deepEqual(forms.get("supplied"), ["primitive", "value", "literal-fit"]);
     assert.deepEqual(forms.get("missing"), ["optional", "omitted", "native-default"]);
     assert.deepEqual(forms.get("absent"), ["optional", "value", "absence"]);
-    return receive(program, options, reflection);
+    return receive(program, options, target);
   }, [assembly]);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   assert.equal(runNative(result.value.artifacts[0],
@@ -661,7 +721,7 @@ export function nested(value: Item<Item<boolean>>): Item<Item<boolean>> { return
 export function read(value: Item<boolean>): boolean { return value.Read(); }
 export function echo(value: Item<string>, input: boolean): boolean { return value.Echo<boolean>(input); }`;
   const result = await compileReflectedSource(authored, ["keep", "nested", "read", "echo"],
-    (program, options, reflection) => {
+    (program, options, target) => {
       const entry = program.index.initialization.external.find(row => row.name === "echo");
       const source = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
       const [call] = source.mir.blocks.map(block => block.terminator).filter(term => term.kind === "call");
@@ -670,7 +730,7 @@ export function echo(value: Item<string>, input: boolean): boolean { return valu
       assert.equal(methodBindings.length, 1);
       assert.equal(program.index.types.terms[classBindings[0].type].kind, "string");
       assert.deepEqual(program.index.types.terms[methodBindings[0].type], { kind: "primitive", primitive: "bool" });
-      return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+      return target.handoff(program, options);
     }, [assembly]);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -736,12 +796,12 @@ export function stored(): string { return ${getter.sourceName}<string>(); }
 export function forward(present: boolean): boolean { return Api.Accept(Api.Maybe(present)); }
 function through(value: string | undefined): boolean { return Api.Accept(value); }
 export function nested(present: boolean): boolean { return through(Api.Maybe(present)); }
-`, ["read", "stored", "forward", "nested"], (program, options, reflection) => {
+`, ["read", "stored", "forward", "nested"], (program, options, target) => {
     for (const adapter of [getter, setter, observed, echo]) {
       const row = program.index.signatures.find(row => row.kind === "api-signature" && row.provider?.exportId === adapter.targetId);
       assert.equal(row.provider.signatureId, adapter.signatures[0].sourceId);
     }
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   }, [assembly]);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -797,7 +857,7 @@ export function fromText(value: string): Token { return new Token(value); }
 export function makeValue(value: boolean): Bit { return new Bit(value); }
 export function makeGeneric(value: boolean): Holder<boolean> { return new Holder<boolean>(value); }
 export function discard(): void { new Token(Trace.Argument()); }
-`, ["make", "defaulted", "fromText", "makeValue", "makeGeneric", "discard"], (program, options, reflection) => {
+`, ["make", "defaulted", "fromText", "makeValue", "makeGeneric", "discard"], (program, options, target) => {
     for (const entry of program.index.initialization.external) {
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
       const terms = body.mir.blocks.map(block => block.terminator);
@@ -815,11 +875,11 @@ export function discard(): void { new Token(Trace.Argument()); }
       const { provider } = program.index.signatures.find(row => row.kind === "api-signature" && row.definition === api.declaration
         && row.signature === completion.signature);
       assert.ok(provider.memberId && provider.signatureId);
-      const members = reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
+      const members = target.reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
         provider.exportId, provider.memberId, provider.signatureId);
       assert.deepEqual(members.map(row => row.targetMember.kind), ["constructor"]);
     }
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   }, [assembly]);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -864,17 +924,17 @@ function fixed<T>(value: boolean): Box<T> { return new Box<T>(value); }
 export function generic(value: boolean): Box<boolean> { return open<boolean>(value); }
 export function specific(value: boolean): Box<boolean> { return fixed<boolean>(value); }
 export function distinct(value: string): Box<string> { return open<string>(value); }
-`, ["generic", "specific", "distinct"], (program, options, reflection) => {
+`, ["generic", "specific", "distinct"], (program, options, target) => {
     const forms = program.index.signatures.flatMap(record => {
       if (record.kind !== "api-signature" || record.bindings.kind !== "instantiated" || record.provider === null
         || program.index.types.signatures[record.signature].kind !== "construct") return [];
       const { module, exportId, memberId, signatureId } = record.provider;
-      const candidates = reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
+      const candidates = target.reflection.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
       assert.equal(candidates.length, 1);
       return candidates.map(candidate => candidate.targetMember.parameters[0].type.kind);
     });
     assert.deepEqual(forms.sort(), ["source-primitive", "type-parameter", "type-parameter"]);
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   }, [assembly]);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -909,7 +969,7 @@ public struct Cell<T> {
 export function shared(value: Shared<boolean>, next: boolean): boolean { value.Field = next; return value.Field; }
 export function copied(value: Cell<boolean>, next: boolean): boolean { value.Field = next; return value.Field; }
 export function peer(value: Shared<boolean>): boolean { return value.Peer; }
-`, ["shared", "copied", "peer"], (program, options, reflection) => {
+`, ["shared", "copied", "peer"], (program, options, target) => {
     const fields = program.modules.flatMap(module => module.bodies).flatMap(row => row.kind !== "selected" ? []
       : row.mir.places.flatMap(place => place.base.kind === "place" && place.base.projection.kind === "field"
         ? [place.base.projection] : []));
@@ -923,7 +983,7 @@ export function peer(value: Shared<boolean>): boolean { return value.Peer; }
     const peer = fields.find(field => field.provider?.exportId === actual.provider.exportId
       && field.provider?.memberId.endsWith("#Peer"));
     assert.equal(peer !== undefined, true);
-    const receiver = createSelectedCsharpReceiver(reflection, selectedPaths);
+    const receiver = target.handoff;
     const crossed = receiver({ ...program, modules: program.modules.map(module => ({ ...module, bodies: module.bodies.map(row => {
       if (row.kind !== "selected") return row;
       return { ...row, mir: { ...row.mir, places: row.mir.places.map(place => place.base.kind === "place" && place.base.projection === actual
@@ -978,7 +1038,7 @@ export function write(value: Cell, next: boolean): void { value.Item = next; }
 export function assign(): boolean { return Api.Get().Item ||= Api.Rhs(); }
 export function discard(value: Cell): void { value.Peer; }
 export function copied(value: Slot<boolean>): boolean { value.Item = true; return value.Item; }`;
-  const result = await compileReflectedSource(source, ["read", "write", "assign", "discard", "copied"], (program, options, reflection) => {
+  const result = await compileReflectedSource(source, ["read", "write", "assign", "discard", "copied"], (program, options, target) => {
     const rows = program.index.signatures.filter(row => row.kind === "api-signature" && row.provider?.signatureId === null);
     const peer = rows.filter(row => row.provider.memberId.endsWith("#Peer"));
     assert.deepEqual(peer.map(row => row.ordinal), [0], "reading a property must not open a setter");
@@ -987,7 +1047,7 @@ export function copied(value: Slot<boolean>): boolean { value.Item = true; retur
     const setter = program.index.types.signatures[cell.find(row => row.ordinal === 1).signature];
     assert.equal(setter.parameters.length, 1);
     assert.equal(setter.parameters[0].declaration, null, "the ABI value is not an authored parameter");
-    const receiver = createSelectedCsharpReceiver(reflection, selectedPaths);
+    const receiver = target.handoff;
     const crossed = receiver({ ...program, index: { ...program.index, signatures: program.index.signatures.map(row =>
       row === cell.find(candidate => candidate.ordinal === 0) ? { ...row, signature: peer[0].signature } : row) } }, options);
     assert.equal(crossed.kind, "refused", "an equal-return peer's signature does not qualify this getter");
@@ -1050,7 +1110,7 @@ export function update(perform: boolean, choose: boolean): boolean {
   return Api.WroteLeft();
 }
 export function observe(): boolean { return Api.Check(Api.ReadOnly()); }`;
-  const result = await compileReflectedSource(authored, ["update", "observe"], (program, options, reflection) => {
+  const result = await compileReflectedSource(authored, ["update", "observe"], (program, options, target) => {
     for (const [name, mode, passing] of [["update", "byref-readwrite", "byref-readwrite"], ["observe", "byref-readonly", "byref-readonly"]]) {
       const entry = program.index.initialization.external.find(row => row.name === name);
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
@@ -1068,10 +1128,10 @@ export function observe(): boolean { return Api.Check(Api.ReadOnly()); }`;
       const { api, completion } = producer.callee.resolution.decision;
       const { provider } = program.index.signatures.find(row => row.kind === "api-signature" && row.definition === api.declaration
         && row.signature === completion.signature);
-      assert.equal(reflection.resultLocationOf(provider), mode);
-      assert.equal(reflection.resultLocationOf({ ...provider, module: { ...provider.module, providerModuleId: "@tsonic/dotnet/System.js" } }), null);
+      assert.equal(target.reflection.resultLocationOf(provider), mode);
+      assert.equal(target.reflection.resultLocationOf({ ...provider, module: { ...provider.module, providerModuleId: "@tsonic/dotnet/System.js" } }), null);
     }
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   }, [assembly]);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -1096,7 +1156,7 @@ test("a supplied native delegate keeps its identity and actual indirect invocati
 export function apply(flag: boolean, code: (value: boolean) => boolean): boolean { return code(flag); }
 export function notify(flag: boolean, action: (value: boolean) => void): void { action(flag); }`;
   const names = ["apply", "notify"];
-  const result = await compileReflectedSource(source, names, (program, options, reflection) => {
+  const result = await compileReflectedSource(source, names, (program, options, target) => {
     for (const name of names) {
       const entry = program.index.initialization.external.find(row => row.name === name);
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
@@ -1107,7 +1167,7 @@ export function notify(flag: boolean, action: (value: boolean) => void): void { 
       assert.equal(call.callee.operand.kind, "place");
       assert.equal(program.index.types.terms[body.mir.places[call.callee.operand.place].storage].kind, "callable");
     }
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -1132,14 +1192,14 @@ type Original = (original: boolean) => boolean;
 export function retain(code: Original): (result: boolean) => boolean { return code; }
 export function relay(code: Original, flag: boolean): boolean { return retain(code)(flag); }`;
   const names = ["retain", "relay"];
-  const result = await compileReflectedSource(source, names, (program, options, reflection) => {
+  const result = await compileReflectedSource(source, names, (program, options, target) => {
     const entry = program.index.initialization.external.find(row => row.name === "retain");
     const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
     const [copy] = body.mir.blocks.flatMap(block => block.statements).filter(statement => statement.kind === "assign" &&
       statement.value.kind === "convert" && statement.value.operation.decision.operation.embedding?.conversion === "callable");
     assert.notEqual(copy.value.operation.decision.operation.from, copy.value.to);
     assert.equal(copy.value.operation.decision.execution.kind, "pure");
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -1157,7 +1217,7 @@ let recorded: boolean = false;
 export function observe(): boolean { return recorded; }
 export function create(): (value: boolean) => boolean { return value => { recorded = value; return !value; }; }
 export function discard(): boolean { ((value: boolean): boolean => { recorded = value; return value; }); return recorded; }`;
-  const result = await compileReflectedSource(source, ["observe", "create", "discard"], (program, options, reflection) => {
+  const result = await compileReflectedSource(source, ["observe", "create", "discard"], (program, options, target) => {
     const bodies = program.modules.flatMap(module => module.bodies).filter(row => row.kind === "selected");
     for (const name of ["create", "discard"]) {
       const entry = program.index.initialization.external.find(row => row.name === name);
@@ -1175,7 +1235,7 @@ export function discard(): boolean { ((value: boolean): boolean => { recorded = 
       assert.equal(allocation.unwind.kind, "escape");
       assert.equal(sourceBody.mir.blocks.some(block => block.terminator.kind === "call"), false);
     }
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -1193,8 +1253,8 @@ test("a managed closure passed as a native formal invokes its own entry", async 
   const source = `
 function through(flag: boolean, callback: (value: boolean) => boolean): boolean { return callback(flag); }
 export function via(flag: boolean): boolean { return through(flag, value => !value); }`;
-  const result = await compileReflectedSource(source, ["via"], (program, options, reflection) =>
-    createSelectedCsharpReceiver(reflection, selectedPaths)(program, options));
+  const result = await compileReflectedSource(source, ["via"], (program, options, target) =>
+    target.handoff(program, options));
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
   assert.equal([...artifact.text.matchAll(/new global::System\.Func<bool, bool>\(/gu)].length, 1);
@@ -1231,7 +1291,7 @@ export function keep(value: Token): Token { return Api.Keep(value); }
 export function read(value: Token): boolean { return Api.Read(value); }
 export function peer(value: Peer): Peer { return value; }
 `;
-  const result = await compileReflectedSource(source, ["keep", "read", "peer"], (program, options, reflection) => {
+  const result = await compileReflectedSource(source, ["keep", "read", "peer"], (program, options, target) => {
     const entry = program.index.initialization.external.find(row => row.name === "keep");
     const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
     const [formal] = program.index.types.signatures[body.tir.signature].parameters;
@@ -1243,7 +1303,7 @@ export function peer(value: Peer): Peer { return value; }
     assert.equal(selected.holding, "by-reference");
     assert.equal(cell.holding, "in-place");
     assert.equal(other.holding, "by-reference");
-    const receiver = createSelectedCsharpReceiver(reflection, selectedPaths);
+    const receiver = target.handoff;
     const crossed = receiver({ ...program, index: { ...program.index, nativeNominals: program.index.nativeNominals.map(row =>
       row === selected ? { ...row, provider: { ...row.provider, module: other.provider.module } } : row) } }, options);
     assert.equal(crossed.kind, "refused");
@@ -1291,7 +1351,7 @@ export function change(value: Token, other: Token, flag: boolean): boolean {
   return current.Set((current = other, flag));
 }
 `;
-  const result = await compileReflectedSource(source, ["set", "change"], (program, options, reflection) => {
+  const result = await compileReflectedSource(source, ["set", "change"], (program, options, target) => {
     const entry = program.index.initialization.external.find(row => row.name === "change");
     const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
     const [call] = body.mir.blocks.map(block => block.terminator).filter(row => row.kind === "call" && row.receiver !== null && row.callee.kind === "direct");
@@ -1304,7 +1364,7 @@ export function change(value: Token, other: Token, flag: boolean): boolean {
     assert.equal(self.type, storage);
     assert.equal(call.arguments.length, 1);
     assert.equal(call.unwind.kind, "escape");
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   }, [assembly]);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -1379,7 +1439,7 @@ export function keepAfterRead(value: Cell): Cell { Api.Read(value); return value
     }
     return result;
   };
-  const result = await compileReflectedSource(source, ["update", "copy", "reorder", "replace", "initialize", "read", "keepAfterRead"], (program, options, reflection) => {
+  const result = await compileReflectedSource(source, ["update", "copy", "reorder", "replace", "initialize", "read", "keepAfterRead"], (program, options, target) => {
     for (const name of ["update", "replace", "initialize", "keepAfterRead"]) {
       const [execution] = program.index.initialization.external.find(row => row.name === name).definitions;
       const row = program.modules.flatMap(module => module.bodies).find(body => body.kind === "selected" && body.tir.owner === execution);
@@ -1409,7 +1469,7 @@ export function keepAfterRead(value: Cell): Cell { Api.Read(value); return value
     assert.equal(selected.expression.tsonic.application.decision.receiver.carrier, place.storage);
     const local = place.base.local;
     assert.equal(body.mir.locals[local].role.kind, "user");
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   }, [assembly]).finally(() => { pipelineWiring.summaries.convergeComponent = original; });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -1468,17 +1528,17 @@ export function mutable(flag: boolean): boolean {
   Api.Update(!flag); const snapshot: boolean = Api.Mutable(); Api.Update(flag); return snapshot;
 }
 `;
-  const result = await compileReflectedSource(source, ["read", "mutable"], (program, options, reflection) => {
+  const result = await compileReflectedSource(source, ["read", "mutable"], (program, options, target) => {
     const modes = [];
     for (const row of program.index.signatures) {
       const identity = row.kind === "api-signature" ? row.provider : null;
       if (identity?.memberId == null || identity.signatureId == null) continue;
-      const [selected] = reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
+      const [selected] = target.reflection.qualifiedMemberSignatures(identity.module.moduleSpecifier, identity.module.providerModuleId,
         identity.exportId, identity.memberId, identity.signatureId);
       if (selected?.targetMember.csharpReturnPassing !== undefined) modes.push(selected.targetMember.csharpReturnPassing);
     }
     assert.deepEqual(modes.toSorted(), ["byref-readonly", "byref-readwrite"]);
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   }, [assembly]);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -1517,7 +1577,7 @@ export function run(flag: boolean, handler: (signal: boolean) => void): void {
   Api.addNotice(handler); Api.Raise(flag); Api.removeNotice(handler); Api.Raise(flag);
   Api.addNotice(undefined); Api.Raise(flag);
 }`;
-  const result = await compileReflectedSource(source, ["run"], (program, options, reflection) => {
+  const result = await compileReflectedSource(source, ["run"], (program, options, target) => {
     const entry = program.index.initialization.external.find(row => row.name === "run");
     const bodies = program.modules.flatMap(module => module.bodies);
     const body = bodies.find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
@@ -1528,7 +1588,7 @@ export function run(flag: boolean, handler: (signal: boolean) => void): void {
       const { api, completion } = call.callee.resolution.decision;
       const { provider } = program.index.signatures.find(row => row.kind === "api-signature" && row.definition === api.declaration
         && row.signature === completion.signature);
-      const [native] = reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
+      const [native] = target.reflection.qualifiedMemberSignatures(provider.module.moduleSpecifier, provider.module.providerModuleId,
         provider.exportId, provider.memberId, provider.signatureId);
       const operation = native.targetMember.csharpInvocation;
       if (operation === undefined) continue;
@@ -1538,7 +1598,7 @@ export function run(flag: boolean, handler: (signal: boolean) => void): void {
       roles.push(operation.kind);
     }
     assert.deepEqual(roles, ["native-event-add", "native-event-remove", "native-event-add"]);
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+    return target.handoff(program, options);
   }, [assembly]);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -1554,9 +1614,9 @@ export function run(flag: boolean, handler: (signal: boolean) => void): void {
 
   let crossedReceivers = 0;
   const crossed = await compileReflectedSource(source.replaceAll("addNotice", "addNominalNotice").replaceAll("removeNotice", "removeNominalNotice"),
-    ["run"], (program, options, reflection) => {
+    ["run"], (program, options, target) => {
       crossedReceivers += 1;
-      return createSelectedCsharpReceiver(reflection, selectedPaths)(program, options);
+      return target.handoff(program, options);
     }, [assembly]);
   assert.equal(crossedReceivers, 1);
   assert.equal(crossed.kind, "refused");
@@ -1571,7 +1631,7 @@ export function own(flag: boolean): boolean {
   const handler = (signal: boolean): void => { observed = signal; };
   Api.addNotice(handler); Api.Raise(flag); Api.removeNotice(handler); Api.Raise(!flag);
   return observed;
-}`, ["own"], (program, options, reflection) => createSelectedCsharpReceiver(reflection, selectedPaths)(program, options), [assembly]);
+}`, ["own"], (program, options, target) => target.handoff(program, options), [assembly]);
   assert.equal(authored.kind, "ok", authored.diagnostics[0]?.message);
   const [formed] = authored.value.artifacts;
   assert.equal([...formed.text.matchAll(/\bnew global::System\.Action<bool>\(/gu)].length, 1);
@@ -1603,7 +1663,7 @@ test("the C# language provider owns its actual attribute builder declarations wi
   const fixture = await loadFrontFixture();
   const reflection = createDotnetReflectionTypeDataProvider({ projectDirectory: repoRoot, targetFramework: "net10.0", references: [],
     storage: { toolBuildRoot: resolve(repoRoot, ".temp/host-reflected-tool"), cacheRoot: resolve(repoRoot, ".temp/host-reflected-cache") } });
-  const { registrations, declarationProviders, semanticModules, safetyProviders } = csharpRegistrations(fixture, reflection);
+  const { registrations, declarationProviders, semanticModules, safetyProviders } = csharpRegistrations(fixture, { reflection, targetFramework: "net10.0" });
   const extensions = createCheckerExtensions(registrations);
   const quote = `
 import { attribute } from "@tsonic/csharp/lang.js";
@@ -1662,12 +1722,12 @@ async function compileSource(text, entries, handoff, options = defaultOptions, {
   });
   const extensions = createCheckerExtensions(registrations);
   const selection = { ...snapshot.selection, providerId: "csharp-provider", target: { ...snapshot.selection.target, id: "csharp", options } };
-  return compilePreparedTarget({ extensions, limits, snapshot: { ...snapshot, selection,
-    nativeFacts: csharpNativeFacts() } }, (program, targetOptions) => {
+  return compileCsharpInput(fixture, selectedPaths, { extensions, limits, snapshot: { ...snapshot, selection,
+    nativeFacts: csharpNativeFacts() } }, (program, targetOptions, target) => {
     assert.equal(program.index.modules.some(module => module.package === language.reference.package &&
       !snapshot.source.input.packages.modules.some(input => input.id === module.module)), true,
       "the actual declaration provider's captured module reaches the Host handoff");
-    return handoff(program, targetOptions);
+    return handoff(program, targetOptions, target);
   });
 }
 
@@ -1705,7 +1765,7 @@ test("the C# receiver emits the Host's selected pointer operations with no runti
     }
   `;
   const input = installedMemoryInput(fixture, source, ["update", "read"], permission);
-  const result = compilePreparedTarget(input, emitScalarTarget);
+  const result = compileCsharpInput(fixture, selectedPaths, input, emitScalarTarget);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
   assert.match(artifact.text, /public static unsafe bool update\(bool\* local\d+, bool local\d+\)/u);
@@ -1726,7 +1786,7 @@ public class Entry {
   const denied = installedMemoryInput(fixture,
     source.replace("permit(); store(pointer, value); return load(pointer);", "store(pointer, value); return permit(load(pointer));"),
     ["update"], permission);
-  const refusal = compilePreparedTarget(denied, (...args) => {
+  const refusal = compileCsharpInput(fixture, selectedPaths, denied, (...args) => {
     receiverCalls += 1;
     return emitScalarTarget(...args);
   });
@@ -1752,7 +1812,7 @@ test("a copied native address changes the original local without a runtime provi
       store(copy,replacement);
       return cell;
     }`;
-  const result = compilePreparedTarget(installedMemoryInput(fixture, source, ["update"], installedUnsafeMarker(fixture)), emitScalarTarget);
+  const result = compileCsharpInput(fixture, selectedPaths, installedMemoryInput(fixture, source, ["update"], installedUnsafeMarker(fixture)), emitScalarTarget);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
   assert.match(artifact.text, /public static unsafe bool update\(bool local\d+, bool local\d+\)/u);
@@ -1782,7 +1842,7 @@ test("the optional pointer is one native cell and its absent branch does not der
   for (const absence of ["unwind", "abort"]) {
     const selected = { ...input, snapshot: { ...input.snapshot,
       nativeFacts: { ...input.snapshot.nativeFacts, absentAccessFailure: absence } } };
-    const result = compilePreparedTarget(selected, emitScalarTarget);
+    const result = compileCsharpInput(fixture, selectedPaths, selected, emitScalarTarget);
     assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
     const [artifact] = result.value.artifacts;
     assert.match(artifact.text, /public static unsafe bool update\(bool\* local\d+, bool local\d+\)/u);
@@ -1848,7 +1908,7 @@ export let current: int = setup();
 export function replace(value: int): int { current = value; return current; }
 export function readStarts(): int { return starts; }`;
   const names = ["answer", "current", "alias", "replace", "readStarts"];
-  const result = await compileSource(source, names, (program, options) => {
+  const result = await compileSource(source, names, (program, options, target) => {
     const entries = program.index.initialization.external;
     const answer = entries.find(row => row.name === "answer");
     const current = entries.find(row => row.name === "current");
@@ -1861,7 +1921,7 @@ export function readStarts(): int { return starts; }`;
     const cells = program.modules.flatMap(module => module.bodies).filter(body => body.kind === "selected")
       .flatMap(body => body.mir.places.filter(place => place.base.kind === "static" && place.base.definition === answer.storage[0].definition));
     assert.equal(cells.length > 0 && cells.every(cell => program.index.types.terms[cell.storage].primitive === "int64"), true);
-    return emitScalarTarget(program, options);
+    return emitScalarTarget(program, options, target);
   }, defaultOptions, { sources: { "state.ts": state, "bridge.ts": 'export { current } from "./state.js";' } });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -1897,8 +1957,9 @@ test("coalescing a native pointer evaluates the fallback only for null", async (
     }
     export function fallbackCalled():boolean { return called; }
   `;
-  const input = installedMemoryInput(await loadFrontFixture(), source, ["choose", "fallbackCalled"]);
-  const compiled = compilePreparedTarget(input, emitScalarTarget);
+  const fixture = await loadFrontFixture();
+  const input = installedMemoryInput(fixture, source, ["choose", "fallbackCalled"]);
+  const compiled = compileCsharpInput(fixture, selectedPaths, input, emitScalarTarget);
   assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
   const [artifact] = compiled.value.artifacts;
   assert.match(artifact.text, /local\d+ == null/u);
@@ -2010,7 +2071,7 @@ export function wideDifference(left: long, right: long): long { return left - ri
 export function wideProduct(left: long, right: long): long { return left * right; }
 export function wideNegated(value: long): long { return -value; }`;
   const names = ["difference", "product", "negated", "wideDifference", "wideProduct", "wideNegated"];
-  const result = await compileSource(source, names, (program, options) => {
+  const result = await compileSource(source, names, (program, options, target) => {
     for (const [position, entryName] of names.entries()) {
       const entry = program.index.initialization.external.find(row => row.name === entryName);
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
@@ -2024,7 +2085,7 @@ export function wideNegated(value: long): long { return -value; }`;
       assert.equal(program.index.types.terms[operations[0].result].primitive, carrier);
       assert.equal(operations[0].execution.kind, "pure");
     }
-    return emitScalarTarget(program, options);
+    return emitScalarTarget(program, options, target);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -2046,7 +2107,7 @@ export function xor(left: int, right: int): int { return left ^ right; }
 export function complement32(value: int): int { return ~value; }
 export function complement64(value: long): long { return ~value; }`;
   const names = ["negate", "and", "or", "xor", "complement32", "complement64"];
-  const result = await compileSource(source, names, (program, options) => {
+  const result = await compileSource(source, names, (program, options, target) => {
     const selected = new Map(program.modules.flatMap(module => module.bodies)
       .filter(body => body.kind === "selected").map(body => [body.tir.owner, body]));
     for (const [index, entryName] of names.entries()) {
@@ -2062,7 +2123,7 @@ export function complement64(value: long): long { return ~value; }`;
       assert.equal(decision.execution.kind, "pure");
       assert.equal(program.index.types.terms[decision.result].primitive, carrier);
     }
-    return emitScalarTarget(program, options);
+    return emitScalarTarget(program, options, target);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -2083,7 +2144,7 @@ export function zero32(value: int, count: int): int { return value >>> count; }
 export function left64(value: long, count: long): long { return value << count; }
 export function signed64(value: long, count: long): long { return value >> count; }`;
   const names = ["left32", "signed32", "zero32", "left64", "signed64"];
-  const result = await compileSource(source, names, (program, options) => {
+  const result = await compileSource(source, names, (program, options, target) => {
     const selected = new Map(program.modules.flatMap(module => module.bodies)
       .filter(body => body.kind === "selected").map(body => [body.tir.owner, body]));
     for (const [index, entryName] of names.entries()) {
@@ -2097,7 +2158,7 @@ export function signed64(value: long, count: long): long { return value >> count
       assert.equal(shift.value.operation.decision.execution.kind, "pure");
       assert.equal(program.index.types.terms[shift.value.operation.decision.result].primitive, carrier);
     }
-    return emitScalarTarget(program, options);
+    return emitScalarTarget(program, options, target);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -2115,7 +2176,7 @@ import type { long } from "@tsonic/csharp/types.js";
 export function divide(left: int, right: int): int { return left / right; }
 export function wideDivide(left: long, right: long): long { return left / right; }`;
   const names = ["divide", "wideDivide"];
-  const result = await compileSource(source, names, (program, options) => {
+  const result = await compileSource(source, names, (program, options, target) => {
     for (const [position, entryName] of names.entries()) {
       const entry = program.index.initialization.external.find(row => row.name === entryName);
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
@@ -2127,7 +2188,7 @@ export function wideDivide(left: long, right: long): long { return left / right;
       assert.equal(invoke.unwind.kind, "escape");
       assert.deepEqual(body.mir.blocks[invoke.next].terminator.value, { kind: "place", place: invoke.destination });
     }
-    return emitScalarTarget(program, options);
+    return emitScalarTarget(program, options, target);
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -2146,7 +2207,7 @@ test("the selected native string extent counts UTF-16 code units without allocat
   const source = String.raw`
 export function count(text: string): number { return text.length; }
 export function literalLength(): number { return ("🌱\uD800x").length; }`;
-  const result = await compileSource(source, ["count", "literalLength"], (program, options) => {
+  const result = await compileSource(source, ["count", "literalLength"], (program, options, target) => {
     for (const name of ["count", "literalLength"]) {
       const entry = program.index.initialization.external.find(row => row.name === name);
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
@@ -2156,7 +2217,7 @@ export function literalLength(): number { return ("🌱\uD800x").length; }`;
       assert.equal(extents.length, 1);
       assert.equal(program.index.types.terms[extents[0].value.operation.decision.result].primitive, "float64");
     }
-    return emitScalarTarget(program, options);
+    return emitScalarTarget(program, options, target);
   }, defaultOptions, { library: "es5" });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -2172,7 +2233,7 @@ test("selected managed-array extents keep the original references and jagged ele
 export function numbers(values: readonly number[]) { return values.length; }
 export function rows(values: readonly (readonly string[])[]) { return values.length; }
 export function original(values: readonly number[]): readonly number[] { return values; }`;
-  const result = await compileSource(source, ["numbers", "rows", "original"], (program, options) => {
+  const result = await compileSource(source, ["numbers", "rows", "original"], (program, options, target) => {
     for (const name of ["numbers", "rows"]) {
       const entry = program.index.initialization.external.find(row => row.name === name);
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
@@ -2188,7 +2249,7 @@ export function original(values: readonly number[]): readonly number[] { return 
       assert.equal(receiver.base.kind, "local");
       assert.equal(body.mir.locals[receiver.base.local].role.kind, "parameter");
     }
-    return emitScalarTarget(program, options);
+    return emitScalarTarget(program, options, target);
   }, defaultOptions, { library: "es5" });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -2223,7 +2284,7 @@ export function wide(values: readonly boolean[]): boolean {
 export function last(): boolean { return reached; }`;
   const modes = { library: "es5" };
   const names = ["exchange", "load", "wide", "last"];
-  const result = await compileSource(source, names, (program, options) => {
+  const result = await compileSource(source, names, (program, options, target) => {
     const entry = program.index.initialization.external.find(row => row.name === "exchange");
     const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
       && row.tir.owner === entry.definitions[0]);
@@ -2237,7 +2298,7 @@ export function last(): boolean { return reached; }`;
     assert.equal(operation.kind, "assign");
     assert.equal(operation.place, store.place);
     assert.deepEqual(operation.value, { kind: "use", operand: { kind: "place", place: call.destination } });
-    return emitScalarTarget(program, options);
+    return emitScalarTarget(program, options, target);
   }, defaultOptions, modes);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -2271,7 +2332,7 @@ export function copy(range: boolean[]): boolean[] { return [...range]; }
 export function empty(): boolean[] { return []; }`;
   const names = ["pack", "copy", "empty"];
   const expected = { pack: [2, 1], copy: [0, 0], empty: [0, null] };
-  const result = await compileSource(source, names, (program, options) => {
+  const result = await compileSource(source, names, (program, options, target) => {
     for (const name of names) {
       const entry = program.index.initialization.external.find(row => row.name === name);
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
@@ -2293,7 +2354,7 @@ export function empty(): boolean[] { return []; }`;
         assert.equal(copied.terminator.kind, "call");
       }
     }
-    return emitScalarTarget(program, options);
+    return emitScalarTarget(program, options, target);
   }, defaultOptions, { library: "es5" });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -2322,7 +2383,7 @@ export function omitted(): boolean[] { return select(); }
 export function supplied(range: boolean[]): boolean[] { return select(false, false, ...range, true); }
 export function direct(...values: boolean[]): boolean[] { return values; }`;
   const names = ["omitted", "supplied", "direct"];
-  const result = await compileSource(source, names, (program, options) => {
+  const result = await compileSource(source, names, (program, options, target) => {
     for (const name of ["omitted", "supplied"]) {
       const entry = program.index.initialization.external.find(row => row.name === name);
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
@@ -2333,7 +2394,7 @@ export function direct(...values: boolean[]): boolean[] { return values; }`;
       assert.deepEqual(call.arguments[1].operand, { kind: "place", place: start.place });
       assert.equal(call.callee.resolution.decision.parameters[1].kind, "array-rest");
     }
-    return emitScalarTarget(program, options);
+    return emitScalarTarget(program, options, target);
   }, defaultOptions, { library: "es5" });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
@@ -2420,13 +2481,13 @@ public class Entry {
 });
 
 test("the C# receiver calls each selected scalar specialization of the same source body", async () => {
-  const emit = (program, options) => {
+  const emit = (program, options, target) => {
     const chosen = program.modules.flatMap(module => module.bodies).filter(body => body.kind === "selected"
       && body.instance.bindings.kind === "instantiated" && body.instance.bindings.bindings.methodBindings.length !== 0);
     assert.equal(chosen.length, 2);
     assert.equal(chosen[0].instance.body, chosen[1].instance.body);
     assert.deepEqual(chosen.map(body => program.index.types.terms[body.mir.result].primitive).sort(), ["bool", "float64"]);
-    return emitScalarTarget(program, options);
+    return emitScalarTarget(program, options, target);
   };
   const result = await compileSource(`
 function echo<T>(value:T):T { return value; }
@@ -2481,14 +2542,14 @@ export function total(): Result { return captured; }`;
       export type Result = int;` },
   };
   let initializationCount = 0;
-  const emit = (completed, options) => {
+  const emit = (completed, options, target) => {
     initializationCount = completed.index.initialization.modules.length;
     const entry = completed.index.initialization.external.find(row => row.name === "total");
     const body = completed.modules.flatMap(module => module.bodies)
       .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
     const signature = completed.index.types.signatures[body.tir.signature];
     assert.equal(completed.index.types.terms[signature.result].primitive, "int32");
-    return emitScalarTarget(completed, options);
+    return emitScalarTarget(completed, options, target);
   };
   const result = await compileSource(program, ["total"], emit, defaultOptions, dependencies);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
@@ -2577,14 +2638,14 @@ import { Console } from "@tsonic/dotnet/System.js";
 Console.WriteLine("dependency");
 export function step(): void { Console.WriteLine("step"); }` };
   const options = { kind: "record", fields: [["assemblyName", "SelectedExecutable"], ["namespace", "Δ.event"], ["outputType", "Exe"]] };
-  const receiver = (program, settings, reflection) => {
+  const receiver = (program, settings, target) => {
     const { initialization } = program.index;
     assert.equal(initialization.modules.length, 2);
     const bodies = program.modules.flatMap(module => module.bodies).filter(row => row.kind === "selected");
     const last = bodies.find(row => row.instance.body === initialization.modules.at(-1).instance.body);
     assert.equal(last.tir.root.origin.module, initialization.entry);
     assert.equal(initialization.external.some(entry => entry.name === "Main"), true);
-    return createSelectedCsharpReceiver(reflection, selectedPaths)(program, settings);
+    return target.handoff(program, settings);
   };
   const result = await compileReflectedSource(source, ["Main"], receiver, [], { options, sources });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);

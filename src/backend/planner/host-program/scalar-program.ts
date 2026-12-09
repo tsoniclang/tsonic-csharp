@@ -34,7 +34,7 @@ function available(stem: string, used: Set<string>): string {
   return candidate;
 }
 
-export function planScalarProgram(program: HostProgram, reflection: DotnetReflectionTypeDataProvider | null,
+export function planScalarProgram(program: HostProgram, reflection: DotnetReflectionTypeDataProvider,
   namespace: string | null, entryMode: "generated-executable" | "module-initialization"): ScalarProgramPlan {
   const { index } = program;
   const selectedModules = new Set<HostProgram["modules"][number]["module"]>();
@@ -98,7 +98,7 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
   let referenceFailure: ExtensionDiagnostic | undefined;
   const admitReferences = () => {
     if (!checkedReferences) {
-      referenceFailure = reflection?.validateReferences();
+      referenceFailure = reflection.validateReferences();
       checkedReferences = true;
     }
     return referenceFailure === undefined;
@@ -106,7 +106,7 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
   const rejected = (failure: Rejected): ScalarProgramPlan => referenceFailure === undefined
     ? failure : { kind: "provider-refused", origin: failure.origin, diagnostic: referenceFailure };
   const nominal = selectedNativeNominals(index, reflection, admitReferences, (type, selected) => scalarType(index.types, type, selected));
-  const native = reflection === null ? null : selectedNativeMembers(index, reflection, nominal, {
+  const native = selectedNativeMembers(index, reflection, nominal, {
     newName: () => available("native", used), qualify: member,
   }, admitReferences);
   const candidates = new Map<string, ReadonlyMap<number, Candidate>>();
@@ -151,17 +151,17 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
     };
     return planScalarBody(body.mir, entry, signature, index.types, {
       nominal,
-      field: (member, receiver, storage) => native?.field(member, receiver, storage) ?? null,
+      field: native.field,
       staticField(definition) {
         const field = definitions.get(definition);
         return field === undefined ? null : member(field.name);
       },
       callee(call, provided) {
         const actual = call.callee;
-        if (actual.kind === "accessor") return native?.accessor(body.mir, call, actual) ?? null;
+        if (actual.kind === "accessor") return native.accessor(body.mir, call, actual);
         const instance = actual.kind === "direct" ? actual.resolution.activation
           : actual.kind === "body" ? actual.instance : null;
-        if (instance === null) return actual.kind === "direct" && native !== null
+        if (instance === null) return actual.kind === "direct"
           ? native.callee(body.mir, call, actual.resolution.decision)
           : null;
         const selected = entryOf(instance, provided);
@@ -233,7 +233,7 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
       return declined("scalar module completion", row.body.mir.blocks[0]?.origin);
     members.push(method(row, plan, row.exposed ? "public" : entryMode === "generated-executable" && initializers.has(row) ? "internal" : "private"));
   }
-  if (native !== null) for (const forwarder of native.forwarders()) members.push(forwarder);
+  for (const forwarder of native.forwarders()) members.push(forwarder);
   const holder: CsharpClassDeclaration = {
     kind: "ClassDeclaration", name: moduleClass, modifiers: ["public", "static"], members,
   };

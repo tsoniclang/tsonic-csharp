@@ -70,15 +70,16 @@ function referenceOptions(value: TargetOptionValue | undefined): unknown {
   ]));
 }
 
-export function selectedCsharpOutputConfiguration(
+export function selectedCsharpTargetConfiguration(
   selected: TargetOptions, projectDirectory: string, targetOutputRoot: string,
-): CsharpOutputConfiguration {
+): CsharpTargetConfiguration {
   const fields = Object.fromEntries(selected.fields);
   const target: TargetSelection = { options: {
     ...fields, references: referenceOptions(fields.references),
+    providerReferences: optionRecord(fields.providerReferences) ?? fields.providerReferences,
     properties: optionRecord(fields.properties) ?? fields.properties,
   } };
-  return readCsharpOutputConfiguration(target, projectDirectory, targetOutputRoot);
+  return createCsharpTargetConfiguration(target, projectDirectory, targetOutputRoot);
 }
 
 export function validateCsharpTargetOptions(target: TargetSelection): void {
@@ -215,9 +216,9 @@ export function readCsharpReferences(target: TargetSelection): readonly CsharpPr
   }
   rejectUnknownKeys(raw, "references", ["projects", "packages", "frameworks", "assemblies"]);
   return rejectDuplicateReferences([
-    ...readStringArrayProperty(raw, "projects").map((include) => ({ kind: "project", include }) satisfies CsharpProjectReference),
+    ...readStringArrayProperty(raw, "references", "projects").map((include) => ({ kind: "project", include }) satisfies CsharpProjectReference),
     ...readPackageReferences(raw),
-    ...readStringArrayProperty(raw, "frameworks").map((include) => ({ kind: "framework", include }) satisfies CsharpProjectReference),
+    ...readStringArrayProperty(raw, "references", "frameworks").map((include) => ({ kind: "framework", include }) satisfies CsharpProjectReference),
     ...readAssemblyReferences(raw),
   ]);
 }
@@ -301,17 +302,17 @@ export function readOptionalBooleanOption(target: TargetSelection, key: string):
   return value;
 }
 
-export function readStringArrayProperty(raw: Readonly<Record<string, unknown>>, key: string): readonly string[] {
+function readStringArrayProperty(raw: Readonly<Record<string, unknown>>, owner: string, key: string): readonly string[] {
   const value = raw[key];
   if (value === undefined) {
     return [];
   }
   if (!Array.isArray(value)) {
-    throw new Error(`C# target option 'references.${key}' must be an array.`);
+    throw new Error(`C# target option '${owner}.${key}' must be an array.`);
   }
   return value.map((entry, index) => {
     if (typeof entry !== "string" || entry.length === 0) {
-      throw new Error(`C# target option 'references.${key}[${index}]' must be a non-empty string.`);
+      throw new Error(`C# target option '${owner}.${key}[${index}]' must be a non-empty string.`);
     }
     return entry;
   });
@@ -410,10 +411,10 @@ function readCsharpProviderReferencePaths(
   }
   rejectUnknownKeys(raw, "providerReferences", ["assemblies", "directories"]);
   return [
-    ...readStringArrayProperty(raw, "assemblies").map((reference) =>
+    ...readStringArrayProperty(raw, "providerReferences", "assemblies").map((reference) =>
       resolveProjectPath(projectDirectory, reference)
     ),
-    ...readStringArrayProperty(raw, "directories").flatMap((directory, index) =>
+    ...readStringArrayProperty(raw, "providerReferences", "directories").flatMap((directory, index) =>
       readProviderReferenceDirectory(
         resolveProjectPath(projectDirectory, directory),
         `providerReferences.directories[${index}]`,
