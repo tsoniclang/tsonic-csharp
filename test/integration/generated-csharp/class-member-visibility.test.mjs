@@ -1,26 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compileCsharpSource, assertCsharpCompilationSucceeded } from "../../helpers/direct-csharp-session.mjs";
-import { executeCsharpConstruction } from "../../helpers/native-construction.mjs";
-import { classMemberVisibilityFiles } from "../../../../tsonic/test/fixtures/class-member-visibility.mjs";
+import { compileReflectedSource, runNative } from "../../helpers/native-source-package.mjs";
+import { classMemberVisibilityFiles } from "../../fixtures/class-member-visibility.mjs";
 
-for (const surface of ["native", "js"]) {
-  test(`checked member visibility retains native subclass and lexical dispatch (${surface})`, { timeout: 300_000 }, () => {
-    const compiled = compileCsharpSource({ surface, files: classMemberVisibilityFiles });
-    assertCsharpCompilationSucceeded(compiled);
-    const source = [...compiled.artifacts.values()].join("\n");
+const { "index.ts": main, ...sources } = classMemberVisibilityFiles;
+for (const library of ["native", "es5"]) {
+  test(`checked member visibility retains native subclass and lexical dispatch (${library})`, { timeout: 300_000 }, async () => {
+    const compiled = await compileReflectedSource(main, ["run"], (program, options, target) => target.handoff(program, options), [], { library, sources });
+    assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+    const artifact = compiled.value.artifacts.find(row => row.path === "Module.cs");
+    const source = artifact.text;
     assert.match(source, /private double bump\(/);
     assert.match(source, /protected virtual double read\(/);
     assert.match(source, /protected override double read\(/);
     assert.match(source, /protected Base\(/);
-    executeCsharpConstruction(compiled, `class-member-visibility-${surface}`);
+    assert.equal(runNative(artifact, "System.Console.Write(Module.run());"), "True");
   });
 }
 
-test("checked private and protected members remain unavailable outside their owner", () => {
-  const compiled = compileCsharpSource({ files: { ...classMemberVisibilityFiles,
-    "index.ts": 'import { Child } from "./child.js"; const child = new Child(); child.bump(); child.read(); child.count;',
-  } });
-  assert.match(compiled.sourceDiagnosticsText, /private/);
-  assert.match(compiled.sourceDiagnosticsText, /protected/);
+test("checked private and protected members remain unavailable outside their owner", async () => {
+  const compiled = await compileReflectedSource('import { Child } from "./child.js"; const child = new Child(); child.bump(); child.read(); child.count;',
+    [], () => assert.fail("Invalid accesses must not reach the target."), [], { sources });
+  assert.equal(compiled.kind, "refused");
+  const diagnostics = compiled.diagnostics.map(row => row.message).join("\n");
+  assert.match(diagnostics, /private/);
+  assert.match(diagnostics, /protected/);
 });
