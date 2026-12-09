@@ -2,6 +2,7 @@ import type {
   ArgumentPassingMode,
   ExtensionDiagnostic,
   ProviderMemberKey,
+  ProviderPropertyName,
   ProviderVirtualDeclarationFact,
 } from "@tsonic/tsts";
 import type {
@@ -784,6 +785,19 @@ export function providerSourceIdentityKey(identity: CsharpProviderSourceIdentity
       : undefined,
     identity.kind === "signature" ? identity.signatureId : undefined,
   ]);
+}
+
+export function providerMemberKey(name: ProviderPropertyName): ProviderMemberKey {
+  if (typeof name === "string") return { kind: "property-key", name };
+  switch (name.kind) {
+    case "identifier":
+    case "string-literal":
+      return { kind: "property-key", name: name.text };
+    case "number-literal":
+      return { kind: "property-key", name: String(name.value) };
+    case "well-known-symbol":
+      return name;
+  }
 }
 
 function providerSourceIdentityBase(

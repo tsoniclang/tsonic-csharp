@@ -35,6 +35,11 @@ test("installed policy selects the actual checked signature, not a peer with the
       const declaration = name => ({ id: name, name, kind: "function",
         signatures: [{ id: name + ".call", returnType: { kind: "boolean" }, parameters: name === "permute"
           ? [booleanFormal("left"), booleanFormal("right")] : [booleanFormal("value")] }] });
+      const staticMethod = name => ({ id: name + ".member", name, kind: "method", static: true, signatures: declaration(name).signatures });
+      const staticOwner = { id: "Operations", name: "Operations", kind: "class",
+        members: ["keep", "flip", "refused"].map(staticMethod) };
+      const staticIdentity = name => ({ ...identity(staticOwner.id), signatureId: name + ".call",
+        memberId: name + ".member", memberStatic: true, memberKey: { kind: "property-key", name } });
       const declaringType = { kind: "target-named", id: "PolicyFixture.Ops", csharpRender: { kind: "named", namespace: ["PolicyFixture"], name: "Ops" } };
       const nativeBool = { kind: "source-primitive", name: "bool" };
       const parameter = name => ({ name, type: nativeBool, passingMode: "by-value" });
@@ -52,11 +57,17 @@ test("installed policy selects the actual checked signature, not a peer with the
       export function createTsonicPlugin() {
         return createCsharpProviderPackage({ id: moduleSpecifier, displayName: "Selected policy", providerIdentity: { id: providerId, version: providerVersion,
           extensionContractVersion: ${JSON.stringify(TstsSourceProviderContractVersion)} },
-          modules: [{ moduleSpecifier, providerModuleId, getExports: () => ["keep", "flip", "refused", "permute"].map(declaration) }],
+          modules: [{ moduleSpecifier, providerModuleId, getExports: () => [...["keep", "flip", "refused", "permute"].map(declaration), staticOwner] }],
           moduleSpecifiers: [{ moduleSpecifier, canonicalModuleSpecifier: moduleSpecifier }],
           virtualDeclarationFileName: () => "tsts-provider://policy/operations.d.ts", moduleDiagnostic: () => diagnostic,
-          createPolicy: () => csharpProviderPolicyContribution(providerId, providerVersion, [relation("keep", "Same"), relation("flip", "Opposite"), relation("permute", "Permute")], [
+          createPolicy: () => csharpProviderPolicyContribution(providerId, providerVersion, [
+            relation("keep", "Same"), relation("flip", "Opposite"), relation("permute", "Permute"),
+            { ...relation("keep", "Opposite"), source: staticIdentity("keep") },
+            { ...relation("flip", "Same"), source: staticIdentity("flip") },
+          ], [
             { source: identity("refused"), diagnostic }, { source: identity("flip", "not_the_issued_name"), diagnostic },
+            { source: staticIdentity("refused"), diagnostic },
+            { source: { ...staticIdentity("flip"), memberKey: { kind: "property-key", name: "keep" } }, diagnostic },
           ]),
           runtime: { artifacts: [{ kind: "source", path: "PolicyOps.cs", text: 'namespace PolicyFixture; public static class Ops { public static bool Same(bool x) => x; public static bool Opposite(bool x) => !x; public static bool Permute(bool one, bool two) => one && !two; }' }] }
         });
@@ -82,8 +93,17 @@ test("installed policy selects the actual checked signature, not a peer with the
     assert.equal(refusal.diagnostics[0].code.extensionCode, "POLICY_OPERATION_REFUSED", refusal.diagnostics[0].message);
     assert.equal(refusal.diagnostics[0].source, "fixture.policy");
     assert.equal(refusal.diagnostics[0].site.origin.start, wrong.indexOf("refused(value)"));
-    const source = 'import { keep, flip } from "@fixture/policy"; export function first(value:boolean) { return keep(value); } export function second(value:boolean) { return flip(value); }';
-    const entries = ["first", "second"];
+    const badMember = 'import { Operations } from "@fixture/policy"; export function test(value:boolean) { return Operations.refused(value); }';
+    const refusedMember = compile(badMember, ["test"]);
+    assert.equal(refusedMember.kind, "refused");
+    assert.equal(refusedMember.diagnostics[0].code.extensionCode, "POLICY_OPERATION_REFUSED", refusedMember.diagnostics[0].message);
+    assert.equal(refusedMember.diagnostics[0].site.origin.start, badMember.indexOf("Operations.refused(value)"));
+    const source = `import { keep, flip, Operations } from "@fixture/policy";
+export function first(value:boolean) { return keep(value); }
+export function second(value:boolean) { return flip(value); }
+export function firstMember(value:boolean) { return Operations.keep(value); }
+export function secondMember(value:boolean) { return Operations.flip(value); }`;
+    const entries = ["first", "second", "firstMember", "secondMember"];
     const noRuntimeInitialization = compile(source, entries);
     assert.equal(noRuntimeInitialization.kind, "ok", noRuntimeInitialization.diagnostics[0]?.message);
     const inert = noRuntimeInitialization.value.artifacts.find(row => row.path === "Module.cs").text;
@@ -110,9 +130,9 @@ export function ordered(value:boolean):boolean { return permute(left(value), rig
     const runner = resolve(root, "runner");
     mkdirSync(runner);
     writeFileSync(resolve(runner, "Runner.csproj"), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><ProjectReference Include="../emitted/Policy.csproj" /></ItemGroup></Project>');
-    writeFileSync(resolve(runner, "Program.cs"), 'System.Console.Write($"{PolicyFixture.Ops.Same(true)}:"); System.Console.Write($"{Module.first(true)}:{Module.second(true)}:"); System.Console.Write(Module.ordered(true));');
+    writeFileSync(resolve(runner, "Program.cs"), 'System.Console.Write($"{PolicyFixture.Ops.Same(true)}:"); System.Console.Write($"{Module.first(true)}:{Module.second(true)}:{Module.firstMember(true)}:{Module.secondMember(true)}:"); System.Console.Write(Module.ordered(true));');
     assert.equal(execFileSync("dotnet", ["run", "--project", "Runner.csproj", "--disable-build-servers"],
-      { cwd: runner, encoding: "utf8" }), "initialized:True:True:False:left:right:False");
+      { cwd: runner, encoding: "utf8" }), "initialized:True:True:False:False:True:left:right:False");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

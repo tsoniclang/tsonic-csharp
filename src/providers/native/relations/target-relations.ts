@@ -3,9 +3,9 @@ import type {
   ProviderExportDeclaration,
   ProviderMemberDeclaration,
   ProviderMemberKey,
-  ProviderPropertyName,
   ProviderSignatureDeclaration,
 } from "@tsonic/tsts";
+import { providerMemberKey } from "../../relations/relation-model.js";
 import type {
   CsharpProviderParameterRelation,
   CsharpProviderBindingTypeArgumentSource,
@@ -478,19 +478,4 @@ function freezeProjectionMap(
   return new Map(
     [...projections].map(([id, candidates]) => [id, Object.freeze(candidates)]),
   );
-}
-
-function providerMemberKey(name: ProviderPropertyName): ProviderMemberKey {
-  if (typeof name === "string") {
-    return { kind: "property-key", name };
-  }
-  switch (name.kind) {
-    case "identifier":
-    case "string-literal":
-      return { kind: "property-key", name: name.text };
-    case "number-literal":
-      return { kind: "property-key", name: String(name.value) };
-    case "well-known-symbol":
-      return name;
-  }
 }

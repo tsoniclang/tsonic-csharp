@@ -5,8 +5,9 @@ import {
   assertCsharpProviderPolicyIsNonContradictory,
   createCsharpProviderRejectionCatalog,
   createCsharpProviderRelationCatalog,
+  providerMemberKey,
 } from "./relation-model.js";
-import type { CsharpProviderSignatureSourceIdentity, CsharpProviderTargetRejectionDiagnostic, CsharpProviderTargetRelation } from "./relation-model.js";
+import type { CsharpProviderSignatureSourceIdentity, CsharpProviderSourceIdentityBase, CsharpProviderTargetRejectionDiagnostic, CsharpProviderTargetRelation } from "./relation-model.js";
 
 type SignatureRecord = Extract<HostProgram["index"]["signatures"][number], { readonly kind: "api-signature" }>;
 type ExportIdentity = NonNullable<SignatureRecord["provider"]>;
@@ -20,7 +21,8 @@ export type SelectedSignaturePolicyOf = (identity: ExportIdentity) => SelectedSi
 
 const moduleKey = (module: { readonly moduleSpecifier: string; readonly providerModuleId: string }): string =>
   JSON.stringify([module.moduleSpecifier, module.providerModuleId]);
-const signatureKey = (exportId: string, signatureId: string): string => JSON.stringify([exportId, signatureId]);
+const signatureKey = (exportId: string, memberId: string | null, signatureId: string): string =>
+  JSON.stringify([exportId, memberId, signatureId]);
 
 export function bindDirectSignaturePolicy(provider: SourceDeclarationProvider, policies: readonly CsharpProviderPolicyContribution[]):
   { readonly provider: SourceDeclarationProvider; readonly signatureOf: SelectedSignaturePolicyOf } {
@@ -42,21 +44,30 @@ export function bindDirectSignaturePolicy(provider: SourceDeclarationProvider, p
           return model;
         }
         const selected = new Map<string, SelectedSignaturePolicy>();
+        const retain = (source: CsharpProviderSignatureSourceIdentity): void => {
+          const key = signatureKey(source.exportId, source.memberId ?? null, source.signatureId);
+          const diagnostic = rejections.resolve(source);
+          if (diagnostic !== undefined) {
+            selected.set(key, { kind: "rejected", diagnostic });
+            return;
+          }
+          const candidates = relations.resolveSignature(source).filter(row => row.kind === "signature");
+          if (candidates.length !== 0) selected.set(key, { kind: "related", relations: candidates });
+        };
         for (const declaration of model.exports) {
-          if (declaration.kind !== "function") continue;
+          if (declaration.kind !== "function" && declaration.kind !== "class") continue;
           const exportName = declaration.exportKind === "default" ? "default" : declaration.exportName ?? declaration.name;
-          for (const signature of declaration.signatures ?? []) {
-            const source: CsharpProviderSignatureSourceIdentity = { kind: "signature",
-              providerId: identity.id, providerVersion: identity.version, providerModuleId: model.providerModuleId,
-              moduleSpecifier: model.moduleSpecifier, exportName, exportId: declaration.id, signatureId: signature.id };
-            const diagnostic = rejections.resolve(source);
-            const key = signatureKey(declaration.id, signature.id);
-            if (diagnostic !== undefined) {
-              selected.set(key, { kind: "rejected", diagnostic });
-              continue;
+          const owner: CsharpProviderSourceIdentityBase = { providerId: identity.id, providerVersion: identity.version,
+            providerModuleId: model.providerModuleId, moduleSpecifier: model.moduleSpecifier, exportName, exportId: declaration.id };
+          if (declaration.kind === "function") {
+            for (const signature of declaration.signatures ?? []) retain({ ...owner, kind: "signature", signatureId: signature.id });
+          } else {
+            for (const member of declaration.members ?? []) {
+              if (member.kind !== "method" || member.static !== true) continue;
+              const memberKey = providerMemberKey(member.name);
+              for (const signature of member.signatures ?? []) retain({ ...owner, kind: "signature",
+                memberId: member.id, memberStatic: true, memberKey, signatureId: signature.id });
             }
-            const candidates = relations.resolveSignature(source).filter(row => row.kind === "signature");
-            if (candidates.length !== 0) selected.set(key, { kind: "related", relations: candidates });
           }
         }
         const key = moduleKey(model);
@@ -66,7 +77,7 @@ export function bindDirectSignaturePolicy(provider: SourceDeclarationProvider, p
       },
     },
     signatureOf: selection => selection.module.providerId === identity.id && selection.module.providerVersion === identity.version
-        && selection.memberId === null && selection.signatureId !== null
-      ? issued.get(moduleKey(selection.module))?.get(signatureKey(selection.exportId, selection.signatureId)) : undefined,
+        && selection.signatureId !== null
+      ? issued.get(moduleKey(selection.module))?.get(signatureKey(selection.exportId, selection.memberId, selection.signatureId)) : undefined,
   };
 }

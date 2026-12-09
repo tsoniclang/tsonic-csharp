@@ -115,8 +115,8 @@ export function selectedProviderInputs(packages: readonly SelectedProviderPackag
         const { id, version } = provider.identity;
         const policies = target.providerPolicies.filter(row => row.capabilityId === plugin.id
           && row.policy.providerId === id && row.policy.providerVersion === version
-          && (row.policy.relations.some(relation => relation.kind === "signature" && relation.source.memberId === undefined)
-            || row.policy.rejections.some(rejection => rejection.source.kind === "signature" && rejection.source.memberId === undefined)));
+          && (row.policy.relations.some(relation => relation.kind === "signature" && relation.source.memberStatic !== false)
+            || row.policy.rejections.some(rejection => rejection.source.kind === "signature" && rejection.source.memberStatic !== false)));
         if (policies.length !== 0) {
           const selected = bindDirectSignaturePolicy(provider, policies.map(row => row.policy));
           provider = selected.provider;

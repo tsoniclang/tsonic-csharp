@@ -226,7 +226,7 @@ export function selectedNativeMembers(index: Index, reflectionOf: ReflectionOf,
         return { ...scope.qualify(method.name), typeArguments: argumentTypes };
       };
       if (reflection === undefined) {
-        if (receiver !== null || identity.memberId !== null || decision.api.body !== null) return null;
+        if (construction || call.receiver !== null || decision.api.body !== null) return null;
         const policy = directSignatureOf(identity);
         if (policy === undefined) return null;
         if (policy.kind === "rejected") {
