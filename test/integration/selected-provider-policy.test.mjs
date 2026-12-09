@@ -31,29 +31,34 @@ test("installed policy selects the actual checked signature, not a peer with the
       const identity = (exportId, exportName = exportId) => ({
         kind: "signature", providerId, providerVersion, providerModuleId, moduleSpecifier, exportId, exportName, signatureId: exportId + ".call"
       });
+      const booleanFormal = name => ({ name, type: { kind: "boolean" } });
       const declaration = name => ({ id: name, name, kind: "function",
-        signatures: [{ id: name + ".call", returnType: { kind: "boolean" }, parameters: [{ name: "value", type: { kind: "boolean" } }] }] });
+        signatures: [{ id: name + ".call", returnType: { kind: "boolean" }, parameters: name === "permute"
+          ? [booleanFormal("left"), booleanFormal("right")] : [booleanFormal("value")] }] });
       const declaringType = { kind: "target-named", id: "PolicyFixture.Ops", csharpRender: { kind: "named", namespace: ["PolicyFixture"], name: "Ops" } };
       const nativeBool = { kind: "source-primitive", name: "bool" };
+      const parameter = name => ({ name, type: nativeBool, passingMode: "by-value" });
+      const transport = (sourceParameterIndex, targetParameterIndex) => ({ sourceParameterIndex, targetParameterIndex,
+        sourcePassingMode: "by-value", targetPassingMode: "by-value", sourceAcceptsOmission: false,
+        targetAcceptsOmission: false, sourceRest: false, targetParamsArray: false });
       const relation = (name, targetName) => ({ kind: "signature", source: identity(name),
         targetBinding: { target: "csharp", kind: "class", id: declaringType.id, sourceName: "Ops", targetName: "Ops", csharpType: declaringType },
         targetMember: { kind: "method", id: declaringType.id + "." + targetName, declaringType, static: true, sourceName: name, targetName,
-          parameters: [{ name: "value", type: nativeBool, passingMode: "by-value" }], returnType: nativeBool },
-        receiver: { kind: "none" }, parameters: [{ sourceParameterIndex: 0, targetParameterIndex: 0, sourcePassingMode: "by-value",
-          targetPassingMode: "by-value", sourceAcceptsOmission: false, targetAcceptsOmission: false, sourceRest: false, targetParamsArray: false }],
+          parameters: name === "permute" ? [parameter("one"), parameter("two")] : [parameter("value")], returnType: nativeBool },
+        receiver: { kind: "none" }, parameters: name === "permute" ? [transport(1, 0), transport(0, 1)] : [transport(0, 0)],
         bindingTypeParameters: [], methodTypeParameters: [], invocationTypeParameters: [],
         bindingTypeArgumentSource: "selected-operation-type-arguments", selectedTypeParameterCount: 0 });
       const diagnostic = { extensionId: providerId, extensionCode: "POLICY_OPERATION_REFUSED", numericCode: 9380123, category: "error", message: "The selected policy refuses this operation." };
       export function createTsonicPlugin() {
         return createCsharpProviderPackage({ id: moduleSpecifier, displayName: "Selected policy", providerIdentity: { id: providerId, version: providerVersion,
           extensionContractVersion: ${JSON.stringify(TstsSourceProviderContractVersion)} },
-          modules: [{ moduleSpecifier, providerModuleId, getExports: () => ["keep", "flip", "refused"].map(declaration) }],
+          modules: [{ moduleSpecifier, providerModuleId, getExports: () => ["keep", "flip", "refused", "permute"].map(declaration) }],
           moduleSpecifiers: [{ moduleSpecifier, canonicalModuleSpecifier: moduleSpecifier }],
           virtualDeclarationFileName: () => "tsts-provider://policy/operations.d.ts", moduleDiagnostic: () => diagnostic,
-          createPolicy: () => csharpProviderPolicyContribution(providerId, providerVersion, [relation("keep", "Same"), relation("flip", "Opposite")], [
+          createPolicy: () => csharpProviderPolicyContribution(providerId, providerVersion, [relation("keep", "Same"), relation("flip", "Opposite"), relation("permute", "Permute")], [
             { source: identity("refused"), diagnostic }, { source: identity("flip", "not_the_issued_name"), diagnostic },
           ]),
-          runtime: { artifacts: [{ kind: "source", path: "PolicyOps.cs", text: 'namespace PolicyFixture; public static class Ops { public static bool Same(bool x) => x; public static bool Opposite(bool x) => !x; }' }] }
+          runtime: { artifacts: [{ kind: "source", path: "PolicyOps.cs", text: 'namespace PolicyFixture; public static class Ops { public static bool Same(bool x) => x; public static bool Opposite(bool x) => !x; public static bool Permute(bool one, bool two) => one && !two; }' }] }
         });
       }`);
     const request = { package: fixture.packageOf(packageRoot), packageName, packageRoot, entry };
@@ -85,7 +90,13 @@ test("installed policy selects the actual checked signature, not a peer with the
     assert.doesNotMatch(inert, /ModuleInitializerAttribute|static Module\(\)/u);
     assert.match(inert, /global::PolicyFixture\.Ops\.Same\(/u);
     assert.match(inert, /global::PolicyFixture\.Ops\.Opposite\(/u);
-    const accepted = compile(source + '\nimport { Console } from "@tsonic/dotnet/System.js"; Console.Write("initialized:");', entries);
+    const accepted = compile(source + `
+import { Console } from "@tsonic/dotnet/System.js";
+import { permute } from "@fixture/policy";
+Console.Write("initialized:");
+function left(value:boolean):boolean { Console.Write("left:"); return value; }
+function right(value:boolean):boolean { Console.Write("right:"); return !value; }
+export function ordered(value:boolean):boolean { return permute(left(value), right(value)); }`, [...entries, "ordered"]);
     assert.equal(accepted.kind, "ok", accepted.diagnostics[0]?.message);
     const generated = accepted.value.artifacts.find(row => row.path === "Module.cs").text;
     assert.match(generated, /\[global::System\.Runtime\.CompilerServices\.ModuleInitializerAttribute\]/u);
@@ -99,9 +110,9 @@ test("installed policy selects the actual checked signature, not a peer with the
     const runner = resolve(root, "runner");
     mkdirSync(runner);
     writeFileSync(resolve(runner, "Runner.csproj"), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><ProjectReference Include="../emitted/Policy.csproj" /></ItemGroup></Project>');
-    writeFileSync(resolve(runner, "Program.cs"), 'System.Console.Write($"{PolicyFixture.Ops.Same(true)}:"); System.Console.Write($"{Module.first(true)}:{Module.second(true)}");');
+    writeFileSync(resolve(runner, "Program.cs"), 'System.Console.Write($"{PolicyFixture.Ops.Same(true)}:"); System.Console.Write($"{Module.first(true)}:{Module.second(true)}:"); System.Console.Write(Module.ordered(true));');
     assert.equal(execFileSync("dotnet", ["run", "--project", "Runner.csproj", "--disable-build-servers"],
-      { cwd: runner, encoding: "utf8" }), "initialized:True:True:False");
+      { cwd: runner, encoding: "utf8" }), "initialized:True:True:False:left:right:False");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

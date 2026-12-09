@@ -148,5 +148,6 @@ export type CsharpInterpolatedStringPart =
 export interface CsharpArgument {
   readonly kind: "Argument";
   readonly expression: CsharpExpression;
+  readonly name?: string;
   readonly passing?: "in" | "out" | "ref";
 }

@@ -28,6 +28,7 @@ type Type = Body["result"];
 type Signature = Index["types"]["signatures"][number];
 type Field = Extract<Extract<Body["places"][number]["base"], { readonly kind: "place" }>["projection"], { readonly kind: "field" }>;
 type NativeMember = DotnetTargetMemberProjection["targetMember"];
+type NativeParameter = NativeMember["parameters"][number];
 type NativeCallForwarder = (member: NativeMember, arguments_: readonly CsharpTypeNode[],
   create: (name: string) => CsharpMethodDeclaration | undefined) => CsharpExpression | null;
 type NativeForwardingTarget =
@@ -235,19 +236,23 @@ export function selectedNativeMembers(index: Index, reflectionOf: ReflectionOf,
         if (signature?.kind !== "call" || arguments_ === null || policy.relations.length !== 1 || relation === undefined
           || relation.receiver.kind !== "none" || relation.bindingTypeArgumentSource !== "selected-operation-type-arguments"
           || relation.parameters.length !== signature.parameters.length
-          || !relation.parameters.every((parameter, position) => parameter.sourceParameterIndex === position
-            && parameter.targetParameterIndex === position && parameter.argumentAdapter === undefined
-            && parameter.sourcePassingMode === signature.parameters[position]?.passing
-            && parameter.sourceAcceptsOmission === signature.parameters[position]?.acceptsOmission
-            && parameter.targetAcceptsOmission === (relation.targetMember.parameters[position]?.optional === true)
+          || !relation.parameters.every(parameter => parameter.argumentAdapter === undefined
+            && parameter.sourcePassingMode === signature.parameters[parameter.sourceParameterIndex]?.passing
+            && parameter.sourceAcceptsOmission === signature.parameters[parameter.sourceParameterIndex]?.acceptsOmission
+            && parameter.targetAcceptsOmission === (relation.targetMember.parameters[parameter.targetParameterIndex]?.optional === true)
             && !parameter.sourceRest && !parameter.targetParamsArray)) return null;
+        let targetSlots: number[] | undefined;
+        if (relation.parameters.some(parameter => parameter.sourceParameterIndex !== parameter.targetParameterIndex)) {
+          targetSlots = [];
+          for (const parameter of relation.parameters) targetSlots[parameter.sourceParameterIndex] = parameter.targetParameterIndex;
+        }
         const member = relation.targetMember;
         return selectedStaticAdapter(index, body, call, signature, {
           targetBinding: relation.targetBinding, targetMember: member.csharpInvocation === undefined
             ? { ...member, csharpInvocation: { kind: "static-member", operation: "call", receiver: { kind: "declaring-type" } } } : member,
           bindingTypeParameters: relation.bindingTypeParameters, methodTypeParameters: relation.methodTypeParameters,
           invocationTypeParameters: relation.invocationTypeParameters, selectedTypeParameterCount: relation.selectedTypeParameterCount,
-        }, arguments_, undefined, nominal, forward);
+        }, arguments_, undefined, nominal, forward, targetSlots);
       }
       const selected = selectedNativeCallee(index, body, call, decision, identity, reflection, nominal, receiver, forward);
       return selected !== null && admitReferences(reflection) ? selected : null;
@@ -366,7 +371,7 @@ function directNativeMember(member: NativeMember): boolean {
 
 function selectedStaticAdapter(index: Index, body: Body, call: Call, signature: Signature,
   projection: DotnetTargetFunctionProjection, arguments_: readonly MethodArgument[], reflection: DotnetReflectionTypeDataProvider | undefined,
-  nominal: SelectedNominalOf, forward: NativeCallForwarder): ScalarCallTarget | null {
+  nominal: SelectedNominalOf, forward: NativeCallForwarder, targetSlots?: readonly number[]): ScalarCallTarget | null {
   const { targetMember, targetBinding, bindingTypeParameters, methodTypeParameters, invocationTypeParameters } = projection;
   const invocation = targetMember.csharpInvocation;
   const declaring = targetMember.declaringType;
@@ -396,14 +401,30 @@ function selectedStaticAdapter(index: Index, body: Body, call: Call, signature: 
   if (actual.length !== arguments_.length) return null;
   const binders = [...declaringBinders, ...methodBinders];
   const bindings = nativeArgumentTypes(binders, actual.slice(0, binders.length).map(argument => argument.type));
-  if (bindings === null || !matchesScalarAbi(body, call, signature, targetMember, nativeValueMatch(index, reflection, nominal, bindings))) return null;
-  const defaults = nativeDefaults(index, call, signature, targetMember, nominal);
+  const parameterAt = (position: number): NativeParameter | undefined => {
+    const slot = targetSlots === undefined ? position : targetSlots[position];
+    return slot === undefined ? undefined : targetMember.parameters[slot];
+  };
+  if (bindings === null || !matchesScalarAbi(body, call, signature, targetMember, nativeValueMatch(index, reflection, nominal, bindings), parameterAt)) return null;
+  const defaults = nativeDefaults(index, call, signature, targetMember, nominal, parameterAt);
   if (defaults === null) return null;
   if (!dispatch && invocation.operation === "call" && binders.length === 0) {
     const receiver = csharpQualifiedStaticOwner(declaring);
-    return receiver === undefined ? null : { kind: "invoke", member: { kind: "SimpleMemberAccessExpression", receiver, name: method },
-      ...(defaults === undefined ? {} : { defaults }) };
+    if (receiver === undefined) return null;
+    let argumentNames: string[] | undefined;
+    if (targetSlots !== undefined) {
+      argumentNames = [];
+      for (let position = 0; position < signature.parameters.length; position++) {
+        const parameter = parameterAt(position);
+        const name = parameter === undefined ? undefined : tryCsharpIdentifier(parameter.name);
+        if (name === undefined) return null;
+        argumentNames.push(name);
+      }
+    }
+    return { kind: "invoke", member: { kind: "SimpleMemberAccessExpression", receiver, name: method },
+      ...(defaults === undefined ? {} : { defaults }), ...(argumentNames === undefined ? {} : { argumentNames }) };
   }
+  if (targetSlots !== undefined) return null;
   if (!dispatch && invocation.operation !== "call") {
     if (defaults !== undefined || methodBinders.length !== 0 || targetMember.csharpReturnPassing !== undefined) return null;
     const receiver = csharpQualifiedStaticOwner(declaring, actual.map(argument => argument.syntax));
@@ -482,17 +503,19 @@ function nativeValueMatch(index: Index, reflection: DotnetReflectionTypeDataProv
   return matches;
 }
 
-function matchesScalarAbi(body: Body, call: Call, signature: Signature, targetMember: NativeMember, matches: NativeValueMatch): boolean {
+function matchesScalarAbi(body: Body, call: Call, signature: Signature, targetMember: NativeMember, matches: NativeValueMatch,
+  parameterAt = (position: number): NativeParameter | undefined => targetMember.parameters[position]): boolean {
   const location = returnedLocationLocal(body, call.destination);
   if (location !== null && targetMember.csharpReturnPassing !== location.mode) return false;
   const returned = targetMember.kind === "constructor" ? targetMember.declaringType : targetMember.returnType;
   if (returned === undefined
     || !matches(signature.result, returned)
     || targetMember.parameters.length !== signature.parameters.length) return false;
-  for (const [position, target] of targetMember.parameters.entries()) {
+  for (let position = 0; position < signature.parameters.length; position++) {
+    const target = parameterAt(position);
     const formal = signature.parameters[position];
     const argument = call.arguments[position];
-    if (formal === undefined || argument === undefined
+    if (target === undefined || formal === undefined || argument === undefined
       || target.passingMode !== formal.passing || target.paramsArray === true || !matches(formal.type, target.type)) return false;
     if (argument.kind === "omitted") {
       if (formal.kind !== "optional" || !formal.acceptsOmission || formal.passing !== "by-value" || target.optional !== true) return false;
@@ -507,7 +530,8 @@ function matchesScalarAbi(body: Body, call: Call, signature: Signature, targetMe
   return true;
 }
 
-function nativeDefaults(index: Index, call: Call, signature: Signature, member: NativeMember, nominal: SelectedNominalOf):
+function nativeDefaults(index: Index, call: Call, signature: Signature, member: NativeMember, nominal: SelectedNominalOf,
+  parameterAt = (position: number): NativeParameter | undefined => member.parameters[position]):
   readonly CsharpArgument[] | undefined | null {
   let defaults: CsharpArgument[] | undefined;
   if (call.callee.kind !== "direct") return undefined;
@@ -515,7 +539,7 @@ function nativeDefaults(index: Index, call: Call, signature: Signature, member: 
     if (argument.kind !== "omitted") continue;
     const selected = call.callee.resolution.decision.parameters[position];
     const formal = signature.parameters[position];
-    const target = member.parameters[position];
+    const target = parameterAt(position);
     if (selected?.kind !== "native-default" || selected.parameter !== position || formal?.type !== selected.type || target === undefined) return null;
     const type = target.type.kind === "type-parameter" ? scalarType(index.types, formal.type, nominal)
       : csharpTypeFromTargetTypeRef(target.type, undefined);

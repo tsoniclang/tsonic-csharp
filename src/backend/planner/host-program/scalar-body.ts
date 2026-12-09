@@ -38,7 +38,8 @@ export interface ScalarBodyNames {
 }
 
 export type ScalarCallTarget =
-  | { readonly kind: "invoke"; readonly member: CsharpExpression; readonly defaults?: readonly CsharpArgument[] }
+  | { readonly kind: "invoke"; readonly member: CsharpExpression; readonly defaults?: readonly CsharpArgument[];
+      readonly argumentNames?: readonly string[] }
   | { readonly kind: "construct"; readonly type: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
   | { readonly kind: "receiver-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[];
       readonly declaringReceiver?: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
@@ -533,6 +534,14 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
         const target = names.callee(end, provided);
         if (target === null) return refuse(end.origin, "scalar direct callee");
         if (target.kind !== "member" && target.defaults !== undefined) arguments_.push(...target.defaults);
+        if (target.kind === "invoke" && target.argumentNames !== undefined) {
+          if (arguments_.length !== target.argumentNames.length) return refuse(end.origin, "selected native named argument count");
+          for (const [position, argument] of arguments_.entries()) {
+            const name = target.argumentNames[position];
+            if (name === undefined) return refuse(end.origin, "selected native named argument slot");
+            arguments_[position] = { ...argument, name };
+          }
+        }
         if (target.kind === "receiver-invoke") {
           const receiver = end.receiver === null ? null : operandOf(body, types, names, end.receiver);
           if (receiver === null) return refuse(end.origin, "native instance receiver transport");
