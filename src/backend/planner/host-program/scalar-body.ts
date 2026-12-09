@@ -107,14 +107,16 @@ const systemType = (type: string): CsharpTypeNode => ({
 });
 
 function scalarTypeSpelling(types: Types, type: Type): string | null {
-  const term = types.terms[type];
+  let term = types.terms[type];
   if (term?.kind === "intrinsic" && term.intrinsic === "void") return "void";
-  if (term?.kind === "string" || term?.kind === "literal" && term.value.kind === "string"
-    && types.terms[term.base]?.kind === "string") return "string";
-  if (term?.kind === "literal" && term.value.kind === "number") {
+  if (term?.kind === "literal") {
     const base = types.terms[term.base];
-    if (base?.kind === "primitive" && base.primitive === "float64") return "double";
+    if (term.value.kind === "string" && base?.kind === "string") return "string";
+    if (base?.kind !== "primitive" || !(term.value.kind === "boolean" && base.primitive === "bool"
+      || term.value.kind === "number" && base.primitive === "float64")) return null;
+    term = base;
   }
+  if (term?.kind === "string") return "string";
   if (term?.kind !== "primitive") return null;
   const render = csharpSourcePrimitiveCsharpRender(term.primitive);
   return render.kind === "predefined" ? render.name : null;
@@ -227,9 +229,7 @@ function constant(types: Types, row: MirConstant, addressWidth: ScalarBodyNames[
   if (value.kind === "absence") return optionalScalar(types, row.type) !== null || absenceType(types, row.type)
     ? { kind: "LiteralExpression", value: null } : null;
   const carrier = scalarTypeSpelling(types, row.type);
-  const term = types.terms[row.type];
-  if (value.kind === "boolean" && (carrier === "bool" || term?.kind === "literal" && term.value.kind === "boolean"
-    && scalarTypeSpelling(types, term.base) === "bool")) return { kind: "LiteralExpression", value: value.value };
+  if (value.kind === "boolean" && carrier === "bool") return { kind: "LiteralExpression", value: value.value };
   if (value.kind === "string" && carrier === "string") return { kind: "LiteralExpression", value: value.value };
   if (value.kind === "number" && carrier === "double") {
     const parsed = value.value.negativeZero ? -0 : parseFiniteNumberLiteral(value.token);
