@@ -1728,6 +1728,66 @@ export function discard(): void { Api.Peer; }`;
   `, { reference: assembly }), "False:2|False:12|4:True|True:234|True:2|25");
 });
 
+test("reflected arity family applications use the selected declaring type", async tester => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-native-static-family-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `namespace StaticFamilyFixture;
+public class Api {
+    public static bool Value;
+    public static int Trace;
+    public static bool Before { get { Trace = Trace * 10 + 1; return false; } }
+    public static bool Ready { get { Trace = Trace * 10 + 2; return Value; } set { Trace = Trace * 10 + 4; Value = value; } }
+    public static bool Next { get { Trace = Trace * 10 + 3; return true; } }
+    public static bool Choose(bool value) { Trace = Trace * 10 + 5; return !value; }
+}
+public class Api<T> { public static bool Other => false; }`);
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const source = `import { Api as Family } from "@tsonic/dotnet/StaticFamilyFixture.js";
+export function prefixed(): boolean { return (Family.Before, Family).Ready; }
+export function update(): boolean { return Family.Ready ||= Family.Next; }
+export function call(): boolean { return (Family.Before, Family).Choose(Family.Next); }`;
+  const { pipelineWiring } = await import(pathToFileURL(resolve(hostRoot, "packages/host/dist/pipeline/wiring.js")));
+  const inventory = tester.mock.method(pipelineWiring.decls, "membersOf", () => assert.fail("A static family application opens no class inventory."));
+  const qualify = pipelineWiring.decls.qualifyAccessorArm;
+  const arm = tester.mock.method(pipelineWiring.decls, "qualifyAccessorArm", (deps, selection, unit) => qualify({ ...deps, declarations: {
+    ...deps.declarations, classDescriptionOf: () => assert.fail("A static family property opens no class description."),
+  } }, selection, unit));
+  try {
+    const result = await compileReflectedSource(source, ["prefixed", "update", "call"], (program, options, target) => {
+      const calls = program.modules.flatMap(module => module.bodies).flatMap(row => row.kind === "selected"
+        ? row.mir.blocks.flatMap(block => block.terminator.kind === "call" ? [block.terminator] : []) : []);
+      const properties = calls.filter(call => call.callee.kind === "accessor");
+      const methods = calls.filter(call => call.callee.kind === "direct");
+      assert.equal(calls.length, 8);
+      assert.equal(properties.length, 7);
+      assert.equal(methods.length, 1);
+      assert.ok(properties.every(call => call.receiver === null && call.arguments.length === (call.callee.role === "setter" ? 1 : 0)));
+      assert.equal(methods[0].receiver, null);
+      assert.equal(methods[0].arguments.length, 1);
+      return target.handoff(program, options);
+    }, [assembly]);
+    assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+    assert.ok(arm.mock.calls.every(call => "operand" in call.arguments[1]));
+    const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+    assert.equal(runNative(artifact, `
+      System.Console.Write($"{Module.prefixed()}:{StaticFamilyFixture.Api.Trace}|");
+      StaticFamilyFixture.Api.Trace = 0;
+      System.Console.Write($"{Module.update()}:{StaticFamilyFixture.Api.Trace}|");
+      StaticFamilyFixture.Api.Trace = 0;
+      System.Console.Write($"{Module.update()}:{StaticFamilyFixture.Api.Trace}|");
+      StaticFamilyFixture.Api.Trace = 0;
+      System.Console.Write($"{Module.call()}:{StaticFamilyFixture.Api.Trace}");
+    `, { reference: assembly }), "False:12|True:234|True:2|False:135");
+  } finally {
+    arm.mock.restore();
+    inventory.mock.restore();
+  }
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
