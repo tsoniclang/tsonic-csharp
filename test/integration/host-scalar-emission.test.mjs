@@ -1649,7 +1649,7 @@ export function copied(value: Slot<boolean>): boolean { value.Item = true; retur
   `, { reference: assembly }), "True:False:24|True:False:True:1234|True:True:12|125:True:False");
 });
 
-test("a selected static property has no instance receiver and preserves each reached effect", async () => {
+test("a selected static property has no instance receiver and preserves each reached effect", async tester => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-native-static-property-"));
@@ -1667,10 +1667,25 @@ public static class Api {
 }`);
   const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
-  const source = `import { Api } from "@tsonic/dotnet/StaticPropertyFixture.js";
+  const propertyOnly = `import { Api } from "@tsonic/dotnet/StaticPropertyFixture.js";
 export function read(): boolean { return Api.Ready; }
+export function write(value: boolean): void { Api.Ready = value; }`;
+  const { pipelineWiring } = await import(pathToFileURL(resolve(hostRoot, "packages/host/dist/pipeline/wiring.js")));
+  const qualify = pipelineWiring.decls.qualifyAccessorArm;
+  const inventory = tester.mock.method(pipelineWiring.decls, "membersOf", () => assert.fail("A selected native property does not open a receiver inventory."));
+  const arm = tester.mock.method(pipelineWiring.decls, "qualifyAccessorArm", (deps, selection, unit) => qualify({ ...deps, declarations: {
+    ...deps.declarations, classDescriptionOf: () => assert.fail("A selected native property does not open a class shape."),
+  } }, selection, unit));
+  try {
+    const direct = await compileReflectedSource(propertyOnly, ["read", "write"], emitScalarTarget, [assembly]);
+    assert.equal(direct.kind, "ok", direct.diagnostics[0]?.message);
+    assert.deepEqual(arm.mock.calls.map(call => call.arguments[1].role), ["getter", "setter"]);
+  } finally {
+    arm.mock.restore();
+    inventory.mock.restore();
+  }
+  const source = `${propertyOnly}
 export function prefix(): boolean { return (Api.Mark(), Api).Ready; }
-export function write(value: boolean): void { Api.Ready = value; }
 export function update(): boolean { return Api.Ready ||= Api.Next(); }
 export function discard(): void { Api.Peer; }`;
   const result = await compileReflectedSource(source, ["read", "prefix", "write", "update", "discard"], (program, options, target) => {
