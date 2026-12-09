@@ -750,6 +750,68 @@ test("a string cell entry does not satisfy its own module's earlier initializer"
   assert.equal(runNative(ordered.value.artifacts[0], "System.Console.Write(Module.chosen);"), "ready");
 });
 
+for (const library of ["native", "es5"]) test(`selected native string iteration keeps original UTF-16 units (${library})`, async () => {
+  const source = `let pulls:int = 0;
+function original(value:string):string { pulls = pulls + 1; return value; }
+export function pieces(value:string):string {
+  let output:string = "";
+  for (const part of original(value)) {
+    if (part === "_") continue;
+    if (part === "!") break;
+    output = output + part + "|";
+  }
+  return output;
+}
+export function calls():int { return pulls; }`;
+  const result = await compileSource(source, ["pieces", "calls"], (program, options, target) => {
+    const entry = program.index.initialization.external.find(row => row.name === "pieces");
+    const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const writes = body.mir.blocks.flatMap(block => block.statements).filter(row => row.kind === "assign" && row.value.kind === "binary"
+      && row.value.operation.decision.operation.kind === "utf16-string-iteration");
+    assert.deepEqual(writes.map(row => row.value.operation.decision.operation.step), ["test", "width"]);
+    assert.equal(writes[0].value.left.place, writes[1].value.left.place);
+    assert.equal(writes[0].value.right.place, writes[1].value.right.place);
+    const values = body.mir.blocks.map(block => block.terminator).filter(term => term.kind === "invoke"
+      && term.operation.decision.operation.kind === "utf16-string-iteration");
+    assert.equal(values.length, 1);
+    assert.deepEqual(values[0].operands, [writes[0].value.left, writes[0].value.right, { kind: "place", place: writes[1].place }]);
+    assert.equal(values[0].unwind.kind, "escape");
+    return target.handoff(program, options);
+  }, defaultOptions, { library });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal((artifact.text.match(/\.Substring\(/gu) ?? []).length, 1);
+  assert.doesNotMatch(artifact.text, /EnumerateRunes|ToCharArray|IEnumerable/u);
+  assert.equal(runNative(artifact, String.raw`using System;
+using System.Linq;
+static string Units(string value) => string.Join(".", value.Select(unit => ((int)unit).ToString("x4")));
+Console.Write($"{Units(Module.pieces("a\uD83D\uDE00_b!c"))}:{Units(Module.pieces("\uD800x\uDC00"))}:{Units(Module.pieces(""))}:{Module.calls()}");`),
+    "0061.007c.d83d.de00.007c.0062.007c:d800.007c.0078.007c.dc00.007c::3");
+});
+
+test("native string element creation keeps the selected protected exit", async () => {
+  const source = `let done:boolean = false;
+export function first(value:string):string {
+  done = false;
+  try { for (const part of value) return part; return ""; }
+  finally { done = true; }
+}
+export function cleaned():boolean { return done; }
+export function literal():string { for (const part of "😀z") return part; return ""; }`;
+  const result = await compileReflectedSource(source, ["first", "cleaned", "literal"], (program, options, target) => {
+    const entry = program.index.initialization.external.find(row => row.name === "first");
+    const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const value = body.mir.blocks.map(block => block.terminator).find(term => term.kind === "invoke"
+      && term.operation.decision.operation.kind === "utf16-string-iteration");
+    assert.equal(value.operation.decision.operation.step, "value");
+    assert.equal(value.unwind.kind, "carry");
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.equal(runNative(result.value.artifacts[0], 'System.Console.Write($"{Module.first(\"😀z\")}:{Module.cleaned()}:{Module.first(\"\")}:{Module.cleaned()}:{Module.literal()}");'),
+    "😀:True::True:😀");
+});
+
 test("a reflected derived class retains its imported canonical base without an executable body", async () => {
   const source = `import { Thread } from "@tsonic/dotnet/System.Threading.js";
 export function barrier(value: number): number { Thread.MemoryBarrier(); return value; }`;

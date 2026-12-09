@@ -71,6 +71,8 @@ const number = (value: number): CsharpExpression => ({ kind: "NumericLiteralExpr
 const plus = (left: CsharpExpression, right: CsharpExpression): CsharpExpression =>
   ({ kind: "BinaryExpression", left, right, operatorToken: { kind: "PlusToken" } });
 const lengthOf = (receiver: CsharpExpression): CsharpExpression => ({ kind: "SimpleMemberAccessExpression", receiver, name: "Length" });
+const lessThan = (left: CsharpExpression, right: CsharpExpression): CsharpExpression =>
+  ({ kind: "BinaryExpression", left, right, operatorToken: { kind: "LessThanToken" } });
 const localName = (local: MirBody["locals"][number]["id"]): string => `local${local}`;
 const rangeLengthName = (start: MirBlock["id"]): string => `arrayRangeLength${start}`;
 const content = (statements: readonly CsharpStatement[]): CsharpBlock => ({ kind: "Block", statements });
@@ -248,6 +250,31 @@ function operandOf(body: MirBody, types: Types, names: ScalarAccess, operand: Mi
   return row === undefined ? null : constant(types, row);
 }
 
+function savedIterationOperand(body: MirBody, operand: MirOperand, type: Type): boolean {
+  if (operand.kind !== "place") return false;
+  const place = body.places[operand.place];
+  const local = place?.base.kind === "local" ? body.locals[place.base.local] : undefined;
+  return local?.role.kind === "temporary" && local.mode === "local" && place?.storage === type;
+}
+
+function isInt32(types: Types, type: Type): boolean {
+  const row = types.terms[type];
+  return row?.kind === "primitive" && row.primitive === "int32";
+}
+
+function codePointWidth(receiver: CsharpExpression, cursor: CsharpExpression): CsharpExpression {
+  const following = plus(cursor, number(1));
+  const surrogate = (method: "IsHighSurrogate" | "IsLowSurrogate", index: CsharpExpression): CsharpExpression => ({
+    kind: "InvocationExpression", callee: { kind: "SimpleMemberAccessExpression", receiver: systemType("Char"), name: method },
+    arguments: [{ kind: "Argument", expression: { kind: "ElementAccessExpression", receiver, arguments: [index] } }],
+  });
+  const and = (left: CsharpExpression, right: CsharpExpression): CsharpExpression =>
+    ({ kind: "BinaryExpression", left, right, operatorToken: { kind: "AmpersandAmpersandToken" } });
+  return { kind: "ConditionalExpression",
+    condition: and(and(surrogate("IsHighSurrogate", cursor), lessThan(following, lengthOf(receiver))), surrogate("IsLowSurrogate", following)),
+    whenTrue: number(2), whenFalse: number(1) };
+}
+
 function indexedAccess(body: MirBody, types: Types, names: ScalarAccess, selected: MirPlace["id"], readOnly: boolean): IndexedAccess | null {
   const place = body.places[selected];
   if (place === undefined) return null;
@@ -411,6 +438,19 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   const decision = value.operation.decision;
   const operation = decision.operation;
   if (decision.execution.kind !== "pure") return refuse(statement.origin, "binary operation");
+  if (operation.kind === "utf16-string-iteration") {
+    const [receiverType, cursorType] = decision.operands;
+    const expected = operation.step === "test" ? "bool" : "int";
+    if (operation.step === "value" || decision.operands.length !== 2 || receiverType === undefined || cursorType === undefined
+      || scalarTypeSpelling(types, receiverType) !== "string" || !isInt32(types, cursorType)
+      || scalarTypeSpelling(types, decision.result) !== expected
+      || !savedIterationOperand(body, value.left, receiverType) || !savedIterationOperand(body, value.right, cursorType))
+      return refuse(statement.origin, "native UTF-16 cursor test or width");
+    const receiver = operandOf(body, types, names, value.left);
+    const cursor = operandOf(body, types, names, value.right);
+    if (receiver === null || cursor === null) return refuse(statement.origin, "native UTF-16 cursor operands");
+    return assignment(destination, operation.step === "test" ? lessThan(cursor, lengthOf(receiver)) : codePointWidth(receiver, cursor));
+  }
   const result = types.terms[decision.result];
   const integer = operation.kind === "native-operator" && signedInteger(operation.carrier)
     && result?.kind === "primitive" && result.primitive === operation.carrier ? operation : null;
@@ -679,6 +719,25 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
         const right = operandOf(body, types, names, rightOperand);
         return destination === null || left === null || right === null ? refuse(end.origin, "native string concatenation operands")
           : transfer(end.next, [assignment(destination, plus(left, right))]);
+      }
+      if (operation.kind === "utf16-string-iteration" && operation.step === "value") {
+        const [receiver, cursor, width] = end.operands;
+        const [receiverType, cursorType, widthType] = end.operation.decision.operands;
+        if (!unwinds(end.unwind) || execution.kind !== "invocation" || execution.failure !== "unwind" || execution.writesStorage
+          || end.destination === null || end.operands.length !== 3 || end.operation.decision.operands.length !== 3
+          || receiver === undefined || cursor === undefined || width === undefined || receiverType === undefined || cursorType === undefined
+          || widthType !== cursorType || !isInt32(types, cursorType) || scalarTypeSpelling(types, receiverType) !== "string"
+          || types.terms[result]?.kind !== "string" || !savedIterationOperand(body, receiver, receiverType)
+          || !savedIterationOperand(body, cursor, cursorType) || !savedIterationOperand(body, width, widthType))
+          return refuse(end.origin, "native UTF-16 element transfer");
+        const destination = placeOf(body, types, names, end.destination, "location");
+        const source = operandOf(body, types, names, receiver);
+        const start = operandOf(body, types, names, cursor);
+        const length = operandOf(body, types, names, width);
+        if (destination === null || source === null || start === null || length === null) return refuse(end.origin, "native UTF-16 element operands");
+        return transfer(end.next, [assignment(destination, { kind: "InvocationExpression",
+          callee: { kind: "SimpleMemberAccessExpression", receiver: source, name: "Substring" },
+          arguments: [{ kind: "Argument", expression: start }, { kind: "Argument", expression: length }] })]);
       }
       if (operation.kind === "native-operator" && operation.operator === "/" && signedInteger(operation.carrier)) {
         const resultType = types.terms[result];
