@@ -55,4 +55,16 @@ export function run(flag:boolean):boolean {
     const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
     assert.equal(runNative(artifact, 'System.Console.Write($"{Module.run(false)}:{Module.run(true)}");'), "False:True");
   });
+
+  test(`two factories return distinct callable bodies with the same native signature (${library})`, async () => {
+    const result = await compileReflectedSource(`
+function identity():(value:boolean)=>boolean {return (value:boolean):boolean=>value;}
+function invert():(value:boolean)=>boolean {return (value:boolean):boolean=>!value;}
+export function run(flag:boolean):boolean {
+  const first=identity(); const second=invert(); return first(flag) && second(false);
+}`, ["run"], (program, options, target) => target.handoff(program, options), [], { library });
+    assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+    const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+    assert.equal(runNative(artifact, 'System.Console.Write($"{Module.run(false)}:{Module.run(true)}");'), "False:True");
+  });
 }
