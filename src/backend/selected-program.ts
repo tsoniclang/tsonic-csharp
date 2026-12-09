@@ -1,8 +1,10 @@
 import { hostDiagnosticCode } from "@tsonic/host";
-import type { Result, SelectedTarget, TargetHandoff } from "@tsonic/host";
+import type { PreparedTargetPack, Result, SelectedTarget, TargetHandoff } from "@tsonic/host";
 import { resolve } from "node:path";
 import { openCsharpReflectionInputs } from "../compilation/reflection-inputs.js";
 import { csharpNativeFacts } from "../compilation/native-facts.js";
+import { csharpCheckerInputs, loadCsharpSourceModules } from "../compilation/source-registrations.js";
+import type { CsharpCheckerInputs, CsharpSourceModules } from "../compilation/source-registrations.js";
 import { isCsharpTargetOption, selectedCsharpTargetConfiguration } from "../options/csharp-target-options.js";
 import type { DotnetReflectionTypeDataProvider } from "../providers/native/reflection/provider.js";
 import { csharpSourceProfileContributions } from "../source/profiles/source-profile-declarations.js";
@@ -35,11 +37,22 @@ interface SelectedCsharpTarget {
   readonly declarations: ReturnType<typeof csharpSourceProfileContributions>["declarations"];
   readonly nativeFacts: ReturnType<typeof csharpNativeFacts>;
   readonly safetyProviders: typeof csharpSourceSafetyProviders;
+  readonly checker: CsharpCheckerInputs;
 }
 
-export function withSelectedCsharpTarget<Value>(selection: SelectedTarget,
+type WithSelectedCsharpTarget = <Value>(selection: SelectedTarget,
   paths: { readonly projectDirectory: string; readonly targetOutputRoot: string; readonly cacheRoot: string },
-  use: (target: SelectedCsharpTarget) => Result<Value>): Result<Value> {
+  use: (target: SelectedCsharpTarget) => Result<Value>) => Result<Value>;
+
+export async function loadSelectedCsharpTarget(): Promise<Result<{ readonly package: PreparedTargetPack["package"]; readonly open: WithSelectedCsharpTarget }>> {
+  const modules = await loadCsharpSourceModules();
+  if (modules.kind === "refused") return modules;
+  return { kind: "ok", diagnostics: [], value: { package: modules.value.language.package, open: (selection, paths, use) =>
+    withSelectedCsharpTarget(modules.value, selection, paths, use) } };
+}
+
+function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, selection: SelectedTarget,
+  paths: Parameters<WithSelectedCsharpTarget>[1], use: (target: SelectedCsharpTarget) => Result<Value>): Result<Value> {
   const { target } = selection;
   if (target.id !== csharpTargetId)
     return refuseCsharp(invalidOption, "The selected target is not C#.", null);
@@ -108,7 +121,9 @@ export function withSelectedCsharpTarget<Value>(selection: SelectedTarget,
     return { kind: "ok", value: materializeSelectedOutput({ path: "Module.cs", unit: plan.syntax }, project), diagnostics: [] };
   };
   try {
-    return use({ reflection, handoff, targetFramework: configuration.targetFramework,
+    const checker = csharpCheckerInputs(modules, reflection, configuration.targetFramework);
+    if (checker.kind === "refused") return checker;
+    return use({ reflection, handoff, checker: checker.value, targetFramework: configuration.targetFramework,
       declarations: csharpSourceProfileContributions(selection.surfaceIds).declarations,
       nativeFacts: csharpNativeFacts(), safetyProviders: csharpSourceSafetyProviders });
   } finally {
