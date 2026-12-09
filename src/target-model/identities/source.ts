@@ -13,3 +13,10 @@ export const csharpSafetyProviderNames = Object.freeze({
   safetyBuilderExport: "__TsonicCsharpSafetyBuilder",
   safetyMemberBuilderExport: "__TsonicCsharpSafetyMemberBuilder",
 });
+
+export const csharpSourceSafetyProvider = Object.freeze({
+  providerId: csharpSourceVirtualModulesProviderId,
+  providerVersion: csharpProviderVersion,
+  providerModuleId: csharpLangModule,
+  names: csharpSafetyProviderNames,
+});

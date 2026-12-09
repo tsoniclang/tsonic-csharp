@@ -8,7 +8,7 @@ import {
 import {
   createCsharpProviderPackage,
   csharpProviderPolicyContribution,
-} from "../../../dist/public/provider.js";
+} from "@tsonic/target-csharp/provider";
 
 const foundation = `
 interface Object {}
@@ -23,7 +23,7 @@ interface RegExp {}
 interface Array<T> { length: number; [index: number]: T; }
 `;
 
-function fixtureExtension(includeForeign = false) {
+function fixtureProvider(includeForeign = false) {
   const reference = (exportName, binding) => ({ kind: "provider-ref", moduleSpecifier: "basics", exportName, ...binding });
   const namedBase = reference("Base", { localName: "BaseValue" });
   const defaultBase = reference("default", { localName: "DefaultValue" });
@@ -79,19 +79,21 @@ function fixtureExtension(includeForeign = false) {
     createPolicy: () => csharpProviderPolicyContribution(identity.id, identity.version, [], []),
     runtime: {},
   });
-  return packageExtension(plugin);
+  return packageProvider(plugin);
 }
 
-function packageExtension(plugin) {
-  return plugin.sourceCompilerContributions({
+function packageProvider(plugin) {
+  const contributions = plugin.sourceCompilerContributions({
     project: { entryPoint: "index.ts", rootDir: ".", targets: [] }, projectDirectory: "/src", target: { id: "csharp" },
     selectedCapabilityIds: [plugin.id], selectedSurfaceIds: [], capability: plugin,
-  }).extensions[0];
+  });
+  assert.equal(contributions.declarationProviders.length, 1);
+  return contributions.declarationProviders[0];
 }
 
-function foreignExtension() {
+function foreignProvider() {
   const identity = { id: "fixture.outside", version: "2.0.0", extensionContractVersion: TstsSourceProviderContractVersion };
-  return packageExtension(createCsharpProviderPackage({
+  return packageProvider(createCsharpProviderPackage({
     id: "@fixture/outside", displayName: "Foreign package", providerIdentity: identity,
     modules: [{
       moduleSpecifier: "outside/package", providerModuleId: "foreign-model",
@@ -105,10 +107,7 @@ function foreignExtension() {
 }
 
 test("SDK imports preserve reference aliases and distinct named/default/namespace binding identities", () => {
-  const providers = [];
-  fixtureExtension().initialize({ registerSourceDeclarationProvider: (provider) => providers.push(provider) });
-  assert.equal(providers.length, 1);
-  const provider = providers[0];
+  const provider = fixtureProvider();
   const expectedImports = [
     { moduleSpecifier: "basics", defaultImport: "DefaultType", typeOnly: true },
     { moduleSpecifier: "basics", defaultImport: "DefaultValue", typeOnly: false },
@@ -129,24 +128,20 @@ test("SDK imports preserve reference aliases and distinct named/default/namespac
 
 test("real TSTS accepts SDK alias imports and value-capable default/namespace heritage", () => {
   for (const specifier of ["consumer", "measurements/consumer"]) {
-    const checked = check(fixtureExtension(), specifier);
+    const checked = check(fixtureProvider(), specifier);
     assert.equal(formatDiagnostics(checked.diagnostics), "");
     assert.deepEqual(checked.extensionDiagnostics, []);
   }
 });
 
 test("foreign provider references produce imports without claiming ownership and satisfy real TSTS heritage", () => {
-  const sourceExtension = fixtureExtension(true);
-  const providers = [];
-  sourceExtension.initialize({ registerSourceDeclarationProvider: (provider) => providers.push(provider) });
-  assert.equal(providers.length, 1);
-  const provider = providers[0];
+  const provider = fixtureProvider(true);
   assert.deepEqual(provider.ownsModule("outside/package", {}), { kind: "unowned" });
   const model = provider.getDeclarationModel(provider.resolveModule("consumer", {}), { context: {}, materialization: { kind: "complete" } });
   assert.deepEqual(model.imports.find((entry) => entry.moduleSpecifier === "outside/package"), {
     moduleSpecifier: "outside/package", namedImports: [{ exportedName: "Foreign", kind: "value" }], typeOnly: false,
   });
-  const checked = check([sourceExtension, foreignExtension()], "consumer", `
+  const checked = check([provider, foreignProvider()], "consumer", `
     import { ForeignChild } from "consumer";
     import type { Foreign } from "outside/package";
     export class ForeignDerived extends ForeignChild {}
@@ -157,10 +152,10 @@ test("foreign provider references produce imports without claiming ownership and
 });
 
 test("real TSTS rejects missing foreign imports even when the other provider is registered", () => {
-  const sourceExtension = fixtureExtension(true);
-  const checked = check([withImportMutation(sourceExtension, (imports) =>
+  const provider = fixtureProvider(true);
+  const checked = check([withImportMutation(provider, (imports) =>
     imports.filter((entry) => entry.moduleSpecifier !== "outside/package")
-  ), foreignExtension()], "consumer");
+  ), foreignProvider()], "consumer");
   assert.ok(checked.extensionDiagnostics.some((diagnostic) => diagnostic.numericCode === 9000018 && diagnostic.extensionCode === "INVALID_PROVIDER_DECLARATION_MODEL"));
 });
 
@@ -184,33 +179,20 @@ test("real TSTS rejects canonicalized import aliases, wrong import kinds and typ
     }))],
   ];
   for (const [name, mutateImports] of mutations) {
-    const checked = check(withImportMutation(fixtureExtension(), mutateImports), "consumer");
+    const checked = check(withImportMutation(fixtureProvider(), mutateImports), "consumer");
     assert.ok(checked.extensionDiagnostics.some((diagnostic) => diagnostic.numericCode === 9000018 && diagnostic.extensionCode === "INVALID_PROVIDER_DECLARATION_MODEL"), name);
   }
 });
 
-function withImportMutation(sourceExtension, mutateImports) {
-  return {
-    ...sourceExtension,
-    initialize(context) {
-      sourceExtension.initialize({
-        registerSourceDeclarationProvider(provider) {
-          context.registerSourceDeclarationProvider({
-            ...provider,
-            getDeclarationModel(resolution, request) {
-              const model = provider.getDeclarationModel(resolution, request);
-              return model.providerModuleId === "consumer-model"
-                ? { ...model, imports: mutateImports(model.imports) }
-                : model;
-            },
-          });
-        },
-      });
-    },
-  };
+function withImportMutation(provider, mutateImports) {
+  return { ...provider, getDeclarationModel(resolution, request) {
+    const model = provider.getDeclarationModel(resolution, request);
+    return model.providerModuleId === "consumer-model" ? { ...model, imports: mutateImports(model.imports) } : model;
+  } };
 }
 
-function check(sourceExtensions, specifier, additionalSource = "") {
+function check(input, specifier, additionalSource = "") {
+  const providers = Array.isArray(input) ? input : [input];
   return createCompilerSessionFromFiles({
     currentDirectory: "/src",
     files: {
@@ -227,6 +209,7 @@ function check(sourceExtensions, specifier, additionalSource = "") {
     },
     rootFiles: ["/src/foundation.d.ts", "/src/index.ts"],
     compilerOptions: { module: "esnext", moduleResolution: "bundler", noLib: true, strict: true, target: "esnext" },
-    extensionHostOptions: { extensions: Array.isArray(sourceExtensions) ? sourceExtensions : [sourceExtensions] },
+    extensionHostOptions: { extensions: providers.map(provider => ({ identity: provider.identity,
+      initialize(context) { context.registerSourceDeclarationProvider(provider); } })) },
   }).checkSource();
 }

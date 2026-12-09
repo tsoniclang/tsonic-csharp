@@ -4,7 +4,7 @@ import type {
   ProviderExportDeclaration,
   ProviderIdentity,
 } from "@tsonic/tsts";
-import type { TargetRuntimeContributions } from "@tsonic/target-api/artifacts";
+import type { CsharpRuntimeContributions } from "../../target-model/project/runtime.js";
 import type { CsharpProviderPolicyContribution } from "../model/provider-policy-contribution.js";
 
 export interface CsharpProviderModuleDefinition {
@@ -30,5 +30,5 @@ export interface CsharpProviderPackageDefinition {
   readonly resolutionEvidence?: readonly ExtensionEvidence[];
   readonly declarationEvidence?: readonly ExtensionEvidence[];
   createPolicy(selectedSurfaceIds: readonly string[]): CsharpProviderPolicyContribution;
-  readonly runtime: TargetRuntimeContributions;
+  readonly runtime: CsharpRuntimeContributions;
 }

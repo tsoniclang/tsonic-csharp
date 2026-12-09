@@ -1,7 +1,6 @@
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { TargetRuntimeContributions, TargetRuntimeReference } from "@tsonic/target-api/artifacts";
-import type { CsharpRuntimeProjectSource } from "../../target-model/project/runtime.js";
+import type { CsharpRuntimeContributions, CsharpRuntimeProjectSource, CsharpRuntimeReference } from "../../target-model/project/runtime.js";
 
 function runtimeSource(project: string, properties: string,
   dependencies: CsharpRuntimeProjectSource["dependencies"] = undefined): CsharpRuntimeProjectSource {
@@ -21,10 +20,10 @@ export const csharpJsRuntimeSource = runtimeSource(
   "@tsonic/csharp-js/runtime.csproj", "@tsonic/csharp-js/runtime.props",
   Object.freeze({ TsonicCsharpRuntimeProject: csharpCoreRuntimeSource }));
 
-export function csharpRuntimeSourceContributions(source: CsharpRuntimeProjectSource): TargetRuntimeContributions {
+export function csharpRuntimeSourceContributions(source: CsharpRuntimeProjectSource): CsharpRuntimeContributions {
   const active = new Set<CsharpRuntimeProjectSource>();
   const visited = new Set<CsharpRuntimeProjectSource>();
-  const references: TargetRuntimeReference[] = [];
+  const references: CsharpRuntimeReference[] = [];
   const visit = (entry: CsharpRuntimeProjectSource): void => {
     if (visited.has(entry)) return;
     if (active.has(entry)) throw new Error("C# runtime source project dependencies contain a cycle.");

@@ -2,9 +2,7 @@ import type {
   TargetProviderDescriptor,
   TargetSurfaceImplementation,
 } from "@tsonic/target-api";
-import type {
-  TargetRuntimeContributions,
-} from "@tsonic/target-api/artifacts";
+import type { CsharpRuntimeContributions } from "../target-model/project/runtime.js";
 import {
   csharpJsSurfaceSourceProfileContributions,
 } from "../source/profiles/js-source-profile-declarations.js";
@@ -34,7 +32,7 @@ export const csharpTargetSurfaces: readonly TargetSurfaceImplementation[] = Obje
         extensions: Object.freeze([createJsSourceSemanticsExtension()]),
       });
     },
-    runtimeContributions(): TargetRuntimeContributions {
+    runtimeContributions(): CsharpRuntimeContributions {
       return csharpRuntimeSourceContributions(csharpJsRuntimeSource);
     },
   }),

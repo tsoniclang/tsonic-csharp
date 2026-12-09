@@ -6,16 +6,15 @@ import { compilePreparedTarget, createCheckerExtensions } from "@tsonic/host";
 import { createCompilerSessionFromFiles, formatDiagnostics } from "@tsonic/tsts";
 import { createSelectedCsharpReceiver } from "../../../dist/backend/selected-program.js";
 import { csharpNativeFacts } from "../../../dist/compilation/native-facts.js";
-import { csharpSourceProfileContributions } from "../../../dist/source/profiles/source-profile-declarations.js";
-import { prepareNativeProfile } from "../../helpers/native-source-profile.mjs";
+import { csharpSourceProfileContributions } from "@tsonic/target-csharp/source";
+import { csharpPackageInput, csharpPackageRoot, csharpRegistrations } from "../../helpers/native-source-package.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
-const ownerRoot = "/project/node_modules/@tsonic/target-csharp";
 const profile = csharpSourceProfileContributions([]).declarations;
 
 test("C# source profile accepts CLR names and rejects JS names under noLib", () => {
   const check = source => {
-    const files = new Map(profile.map(row => [`${ownerRoot}/${row.fileName}`, row.text]));
+    const files = new Map(profile.map(row => [`${csharpPackageRoot}/${row.fileName}`, row.text]));
     files.set("/project/main.ts", source);
     const session = createCompilerSessionFromFiles({ currentDirectory: "/project", files,
       compilerOptions: { noLib: true, module: "esnext", moduleResolution: "bundler", strict: true } });
@@ -38,15 +37,14 @@ test("Host checks with the selected pack's contributed native declarations, not 
   const { loadFrontFixture } = await import(pathToFileURL(resolve(fixtureRoot, "checked-module.mjs")).href);
   const { analysisLimits } = await import(pathToFileURL(resolve(fixtureRoot, "analysis-input.mjs")).href);
   const fixture = await loadFrontFixture();
-  const owner = fixture.packageOf(ownerRoot);
+  const owner = fixture.packageOf(csharpPackageRoot);
   const run = (source, receive) => {
     const limits = analysisLimits();
     const snapshot = fixture.projectSnapshot({ sourceFiles: { "main.ts": source }, libraries: [],
-      providerPackages: [{ root: ownerRoot, name: "@tsonic/target-csharp" }],
+      providerPackages: [csharpPackageInput()],
       externalEntries: [{ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name: "answer" }] });
-    const prepared = prepareNativeProfile(fixture, snapshot, ownerRoot, limits.navigationCapture);
     const selection = { ...snapshot.selection, providerId: "csharp-provider", target: { ...snapshot.selection.target, id: "csharp" } };
-    return compilePreparedTarget({ snapshot: { ...snapshot, selection, source: prepared, nativeFacts: csharpNativeFacts() },
+    return compilePreparedTarget({ snapshot: { ...snapshot, selection, nativeFacts: csharpNativeFacts() },
       limits, extensions: createCheckerExtensions([]) }, receive);
   };
   const receive = createSelectedCsharpReceiver(null, { projectDirectory: "/project", targetOutputRoot: "/project/out" });
@@ -60,4 +58,34 @@ test("Host checks with the selected pack's contributed native declarations, not 
     () => assert.fail("The rejected lower-case JS member cannot enter native emission."));
   assert.equal(refused.kind, "refused");
   assert.equal(refused.diagnostics.some(row => row.code.rendered === "TS2551" && row.message.includes("Length")), true);
+});
+
+test("a package reference cannot borrow an equal primitive registration from another package root", async () => {
+  const fixtureRoot = resolve(repoRoot, process.env.TSONIC_ROOT ?? "../tsonic", "test/host-units/fixtures/front");
+  const { loadFrontFixture } = await import(pathToFileURL(resolve(fixtureRoot, "checked-module.mjs")).href);
+  const { analysisLimits } = await import(pathToFileURL(resolve(fixtureRoot, "analysis-input.mjs")).href);
+  const fixture = await loadFrontFixture();
+  const pack = csharpPackageInput();
+  const peer = { ...pack, root: "/isolated/node_modules/@tsonic/target-csharp", declarations: [],
+    pluginEntry: "/isolated/node_modules/@tsonic/target-csharp/dist/index.js" };
+  const loaded = csharpRegistrations(fixture);
+  const source = 'import type { int } from "@tsonic/csharp/types.js"; type Ordinary = number;'
+    + ' export function narrow(value: int): int { return value; } export function wide(value: Ordinary): Ordinary { return value; }';
+  const snapshot = fixture.projectSnapshot({ sourceFiles: { "main.ts": source }, libraries: [], providerPackages: [pack, peer],
+    declarationProviders: loaded.declarationProviders, semanticModules: loaded.semanticModules,
+    externalEntries: ["narrow", "wide"].map(name => ({ name, module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts") })) });
+  const selection = { ...snapshot.selection, providerId: "csharp-provider", target: { ...snapshot.selection.target, id: "csharp" } };
+  const input = { snapshot: { ...snapshot, selection, nativeFacts: csharpNativeFacts() }, limits: analysisLimits() };
+  const receive = createSelectedCsharpReceiver(null, { projectDirectory: "/project", targetOutputRoot: "/project/out" });
+  const accepted = compilePreparedTarget({ ...input, extensions: createCheckerExtensions(loaded.registrations) }, receive);
+  assert.equal(accepted.kind, "ok", accepted.diagnostics[0]?.message);
+  const emitted = accepted.value.artifacts.find(row => row.path === "Module.cs").text;
+  assert.match(emitted, /int narrow\(int /u);
+  assert.match(emitted, /double wide\(double /u);
+  const crossed = loaded.registrations.map(entry => entry === loaded.primitives
+    ? { ...entry, reference: { ...entry.reference, package: fixture.packageOf(peer.root) } } : entry);
+  const refused = compilePreparedTarget({ ...input, extensions: createCheckerExtensions(crossed) },
+    () => assert.fail("Another package's registration cannot enter emission."));
+  assert.equal(refused.kind, "refused");
+  assert.equal(refused.diagnostics[0].message, "Invalid project snapshot: extension-table-equality.");
 });

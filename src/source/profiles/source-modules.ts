@@ -43,23 +43,22 @@ const csharpMarkerAliasDeclarations = [
 export type CsharpSourceAlias = typeof csharpPrimitiveAliasDeclarations[number] | typeof csharpMarkerAliasDeclarations[number];
 export type CsharpSourceModule = SourceSemanticsModule & { readonly exports: readonly CsharpSourceAlias[] };
 
+export function createCsharpPrimitiveSemantics(): CsharpSourceModule {
+  return {
+    moduleSpecifier: csharpTypesModule, packageName: "@tsonic/csharp", subpath: "types.js",
+    capabilities: ["primitive"], exports: csharpPrimitiveAliasDeclarations,
+  };
+}
+
+export function createCsharpLanguageSemantics(): CsharpSourceModule {
+  return {
+    moduleSpecifier: csharpLangModule, packageName: "@tsonic/csharp", subpath: "lang.js",
+    capabilities: ["call-marker", "type-marker"], exports: csharpMarkerAliasDeclarations,
+  };
+}
+
 export function csharpSourceSemanticsModules(): readonly CsharpSourceModule[] {
-  return [
-    {
-      moduleSpecifier: csharpTypesModule,
-      packageName: "@tsonic/csharp",
-      subpath: "types.js",
-      capabilities: ["primitive"],
-      exports: csharpPrimitiveAliasDeclarations,
-    },
-    {
-      moduleSpecifier: csharpLangModule,
-      packageName: "@tsonic/csharp",
-      subpath: "lang.js",
-      capabilities: ["call-marker", "type-marker"],
-      exports: csharpMarkerAliasDeclarations,
-    },
-  ];
+  return [createCsharpPrimitiveSemantics(), createCsharpLanguageSemantics()];
 }
 
 export function csharpSourcePrimitiveKindForProviderVirtualDeclaration(

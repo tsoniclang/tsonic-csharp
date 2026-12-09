@@ -26,6 +26,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./source": {
+      "types": "./dist/public/source.d.ts",
+      "default": "./dist/public/source.js"
+    },
     "./provider": {
       "types": "./dist/public/provider.d.ts",
       "default": "./dist/public/provider.js"

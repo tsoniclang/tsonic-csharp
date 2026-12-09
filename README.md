@@ -29,6 +29,7 @@ contains a complete source file, project configuration, native build, and run.
 | Export | Purpose |
 | --- | --- |
 | `@tsonic/target-csharp` | Target plugin |
+| `@tsonic/target-csharp/source` | C# native declaration files, declaration provider, language semantics, and safety marker identities |
 | `@tsonic/target-csharp/provider` | Generic C# provider-authoring contract |
 | `@tsonic/target-csharp/provider/dotnet` | .NET provider-authoring helpers |
 

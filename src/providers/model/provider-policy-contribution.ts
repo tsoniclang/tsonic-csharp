@@ -1,4 +1,3 @@
-import type { TargetCapabilityContribution } from "@tsonic/target-api/provider";
 import type {
   CsharpProviderTargetRejection,
   CsharpProviderTargetRelation,
@@ -18,8 +17,7 @@ import {
 
 export const csharpProviderPolicyContributionKind = "csharp-provider-policy";
 
-export interface CsharpProviderPolicyContribution
-  extends TargetCapabilityContribution {
+export interface CsharpProviderPolicyContribution {
   readonly kind: typeof csharpProviderPolicyContributionKind;
   readonly providerId: string;
   readonly providerVersion: string;
@@ -79,10 +77,10 @@ export function csharpProviderPolicyContribution(
 export function validateCsharpProviderPolicyContribution(
   capabilityId: string,
   moduleOwnership: readonly { readonly specifierPrefix: string }[],
-  contribution: TargetCapabilityContribution,
+  contribution: unknown,
 ): CsharpProviderPolicyContribution {
   if (
-    !isContributionRecord(contribution) ||
+    !isContributionRecord(contribution) || contribution.kind !== csharpProviderPolicyContributionKind ||
     !hasExactContributionFields(contribution, [
       "kind",
       "providerId",

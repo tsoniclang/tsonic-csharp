@@ -7,7 +7,6 @@ import type {
 } from "@tsonic/target-api";
 import type {
   TargetCompileResult,
-  TargetRuntimeContributions,
 } from "@tsonic/target-api/artifacts";
 import { resolve } from "node:path";
 import {
@@ -37,6 +36,9 @@ import {
 } from "../source/profiles/source-profile-declarations.js";
 import { csharpCoreRuntimeSource, csharpRuntimeSourceContributions } from "../providers/runtime/source-projects.js";
 import { resolveDotnetProviderToolchain } from "../providers/native/reflection/tool/toolchain.js";
+import { createCsharpSourceVirtualModulesProvider } from "../source/profiles/source-virtual-modules.js";
+import { csharpSourceSafetyProvider } from "../target-model/identities/source.js";
+import type { CsharpRuntimeContributions } from "../target-model/project/runtime.js";
 
 type CsharpCompilationSessionState =
   | "created"
@@ -115,12 +117,12 @@ export function createCsharpCompilationSession(
       state = "compiler-contributed";
       return Object.freeze({
         semanticsModules: csharpSourceSemanticsModules(),
-        extensions: Object.freeze([
-          createCsharpSourceSemanticsExtension(sourceDeclarationProviders),
-        ]),
+        declarationProviders: Object.freeze([createCsharpSourceVirtualModulesProvider(), ...sourceDeclarationProviders]),
+        safetyProviders: Object.freeze([csharpSourceSafetyProvider]),
+        extensions: Object.freeze([createCsharpSourceSemanticsExtension()]),
       });
     },
-    runtimeContributions(): TargetRuntimeContributions {
+    runtimeContributions(): CsharpRuntimeContributions {
       requireState(state, "compiler-contributed", "runtimeContributions");
       state = "runtime-contributed";
       return csharpRuntimeSourceContributions(csharpCoreRuntimeSource);

@@ -6,7 +6,6 @@ import type {
   CompilerExtension,
   ExtensionEvidence,
   Node,
-  SourceDeclarationProvider,
 } from "@tsonic/tsts";
 import {
   csharpLangModule,
@@ -24,19 +23,16 @@ import {
 } from "@tsonic/source-core/facts";
 import { csharpUnsafeSignatures } from "../profiles/language-declarations.js";
 import {
-  csharpSourceSemanticsModules,
+  createCsharpLanguageSemantics,
 } from "../profiles/source-modules.js";
 import {
-  createCsharpSourceVirtualModulesProvider,
   csharpProviderExportsForModule,
 } from "../profiles/source-virtual-modules.js";
 import {
   csharpSafetyBuilderFactKey,
   csharpUnsafeContextFactKey,
 } from "./explicit-safety.js";
-export function createCsharpSourceSemanticsExtension(
-  sourceDeclarationProviders: readonly SourceDeclarationProvider[],
-): CompilerExtension {
+export function createCsharpSourceSemanticsExtension(): CompilerExtension {
   return {
     identity: {
       id: csharpSourceSemanticsExtensionId,
@@ -45,14 +41,6 @@ export function createCsharpSourceSemanticsExtension(
     dependencies: {
       dependsOn: [sourceSemanticsExtensionId, tsonicCoreSourceExtensionId],
       runsAfter: [sourceSemanticsExtensionId, tsonicCoreSourceExtensionId],
-    },
-    initialize(extensionContext): void {
-      extensionContext.registerSourceDeclarationProvider(createCsharpSourceVirtualModulesProvider());
-      for (const sourceDeclarationProvider of sourceDeclarationProviders) {
-        extensionContext.registerSourceDeclarationProvider(
-          sourceDeclarationProvider,
-        );
-      }
     },
     analyzeSource(context): void {
       analyzeUnsafeContextCalls(context, {
@@ -109,16 +97,7 @@ const unsupportedCsharpLangReExportDiagnostic = {
   message: "Re-exporting @tsonic/csharp/lang.js aliases through a local barrel is unsupported; import C# source aliases directly so target ownership remains proven.",
 } as const;
 
-const csharpLangExportNames = new Set(
-  csharpSourceSemanticsModules()
-    .find((module) => module.moduleSpecifier === csharpLangModule)
-    ? csharpProviderExportsForModule(
-        csharpSourceSemanticsModules().find(
-          (module) => module.moduleSpecifier === csharpLangModule,
-        )!,
-      ).map((entry) => entry.name)
-    : [],
-);
+const csharpLangExportNames = new Set(csharpProviderExportsForModule(createCsharpLanguageSemantics()).map(entry => entry.name));
 
 type DiagnosticSink = {
   append(diagnostic: {
