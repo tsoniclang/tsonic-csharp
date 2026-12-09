@@ -13,6 +13,8 @@ type Access = "public" | "protected" | "private";
 
 export interface AuthoredClassField {
   readonly name: string;
+  readonly inherited: Definition | null | undefined;
+  readonly origin: Field["origin"];
   readonly node: Field["id"];
   readonly storage: Field["tsonic"]["storage"];
   readonly modifiers: readonly CsharpModifier[];
@@ -61,7 +63,7 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
       if (field === undefined || member.postfixToken?.kind === "QuestionToken") return null;
       const modifiers: CsharpModifier[] = [access(member)];
       if (member.modifiers?.nodes.some(modifier => modifier.kind === "ReadonlyKeyword") === true) modifiers.push("readonly");
-      fields.set(member.tsonic.definition, { name: field, node: member.id, storage: member.tsonic.storage, modifiers,
+      fields.set(member.tsonic.definition, { name: field, inherited: member.tsonic.inheritedField, origin: member.origin, node: member.id, storage: member.tsonic.storage, modifiers,
         initializer: member.tsonic.initializer });
       memberNames.add(field);
       continue;
@@ -77,7 +79,8 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
         if (field === undefined) return null;
         const modifiers: CsharpModifier[] = [access(parameter)];
         if (parameter.modifiers?.nodes.some(modifier => modifier.kind === "ReadonlyKeyword") === true) modifiers.push("readonly");
-        fields.set(parameter.tsonic.declaration, { name: field, node: parameter.id, storage: parameter.tsonic.storage, modifiers, initializer: null });
+        fields.set(parameter.tsonic.declaration, { name: field, inherited: parameter.tsonic.inheritedField, origin: parameter.origin,
+          node: parameter.id, storage: parameter.tsonic.storage, modifiers, initializer: null });
         memberNames.add(field);
       }
       continue;
@@ -89,7 +92,7 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
     methods.set(member.tsonic.definition, { kind: "method", name: method, access: access(member) });
     memberNames.add(method);
   }
-  if (base !== null && (!explicitConstructor || fields.size !== 0)) return null;
+  if (base !== null && !explicitConstructor) return null;
   const name = allocate(originalName, memberNames);
   return { name, originalName, origin: declaration.origin, type: qualify(name), base, fields, methods, explicitConstructor, constructorFormals };
 }

@@ -2189,6 +2189,39 @@ System.Console.Write($"{Module.flipped(true)}:{Module.flipped(false)}:{Module.ec
     "False:True:True:False:True");
 });
 
+test("a derived parameter property initializes the selected base cell without hiding a field", async () => {
+  const result = await compileReflectedSource(`
+class Base { constructor(public flag:boolean) {} }
+class Middle extends Base { constructor(flag:boolean) { super(flag); } }
+class Derived extends Middle {
+  extra:boolean;
+  constructor(public override flag:boolean, public readonly other:boolean) { super(!flag); this.extra=this.flag; }
+}
+export function make(flag:boolean):Derived { return new Derived(flag,!flag); }
+export function change(value:Base, flag:boolean):boolean { value.flag=flag; return value.flag; }
+export function read(value:Derived):boolean { return value.flag; }`, ["make", "change", "read"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal([...artifact.text.matchAll(/\bpublic bool flag;/gu)].length, 1);
+  assert.match(artifact.text, /\bpublic readonly bool other;/u);
+  assert.equal(runNative(artifact, `
+var value = Module.make(true);
+System.Console.Write($"{((Base)value).flag}:{value.other}:{value.extra}:{Module.change(value,false)}:{Module.read(value)}");`),
+    "True:False:True:False:False");
+});
+
+test("the native compiler rejects a derived write to the actual readonly base field", async () => {
+  const result = await compileReflectedSource(`
+class Base { constructor(readonly flag:boolean) {} read():boolean { return this.flag; } }
+class Derived extends Base { constructor(override readonly flag:boolean) { super(!flag); } }
+export function run(flag:boolean):boolean { return new Derived(flag).read(); }`, ["run"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal([...artifact.text.matchAll(/\bpublic readonly bool flag;/gu)].length, 1);
+  assert.throws(() => runNative(artifact, "System.Console.Write(Module.run(true));"), error =>
+    error.status !== 0 && error.stdout.includes("error CS0191"));
+});
+
 test("a lexical base invocation uses the current object after its real argument completes", async () => {
   const result = await compileReflectedSource(`
 import { InvalidOperationException } from "@tsonic/dotnet/System.js";

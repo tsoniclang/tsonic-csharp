@@ -452,7 +452,22 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const fields: CsharpTypeMember[] = [];
     const initialize: CsharpStatement[] = [];
     let unsafeInitialization = false;
+    const base = owner.base === null ? null : classes.get(owner.base);
+    if (owner.base !== null && (base == null || !emittedClasses.has(base)))
+      return declined("authored native base declaration");
     for (const field of owner.fields.values()) {
+      if (base != null) {
+        if (field.inherited === undefined) return declined("selected derived instance field storage", field.origin);
+        if (field.initializer !== null) return declined("ordered derived field initialization", field.origin);
+        const inherited = field.inherited;
+        if (inherited !== null) {
+          const original = declaringClass(base, candidate => candidate.fields.has(inherited))?.fields.get(inherited);
+          if (original === undefined || original.storage !== field.storage || original.name !== field.name
+            || original.modifiers.length !== field.modifiers.length || original.modifiers.some((entry, index) => entry !== field.modifiers[index]))
+            return declined("one inherited field with its original native storage and access", field.origin);
+          continue;
+        }
+      }
       const type = tasks.type(field.storage);
       if (type === null) return declined("authored class field carrier");
       fields.push({ kind: "FieldDeclaration", name: field.name, type,
@@ -472,9 +487,6 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       entry.kind !== "ConstructorDeclaration" ? entry : { ...entry,
         modifiers: unsafeInitialization && !entry.modifiers.includes("unsafe") ? [...entry.modifiers, "unsafe"] : entry.modifiers,
         body: { kind: "Block", statements: [...initialize, { kind: "Block", body: entry.body }] } });
-    const base = owner.base === null ? null : classes.get(owner.base);
-    if (owner.base !== null && (base == null || !emittedClasses.has(base)))
-      return declined("authored native base declaration");
     classDeclarations.set(owner, { kind: "ClassDeclaration", name: owner.name, modifiers: ["internal"],
       ...(base == null ? null : { baseType: base.type }), members: [...fields, ...placed] });
   }
