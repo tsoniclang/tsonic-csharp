@@ -2361,6 +2361,25 @@ export function seen():boolean {return observed;}`, ["run","seen"], emitScalarTa
     "True:True:False:False");
 });
 
+test("calling a stored delegate selects the field value before evaluating a mutating argument", async () => {
+  const result = await compileReflectedSource(`
+class Holder {
+  constructor(public callback:(value:boolean)=>boolean) {}
+  replace(next:(value:boolean)=>boolean):boolean { this.callback=next; return true; }
+}
+export function run(first:(value:boolean)=>boolean, next:(value:boolean)=>boolean):boolean {
+  const holder = new Holder(first);
+  return holder.callback(holder.replace(next));
+}`, ["run"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `int firstCalls = 0, nextCalls = 0;
+bool result = Module.run(value => { firstCalls++; return value; }, value => { nextCalls++; return !value; });
+var original = new System.Exception("original"); bool caught = false;
+try { Module.run(value => throw original, value => value); } catch (System.Exception error) { caught = object.ReferenceEquals(error, original); }
+System.Console.Write($"{result}:{firstCalls}:{nextCalls}:{caught}");`), "True:1:0:True");
+});
+
 test("an external caller supplies the only implementing object through a native parameter", async () => {
   const result = await compileReflectedSource(`
 interface Reader { read():boolean; }
