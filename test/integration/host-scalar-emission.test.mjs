@@ -2631,6 +2631,28 @@ export function relay(code: Original, flag: boolean): boolean { return retain(co
   `), "True:False:1");
 });
 
+test("saved inferred arrows retain their lexical receiver and their solved native result at invocation", async () => {
+  const result = await compileReflectedSource(`
+    class Holder {
+      flag: boolean = true;
+      make() { return () => this.flag; }
+    }
+    function integerFactory() { return () => 42; }
+    function apply<T>(value: T, code: (argument: T) => T): T { return code(value); }
+    export function flag(): boolean {
+      const holder = new Holder();
+      const read = holder.make();
+      holder.flag = false;
+      return read();
+    }
+    export function integer() { const read = integerFactory(); return read(); }
+    export function flip(value: boolean): boolean { return apply<boolean>(value, (arg: boolean): boolean => !arg); }
+  `, ["flag", "integer", "flip"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, 'long exact = Module.integer(); System.Console.Write($"{Module.flag()}:{exact}:{Module.flip(false)}");'), "False:42:True");
+});
+
 test("inferred callable locals invoke the actual saved delegate after assignment or a call result", async () => {
   const source = `
 function select(callback:(input:boolean)=>boolean):(output:boolean)=>boolean {return callback;}
