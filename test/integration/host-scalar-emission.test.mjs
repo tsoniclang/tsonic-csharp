@@ -2222,6 +2222,41 @@ export function run(flag:boolean):boolean { return new Derived(flag).read(); }`,
     error.status !== 0 && error.stdout.includes("error CS0191"));
 });
 
+test("selected derived field initializers run before the base constructor on the same allocation", async () => {
+  const result = await compileReflectedSource(`
+import { InvalidOperationException } from "@tsonic/dotnet/System.js";
+let called=false;
+let entered=false;
+let completed=false;
+let baseField=false;
+function capture():boolean {
+  called=!called;
+  if (!called) throw new InvalidOperationException();
+  return entered;
+}
+function beginBase():boolean { baseField=!baseField; return called; }
+class Base { readonly ready:boolean=beginBase(); constructor(flag:boolean) { entered=this.ready && flag; } }
+class Derived extends Base {
+  readonly literal:boolean=true;
+  readonly before:boolean=capture();
+  constructor(flag:boolean) { super(!flag); completed=!completed; }
+}
+export function run(flag:boolean):boolean { const actual=new Derived(flag); return actual.literal && actual.before; }
+export function baseState():boolean { return entered; }
+export function fieldState():boolean { return baseField; }
+export function bodyState():boolean { return completed; }`, ["run", "baseState", "bodyState", "fieldState"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal([...artifact.text.matchAll(/\bnew global::Derived\(/gu)].length, 1);
+  assert.equal(runNative(artifact, `
+System.Console.Write($"{Module.run(false)}:{Module.baseState()}:{Module.bodyState()}:");
+try { Module.run(true); } catch (System.InvalidOperationException) {
+  System.Console.Write($"{Module.baseState()}:{Module.bodyState()}:{Module.fieldState()}:");
+}
+System.Console.Write($"{Module.run(true)}:{Module.baseState()}:{Module.bodyState()}:{Module.fieldState()}");`),
+    "False:True:True:True:True:True:True:False:False:False");
+});
+
 test("a lexical base invocation uses the current object after its real argument completes", async () => {
   const result = await compileReflectedSource(`
 import { InvalidOperationException } from "@tsonic/dotnet/System.js";

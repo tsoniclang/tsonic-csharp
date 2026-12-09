@@ -888,7 +888,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
   }
 }
 
-function basePrefix(body: MirBody, entry: Entry, block: MirBlock, call: Call, types: Types, names: ScalarBodyNames,
+function expressionPrefix(body: MirBody, entry: Entry, block: MirBlock, types: Types, names: ScalarBodyNames,
   localName: ScalarAccess["localName"], generated: ScalarAccess["generated"]) {
   const saved = new Map<MirLocal["id"], CsharpExpression>();
   const temporaries = new Set<MirLocal["id"]>();
@@ -926,14 +926,50 @@ function basePrefix(body: MirBody, entry: Entry, block: MirBlock, call: Call, ty
     saved.set(destination, planned.expression.right);
   }
   destination = null;
+  return { access: prefix, saved, temporaries };
+}
+
+function basePrefix(body: MirBody, entry: Entry, block: MirBlock, call: Call, types: Types, names: ScalarBodyNames,
+  localName: ScalarAccess["localName"], generated: ScalarAccess["generated"]) {
+  const prefix = expressionPrefix(body, entry, block, types, names, localName, generated);
+  if (prefix === null) return null;
   const arguments_: CsharpArgument[] = [];
   for (const argument of call.arguments) {
     if (argument.kind !== "value" || argument.passing !== "by-value") return null;
-    const value = operandOf(body, types, prefix, argument.operand);
+    const value = operandOf(body, types, prefix.access, argument.operand);
     if (value === null) return null;
     arguments_.push({ kind: "Argument", expression: value });
   }
-  return saved.size === 0 ? { arguments: arguments_, temporaries } : null;
+  return prefix.saved.size === 0 ? { arguments: arguments_, temporaries: prefix.temporaries } : null;
+}
+
+export type NativeFieldInitializer = { readonly kind: "field-initializer"; readonly expression: CsharpExpression };
+
+export function planNativeFieldInitializer(body: MirBody, entry: Entry, signature: Signature, types: Types, names: ScalarBodyNames):
+  NativeFieldInitializer | Refused {
+  const block = body.blocks[entry.block];
+  if (block === undefined) throw new Error("A selected field initializer requires its entry.");
+  const unsupported = () => refuse(block.origin, "native expression for a field initialized before the base constructor");
+  if (entry.provided !== 0 || signature.parameters.length !== 0 || signature.result !== body.result || body.tryRegions.length !== 0) return unsupported();
+  const prefix = expressionPrefix(body, entry, block, types, names, localName, stem => stem);
+  if (prefix === null) return unsupported();
+  const end = block.terminator;
+  if (end.kind === "return" && end.value !== null) {
+    const expression = operandOf(body, types, prefix.access, end.value);
+    return expression === null || prefix.saved.size !== 0 ? unsupported() : { kind: "field-initializer", expression };
+  }
+  if (end.kind !== "call" || end.destination === null || end.unwind.kind !== "escape") return unsupported();
+  const result = body.places[end.destination]?.base;
+  const done = body.blocks[end.next];
+  if (result?.kind !== "local" || !prefix.temporaries.has(result.local) || done?.statements.length !== 0
+    || done.terminator.kind !== "return" || done.terminator.value?.kind !== "place" || done.terminator.value.place !== end.destination) return unsupported();
+  const access: ScalarAccess = { ...prefix.access, local: (id, role) => id === result.local && role === "location"
+    ? name(localName(id)) : prefix.access.local(id, role) };
+  const transfer = scalarEnd(block, body, types, access, null, end.next, null, null);
+  if ("kind" in transfer || transfer.statements.length !== 1 || prefix.saved.size !== 0) return unsupported();
+  const statement = transfer.statements[0];
+  return statement?.kind === "ExpressionStatement" && statement.expression.kind === "AssignmentExpression"
+    ? { kind: "field-initializer", expression: statement.expression.right } : unsupported();
 }
 
 export function planScalarBody(selected: Extract<PublishedBody, { readonly kind: "selected" }>, entry: Entry, signature: Signature, types: Types,
@@ -967,7 +1003,7 @@ export function planScalarBody(selected: Extract<PublishedBody, { readonly kind:
   };
   const constructor = signature.kind === "construct" && names.receiver === signature.result && !asynchronous;
   const initial = body.blocks[entry.block];
-  const prefix = base !== null && constructor && body.tryRegions.length === 0 && initial?.terminator === base
+  const prefix = base !== null && constructor && body.tryRegions.length === 0 && initial !== undefined
     ? basePrefix(body, entry, initial, base, types, names, selectedLocalName, generated) : null;
   if (base !== null && prefix === null) return refuse(header.origin, "native base constructor argument prefix");
   const first = base?.next ?? entry.block;
