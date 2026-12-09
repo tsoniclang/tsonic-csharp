@@ -42,7 +42,7 @@ export type ScalarCallTarget =
   | { readonly kind: "construct"; readonly type: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
   | { readonly kind: "receiver-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[];
       readonly declaringReceiver?: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
-  | { readonly kind: "static-member"; readonly receiver: CsharpTypeNode; readonly name: string;
+  | { readonly kind: "member"; readonly receiver: CsharpTypeNode | null; readonly name: string;
       readonly invocation: { readonly operation: "property-get" } |
         { readonly operation: "property-set" | "event-add" | "event-remove"; readonly valueParameterIndex: 0 };
       readonly discarded: CsharpTypeNode | null };
@@ -532,7 +532,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
       } else {
         const target = names.callee(end, provided);
         if (target === null) return refuse(end.origin, "scalar direct callee");
-        if (target.kind !== "static-member" && target.defaults !== undefined) arguments_.push(...target.defaults);
+        if (target.kind !== "member" && target.defaults !== undefined) arguments_.push(...target.defaults);
         if (target.kind === "receiver-invoke") {
           const receiver = end.receiver === null ? null : operandOf(body, types, names, end.receiver);
           if (receiver === null) return refuse(end.origin, "native instance receiver transport");
@@ -542,15 +542,18 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarBo
               : { kind: "ParenthesizedExpression", expression: { kind: "CastExpression", type: target.declaringReceiver, expression: receiver } },
             ...(target.typeArguments.length === 0 ? {} : { typeArguments: target.typeArguments }),
           } };
-        } else if (end.receiver !== null) return refuse(end.origin, "scalar direct call transfer");
-        else if (target.kind === "static-member") {
-          const selected = selectedMemberExpression(target.receiver, target.name, [], arguments_, target.invocation);
+        } else if (target.kind === "member") {
+          if ((end.receiver === null) !== (target.receiver !== null)) return refuse(end.origin, "native member receiver");
+          const receiver = end.receiver === null ? target.receiver : operandOf(body, types, names, end.receiver);
+          if (receiver === null) return refuse(end.origin, "native member receiver");
+          const selected = selectedMemberExpression(receiver, target.name, [], arguments_, target.invocation);
           if (selected === undefined || target.invocation.operation !== "property-get" && end.destination !== null)
-            return refuse(end.origin, "native static member transport");
+            return refuse(end.origin, "native member transport");
           if (target.discarded !== null) return transfer(end.next, [{ kind: "LocalDeclarationStatement",
             name: `ignoredNative${block.id}`, type: target.discarded, initializer: selected }]);
           expression = selected;
-        } else if (target.kind === "construct") expression = { kind: "ObjectCreationExpression", type: target.type, arguments: arguments_ };
+        } else if (end.receiver !== null) return refuse(end.origin, "scalar direct call transfer");
+        else if (target.kind === "construct") expression = { kind: "ObjectCreationExpression", type: target.type, arguments: arguments_ };
         else expression = { kind: "InvocationExpression", callee: target.member, arguments: arguments_ };
       }
       const destination = end.destination === null ? null : placeOf(body, types, names, end.destination, "location");

@@ -12,6 +12,7 @@ type SourceType = Nominal["arguments"][number];
 
 export interface SelectedNominal {
   readonly identity: string;
+  readonly holding: Row["holding"];
   readonly source: Nominal;
   readonly type: CsharpTypeNode;
 }
@@ -49,7 +50,7 @@ export function selectedNativeNominals(index: Index, reflection: DotnetReflectio
     }
     const type = csharpQualifiedStaticOwner(physical, arguments_);
     if (type === undefined) return null;
-    const selected = { identity: binding.id, source: term, type };
+    const selected = { identity: binding.id, holding: row.holding, source: term, type };
     prepared.set(term, selected);
     return selected;
   }

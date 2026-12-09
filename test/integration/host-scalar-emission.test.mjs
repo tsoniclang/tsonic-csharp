@@ -937,6 +937,75 @@ export function crossed(value: Shared<boolean>): void { value.Field = unresolved
   assert.equal(refused.diagnostics[0]?.code.rendered, "TS2304");
 });
 
+test("a selected native property invokes its getter and setter on the saved receiver", async () => {
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "host-native-property-provider-"));
+  writeFileSync(resolve(project, "ScopedProvider.csproj"),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+  writeFileSync(resolve(project, "Api.cs"), `
+namespace PropertyFixture;
+public class Cell {
+    public bool Current;
+    public Cell(bool initial) { Current = initial; }
+    public virtual bool Item { get { Api.Record(2); return Current; } set { Api.Record(4); Current = !value; } }
+    public bool Peer { get { Api.Record(5); return !Current; } }
+}
+public struct Slot<T> { public T Item { get; set; } }
+public static class Api {
+    public static int Trace;
+    public static Cell Selected = new Cell(false);
+    public static Cell Other = new Cell(true);
+    public static void Record(int step) { Trace = Trace * 10 + step; }
+    public static Cell Get() { Record(1); return Selected; }
+    public static bool Rhs() { Record(3); Selected = Other; return true; }
+}
+`);
+  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
+  const source = `import { type Cell, type Slot, Api } from "@tsonic/dotnet/PropertyFixture.js";
+export function read(value: Cell): boolean { return value.Item; }
+export function write(value: Cell, next: boolean): void { value.Item = next; }
+export function assign(): boolean { return Api.Get().Item ||= Api.Rhs(); }
+export function discard(value: Cell): void { value.Peer; }
+export function copied(value: Slot<boolean>): boolean { value.Item = true; return value.Item; }`;
+  const result = await compileReflectedSource(source, ["read", "write", "assign", "discard", "copied"], (program, options, reflection) => {
+    const rows = program.index.signatures.filter(row => row.kind === "api-signature" && row.provider?.signatureId === null);
+    const peer = rows.filter(row => row.provider.memberId.endsWith("#Peer"));
+    assert.deepEqual(peer.map(row => row.ordinal), [0], "reading a property must not open a setter");
+    const cell = rows.filter(row => row.provider.exportId.endsWith("::PropertyFixture.Cell") && row.provider.memberId.endsWith("#Item"));
+    assert.deepEqual(cell.map(row => row.ordinal).sort(), [0, 1]);
+    const setter = program.index.types.signatures[cell.find(row => row.ordinal === 1).signature];
+    assert.equal(setter.parameters.length, 1);
+    assert.equal(setter.parameters[0].declaration, null, "the ABI value is not an authored parameter");
+    const receiver = createSelectedCsharpReceiver(reflection, selectedPaths);
+    const crossed = receiver({ ...program, index: { ...program.index, signatures: program.index.signatures.map(row =>
+      row === cell.find(candidate => candidate.ordinal === 0) ? { ...row, signature: peer[0].signature } : row) } }, options);
+    assert.equal(crossed.kind, "refused", "an equal-return peer's signature does not qualify this getter");
+    return receiver(program, options);
+  }, [assembly]);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.equal(runNative(result.value.artifacts[0], `
+    var cell = new PropertyFixture.Cell(true);
+    var read = Module.read(cell);
+    Module.write(cell, true);
+    System.Console.Write($"{read}:{cell.Current}:{PropertyFixture.Api.Trace}|");
+    PropertyFixture.Api.Trace = 0;
+    var first = new PropertyFixture.Cell(false);
+    var second = new PropertyFixture.Cell(true);
+    PropertyFixture.Api.Selected = first;
+    PropertyFixture.Api.Other = second;
+    var assigned = Module.assign();
+    System.Console.Write($"{assigned}:{first.Current}:{second.Current}:{PropertyFixture.Api.Trace}|");
+    PropertyFixture.Api.Trace = 0;
+    var skipped = Module.assign();
+    System.Console.Write($"{skipped}:{second.Current}:{PropertyFixture.Api.Trace}|");
+    Module.discard(cell);
+    var slot = new PropertyFixture.Slot<bool>();
+    System.Console.Write($"{PropertyFixture.Api.Trace}:{Module.copied(slot)}:{slot.Item}");
+  `, { reference: assembly }), "True:False:24|True:False:True:1234|True:True:12|125:True:False");
+});
+
 test("a returned native location is evaluated once before later arguments and keeps its access mode", async () => {
   const parent = resolve(repoRoot, ".temp");
   mkdirSync(parent, { recursive: true });

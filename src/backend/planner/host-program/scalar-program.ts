@@ -158,6 +158,7 @@ export function planScalarProgram(program: HostProgram, reflection: DotnetReflec
       },
       callee(call, provided) {
         const actual = call.callee;
+        if (actual.kind === "accessor") return native?.accessor(body.mir, call, actual) ?? null;
         const instance = actual.kind === "direct" ? actual.resolution.activation
           : actual.kind === "body" ? actual.instance : null;
         if (instance === null) return actual.kind === "direct" && native !== null

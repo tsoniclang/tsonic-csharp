@@ -33,6 +33,7 @@ type NativeForwardingTarget =
   | { readonly kind: "construction"; readonly declaring: TargetTypeRef };
 type NativeMembers = {
   readonly callee: (body: Body, call: Call, decision: Decision) => ScalarCallTarget | null;
+  readonly accessor: (body: Body, call: Call, callee: Extract<Call["callee"], { readonly kind: "accessor" }>) => ScalarCallTarget | null;
   readonly field: (member: Field, receiver: Type, storage: Type) => string | null;
   readonly forwarders: () => Iterable<CsharpMethodDeclaration>;
 };
@@ -120,8 +121,56 @@ export function selectedNativeMembers(index: Index, reflection: DotnetReflection
     else signatures.set(key, signatures.has(key) ? null : record);
   }
   const methods = new Map<string, CsharpMethodDeclaration>();
+  function instanceMember(instance: SelectedNominal, provider: NonNullable<Candidate["provider"]>, kind: "property" | "field",
+    storage: Type, write: boolean): NativeMember | null {
+    const projections = reflection.qualifiedMember(provider);
+    const [projection] = projections;
+    if (projections.length !== 1 || projection === undefined || projection.targetBinding.id !== instance.identity) return null;
+    const member = projection.targetMember;
+    if (member.kind !== kind || member.static === true || member.parameters.length !== 0
+      || (member.typeParameters?.length ?? 0) !== 0 || member.declaringType === undefined || member.returnType === undefined
+      || write && member.readonly === true || !directNativeMember(member)) return null;
+    const bindings = nativeArgumentTypes(projection.targetBinding.typeParameters ?? [], instance.source.arguments);
+    if (bindings === null) return null;
+    const matches = nativeValueMatch(index, reflection, nominal, bindings);
+    return matchesNativeNominal(instance, member.declaringType, matches) && matches(storage, member.returnType) ? member : null;
+  }
   return {
     forwarders: () => methods.values(),
+    accessor(body, call, callee) {
+      const { endpoint, application, role } = callee;
+      if (endpoint.role !== "api-signature" || endpoint.body !== null || call.receiver?.kind !== "place") return null;
+      const storage = body.places[call.receiver.place]?.storage;
+      const term = storage === undefined ? undefined : index.types.terms[storage];
+      const instance = term?.kind === "declared" ? nominal(term) : null;
+      if (instance === null || storage === undefined || application.bindings.methodBindings.length !== 0
+        || !nativeBindings(application.bindings, storage, instance)) return null;
+      const record = byDeclaration.get(endpoint.declaration)?.get(`${application.signature}:${bindingVectorKey(application.bindings)}`);
+      const signature = index.types.signatures[application.signature];
+      const writing = role === "setter";
+      if (record?.provider == null || record.ordinal !== (writing ? 1 : 0) || signature?.declaration !== endpoint.declaration
+        || signature.kind !== "call" || call.arguments.length !== (writing ? 1 : 0) || signature.parameters.length !== call.arguments.length)
+        return null;
+      let value = signature.result;
+      if (writing) {
+        const formal = signature.parameters[0];
+        const argument = call.arguments[0];
+        const result = index.types.terms[signature.result];
+        if (formal?.declaration !== null || formal.kind !== "required" || formal.passing !== "by-value"
+          || result?.kind !== "intrinsic" || result.intrinsic !== "void" || call.destination !== null
+          || argument?.kind !== "value" || argument.passing !== "by-value") return null;
+        value = formal.type;
+        const actual = argument.operand.kind === "place" ? body.places[argument.operand.place]?.storage : body.constants[argument.operand.constant]?.type;
+        if (actual !== value) return null;
+      } else if (call.destination !== null && body.places[call.destination]?.storage !== value) return null;
+      const member = instanceMember(instance, record.provider, "property", value, writing);
+      if (member === null || member.csharpReturnPassing !== undefined) return null;
+      const name = tryCsharpIdentifier(member.targetName);
+      const discarded = !writing && call.destination === null ? scalarType(index.types, value, nominal) : null;
+      if (name === undefined || !writing && call.destination === null && discarded === null || !admitReferences()) return null;
+      return { kind: "member", receiver: null, name, discarded, invocation: writing
+        ? { operation: "property-set", valueParameterIndex: 0 } : { operation: "property-get" } };
+    },
     field({ member, provider }, receiver, storage) {
       const { decision } = member;
       if (decision.location.kind !== "data" || decision.primary === null || member.getter !== null || member.setter !== null
@@ -129,20 +178,9 @@ export function selectedNativeMembers(index: Index, reflection: DotnetReflection
       const term = index.types.terms[receiver];
       const instance = term?.kind === "declared" ? nominal(term) : null;
       if (instance === null) return null;
-      const projections = reflection.qualifiedMember(provider);
-      const [projection] = projections;
-      if (projections.length !== 1 || projection === undefined || projection.targetBinding.id !== instance.identity
-        || (projection.targetBinding.kind === "struct" ? "in-place" : "by-reference") !== decision.location.receiver) return null;
-      const { targetMember } = projection;
-      if (targetMember.kind !== "field" || decision.key.kind !== "text" || decision.key.value !== targetMember.sourceName
-        || targetMember.static === true || targetMember.parameters.length !== 0
-        || (targetMember.typeParameters?.length ?? 0) !== 0 || targetMember.declaringType === undefined
-        || targetMember.returnType === undefined || decision.write !== null && targetMember.readonly === true
-        || !directNativeMember(targetMember)) return null;
-      const bindings = nativeArgumentTypes(projection.targetBinding.typeParameters ?? [], instance.source.arguments);
-      if (bindings === null) return null;
-      const matches = nativeValueMatch(index, reflection, nominal, bindings);
-      if (!matchesNativeNominal(instance, targetMember.declaringType, matches) || !matches(storage, targetMember.returnType)) return null;
+      const targetMember = instanceMember(instance, provider, "field", storage, decision.write !== null);
+      if (targetMember === null || decision.key.kind !== "text" || decision.key.value !== targetMember.sourceName
+        || instance.holding !== decision.location.receiver) return null;
       return admitReferences() ? tryCsharpIdentifier(targetMember.targetName) ?? null : null;
     },
     callee(body, call, decision) {
@@ -272,7 +310,7 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
   if (invocation !== undefined) {
     if (invocation.kind !== "native-event-add" && invocation.kind !== "native-event-remove" || invocation.handlerParameterIndex !== 0
       || signature.parameters.length !== 1 || arguments_.length !== 0 || call.destination !== null) return null;
-    return { kind: "static-member", receiver, name, discarded: null,
+    return { kind: "member", receiver, name, discarded: null,
       invocation: { operation: invocation.kind === "native-event-add" ? "event-add" : "event-remove", valueParameterIndex: 0 } };
   }
   const typeArguments = arguments_.map(argument => argument.syntax);
@@ -329,10 +367,10 @@ function selectedStaticAdapter(index: Index, body: Body, call: Call, signature: 
     const receiver = csharpQualifiedStaticOwner(declaring, actual.map(argument => argument.syntax));
     if (receiver === undefined) return null;
     if (invocation.operation === "property-set") return invocation.valueParameterIndex === 0
-      ? { kind: "static-member", receiver, name: method, discarded: null, invocation: { operation: "property-set", valueParameterIndex: 0 } } : null;
+      ? { kind: "member", receiver, name: method, discarded: null, invocation: { operation: "property-set", valueParameterIndex: 0 } } : null;
     const discarded = call.destination === null ? scalarType(index.types, signature.result, nominal) : null;
     return invocation.valueParameterIndex !== undefined || call.destination === null && discarded === null ? null
-      : { kind: "static-member", receiver, name: method, discarded, invocation: { operation: "property-get" } };
+      : { kind: "member", receiver, name: method, discarded, invocation: { operation: "property-get" } };
   }
   const member = forward(targetMember, actual.map(argument => argument.syntax), generated =>
     forwardNativeMember(generated, targetMember, binders,
