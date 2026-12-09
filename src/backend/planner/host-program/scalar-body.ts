@@ -4,12 +4,13 @@ import { parseFiniteNumberLiteral } from "../../../target-model/syntax/literal-v
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
 import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
 import { csharpManagedDelegateName } from "../../../target-model/types/delegates.js";
+import { assign as assignment } from "../expressions/csharp-expression-builders.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { selectedMemberExpression } from "../types/native-forwarding.js";
 import type { SelectedNominalOf } from "./native-nominal.js";
 import { assembleNativeBlocks, blockLabel, cleanupLabel, jumpTo, nativeProtectionOf } from "./protected-control.js";
-import type { NativeProtection } from "./protected-control.js";
+import type { LocalAccess, NativeProtection } from "./protected-control.js";
 import type {
   CsharpArgument, CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode,
 } from "../../target-ast/roslyn/index.js";
@@ -39,7 +40,7 @@ export interface ScalarBodyNames {
   readonly entry: (instance: Extract<PublishedBody, { readonly kind: "selected" }>["instance"], provided: number) => CsharpExpression | null;
 }
 
-type ScalarAccess = ScalarBodyNames & { readonly local: (local: MirLocal["id"]) => string };
+type ScalarAccess = ScalarBodyNames & { readonly local: (local: MirLocal["id"], access: LocalAccess) => string };
 
 export type ScalarCallTarget =
   | { readonly kind: "invoke"; readonly member: CsharpExpression; readonly defaults?: readonly CsharpArgument[];
@@ -197,32 +198,32 @@ function constant(types: Types, row: MirConstant): CsharpExpression | null {
     ? integerLiteral(carrier, value.value.numerator) : null;
 }
 
-function checkedOptionalSource(body: MirBody, types: Types, id: MirPlace["id"]): CsharpExpression | null {
+function checkedOptionalSource(body: MirBody, types: Types, names: ScalarAccess, id: MirPlace["id"]): CsharpExpression | null {
   const place = body.places[id];
   if (place === undefined) return null;
   const view = place.base;
   if (view.kind !== "checked" || view.projection.kind !== "refined" || view.place >= id) return null;
   const parent = body.places[view.place];
   return parent?.base.kind === "local" && optionalScalar(types, parent.storage) === place.storage
-    ? name(localName(parent.base.local)) : null;
+    ? name(names.local(parent.base.local, "read")) : null;
 }
 
-function placeOf(body: MirBody, types: Types, names: ScalarAccess, id: MirPlace["id"], access: "read" | "location"): CsharpExpression | null {
+function placeOf(body: MirBody, types: Types, names: ScalarAccess, id: MirPlace["id"], access: LocalAccess): CsharpExpression | null {
   const place = body.places[id];
   if (place === undefined) return null;
   const { base } = place;
-  if (base.kind === "local") return name(names.local(base.local));
+  if (base.kind === "local") return name(names.local(base.local, access));
   if (base.kind === "static") return names.staticField(base.definition);
   if (base.kind === "place" && base.projection.kind === "field" && base.place < id) {
     const parent = body.places[base.place];
     const field = parent === undefined ? null : names.field(base.projection, parent.storage, place.storage);
     if (field === null) return null;
-    const receiver = placeOf(body, types, names, base.place, access);
+    const receiver = placeOf(body, types, names, base.place, access === "write" ? "location" : access);
     return receiver === null ? null : { kind: "SimpleMemberAccessExpression", receiver, name: field };
   }
-  const selected = checkedOptionalSource(body, types, id);
+  const selected = checkedOptionalSource(body, types, names, id);
   if (selected === null || types.terms[place.storage]?.kind === "pointer") return selected;
-  if (access === "location") return null;
+  if (access !== "read") return null;
   if (scalarTypeSpelling(types, place.storage) === "string") return selected;
   return { kind: "InvocationExpression", arguments: [],
     callee: { kind: "SimpleMemberAccessExpression", receiver: selected, name: "GetValueOrDefault" } };
@@ -259,13 +260,7 @@ function indexedAccess(body: MirBody, types: Types, names: ScalarAccess, selecte
   const index = operandOf(body, types, names, base.projection.operand);
   if (index === null) return null;
   return { place: selected, writable: !readOnly && !carrier.readonly, location: {
-    kind: "ElementAccessExpression", receiver: name(localName(parent.base.local)), arguments: [index],
-  } };
-}
-
-function assignment(destination: CsharpExpression, value: CsharpExpression): CsharpStatement {
-  return { kind: "ExpressionStatement", expression: {
-    kind: "AssignmentExpression", operatorToken: { kind: "EqualsToken" }, left: destination, right: value,
+    kind: "ElementAccessExpression", receiver: name(names.local(parent.base.local, "read")), arguments: [index],
   } };
 }
 
@@ -337,7 +332,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     && value.operand.kind === "place" && value.operand.place === indexed.place;
   if (indexed !== null && indexedRead === indexedWrite)
     return refuse(statement.origin, "managed array check without an immediate element access");
-  const destination = indexedWrite ? indexed.location : placeOf(body, types, names, statement.place, "location");
+  const destination = indexedWrite ? indexed.location : placeOf(body, types, names, statement.place, "write");
   if (destination === null) return refuse(statement.origin, "assignment location");
   if (value.kind === "use") {
     const selected = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
@@ -475,14 +470,18 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       const part = block.tryPart;
       if (end.transfer !== "control" || part === null || part.kind === "finally"
         || protection?.regionAt(part.region)?.cleanup !== end.entry) return refuse(end.origin, "selected cleanup transfer");
-      return transfer(end.continuation);
+      return protection.depart(end.entry, end.continuation) ?? transfer(end.continuation);
     }
     case "cleanup-resume": {
       const part = block.tryPart;
       if (part?.kind !== "finally" || protection?.regionAt(part.region)?.cleanup !== end.entry)
         return refuse(end.origin, "selected cleanup resumption");
-      return { statements: next === undefined ? [] : [jumpTo(cleanupLabel(part.region))], successors: [] };
+      return protection.resume(block, end.entry) ?? {
+        statements: next === undefined ? [] : [jumpTo(cleanupLabel(part.region))], successors: [],
+      };
     }
+    case "cleanup-discard": return block.tryPart !== null && protection?.routed(end.entry) === true
+      ? transfer(end.target) : refuse(end.origin, end.kind);
     case "array-start": {
       if (!unwinds(end.extentFailure) || !unwinds(end.allocationFailure) || end.fixedCount > 0x7fffffff)
         return refuse(end.origin, "array construction failure transfer or extent");
@@ -691,7 +690,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
         const access = throws ? indexedAccess(body, types, names, end.place, false) : null;
         return access === null ? refuse(end.origin, "managed array index check") : { ...transfer(end.next), indexed: { target: end.next, access } };
       }
-      const original = checkedOptionalSource(body, types, end.place);
+      const original = checkedOptionalSource(body, types, names, end.place);
       if (original === null || !throws && end.unwind.kind !== "abort")
         return refuse(end.origin, "scalar presence check");
       const failed: CsharpStatement = throws
@@ -764,8 +763,11 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
   const targets = new Set<string>();
   const protection = body.tryRegions.length === 0 ? null : nativeProtectionOf(body, localName);
   const usedExceptions = protection === null ? null : new Set<MirLocal["id"]>();
-  const access: ScalarAccess = { ...names, local: usedExceptions === null ? localName : local => {
+  const storage = protection?.storage ?? null;
+  let emitting = header;
+  const access: ScalarAccess = { ...names, local: usedExceptions === null ? localName : (local, role) => {
     if (body.locals[local]?.role.kind === "exception") usedExceptions.add(local);
+    storage?.note(emitting, local, role);
     return localName(local);
   } };
   let awaiting = false;
@@ -781,6 +783,7 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
       if (previous.incomingIndex !== incomingIndex) return refuse(block.origin, "managed array check with a different incoming place");
       continue;
     }
+    emitting = block;
     const emitted: CsharpStatement[] = [];
     let indexed = work.indexed;
     for (const statement of block.statements) {
@@ -807,6 +810,9 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
       else if (row.kind === "IfStatement") for (const branch of row.thenBody.statements) {
         if (branch.kind === "GotoStatement") targets.add(branch.label);
       }
+      else if (row.kind === "SwitchStatement") for (const section of row.sections) for (const branch of section.statements) {
+        if (branch.kind === "GotoStatement") targets.add(branch.label);
+      }
     }
     statements.set(id, { incomingIndex, emitted });
     for (const successor of end.successors) pending.push({ id: successor, indexed: end.indexed?.target === successor ? end.indexed.access : null });
@@ -815,10 +821,29 @@ export function planScalarBody(body: MirBody, entry: Entry, signature: Signature
     if (region?.cleanup != null) pending.push({ id: region.cleanup, indexed: null });
   }
   if (awaiting && !asynchronous) return refuse(header.origin, "native await in a synchronous body");
-  const statementAt = (block: MirBlock["id"]) => statements.get(block)?.emitted;
+  const discarded = storage?.discardedNames();
+  const statementAt = (block: MirBlock["id"]) => {
+    const rows = statements.get(block)?.emitted;
+    if (rows === undefined || discarded === undefined || discarded.size === 0) return rows;
+    return rows.map((row): CsharpStatement => {
+      if (row.kind !== "ExpressionStatement" || row.expression.kind !== "AssignmentExpression"
+        || row.expression.left.kind !== "IdentifierName" || !discarded.has(row.expression.left.name)) return row;
+      return assignment(name("_"), row.expression.right);
+    });
+  };
   const regions = protection?.assemble(statementAt, targets, local => usedExceptions?.has(local) === true);
   const roots = protection?.root ?? physicalBlocks(body);
   const entryLabel = protection?.branchLabel(null, entry.block) ?? blockLabel(entry.block);
+  if (storage !== null) {
+    const crossing = storage.crossingNames();
+    let retained = 0;
+    for (const statement of variables) {
+      if (statement.kind === "LocalDeclarationStatement" && discarded?.has(statement.name) === true) continue;
+      variables[retained++] = statement.kind === "LocalDeclarationStatement" && statement.initializer === undefined && crossing.has(statement.name)
+        ? { ...statement, initializer: { kind: "DefaultExpression", type: statement.type, nullForgiving: true } } : statement;
+    }
+    variables.length = retained;
+  }
   for (const statement of assembleNativeBlocks(roots, entryLabel, statementAt, targets, regions)) variables.push(statement);
   return { kind: "complete", parameters, returnType: result, block: content(variables), unsafe,
     async: !asynchronous ? "none" : awaiting ? "with-await" : "without-await" };

@@ -434,6 +434,98 @@ catch (System.Exception error) {
 }`), "True:True");
 });
 
+test("lexical cleanup discards or resumes the selected pending native exit without running twice", async () => {
+  const source = `import { Exception } from "@tsonic/dotnet/System.js";
+import type { int } from "@tsonic/csharp/types.js";
+let visits:int = 0;
+export function count():int { return visits; }
+export function always(value:boolean):boolean {
+  try { return value; } finally { return !value; }
+}
+export function replace(overwrite:boolean, fail:boolean, original:Exception):boolean {
+  try { if(fail) throw original; return true; }
+  finally { visits = visits + 1; if(overwrite) return false; }
+}
+export function nested(value:boolean):boolean {
+  try {
+    try { return value; } finally { if(value) return false; }
+  } finally { if(!value) return true; }
+}
+export function leave(value:boolean):boolean {
+  for (;;) {
+    try { return !value; } finally { if(value) break; }
+  }
+  return value;
+}
+export function preserved(overwrite:boolean, fail:boolean, value:boolean, original:Exception):boolean {
+  let saved:boolean;
+  try { if(fail) throw original; saved = value; }
+  finally { if(overwrite) return !value; }
+  return saved;
+}
+export function exceptionalOnly(overwrite:boolean, original:Exception):boolean {
+  try { throw original; } finally { if(overwrite) return true; }
+}
+export function repeat(value:boolean):boolean {
+  while(value) {
+    try { return true; } finally { value = false; continue; }
+  }
+  return value;
+}
+export function caughtBeforeCleanup(replace:boolean, original:Exception):boolean {
+  try { throw original; }
+  catch(caught) { if(replace) throw caught; return false; }
+  finally { if(replace) return true; }
+}`;
+  const names = ["always", "replace", "nested", "leave", "preserved", "exceptionalOnly", "repeat", "caughtBeforeCleanup"];
+  const result = await compileReflectedSource(source, [...names, "count"], (program, options, target) => {
+    for (const name of names) {
+      const entry = program.index.initialization.external.find(row => row.name === name);
+      const body = program.modules.flatMap(module => module.bodies)
+        .find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+      assert.equal(body.mir.blocks.some(block => block.tryPart?.kind === "finally" &&
+        block.terminator.kind === "cleanup-discard"), true);
+    }
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal(runNative(artifact, `using System;
+var original = new InvalidOperationException();
+Console.Write($"{Module.always(true)}:{Module.replace(false, false, original)}:{Module.replace(true, true, original)}:");
+try { Module.replace(false, true, original); }
+catch (Exception error) { Console.Write($"{ReferenceEquals(original, error)}:{error.StackTrace!.Contains("Module.replace")}:"); }
+Console.Write($"{Module.nested(false)}:{Module.nested(true)}:{Module.leave(false)}:{Module.leave(true)}:");
+Console.Write($"{Module.preserved(false, false, false, original)}:{Module.preserved(true, true, false, original)}:{Module.count()}:");
+Console.Write($"{Module.exceptionalOnly(true, original)}:{Module.repeat(true)}:");
+try { Module.exceptionalOnly(false, original); }
+catch (Exception error) { Console.Write(ReferenceEquals(original, error)); }
+Console.Write($":{Module.caughtBeforeCleanup(false, original)}:{Module.caughtBeforeCleanup(true, original)}");`, { nullable: true }),
+    "False:True:False:True:True:True:False:True:True:False:True:3:True:False:True:False:True");
+});
+
+test("a pending native await keeps its actual fault or a cleanup replacement", async () => {
+  const source = `export async function receive(input:Promise<boolean>, overwrite:boolean):Promise<boolean> {
+  try { return await input; } finally { if(overwrite) return true; }
+}`;
+  const result = await compileReflectedSource(source, ["receive"], emitScalarTarget, [], { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal((artifact.text.match(/\bawait\b/gu) ?? []).length, 1);
+  assert.doesNotMatch(artifact.text, /Task\.Run|TaskCompletionSource/u);
+  assert.equal(runNative(artifact, `using System;
+using System.Threading.Tasks;
+var input = new TaskCompletionSource<bool>();
+var output = Module.receive(input.Task, true);
+var original = new InvalidOperationException();
+Console.Write($"{output.IsCompleted}:");
+input.SetException(original);
+Console.Write($"{await output}:{await Module.receive(Task.FromResult(false), false)}:");
+try { await Module.receive(Task.FromException<bool>(original), false); }
+catch (Exception error) { Console.Write(ReferenceEquals(original, error)); }`, { nullable: true }),
+    "False:True:False:True");
+});
+
 test("a selected native Promise awaits the supplied Task without an adapter", async () => {
   const source = `
 export async function receive(task:Promise<boolean>):Promise<boolean> { return await task; }
