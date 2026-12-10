@@ -2686,6 +2686,29 @@ test("generic callbacks use native parameter types from written binders and inde
   `), "off:True:False:word!");
 });
 
+test("an unwritten generic number binds its supplied native value, not the checker's erased number", async () => {
+  const result = await compileReflectedSource(`
+    function identity<T>(value:T):T {return value;}
+    function second<A,B>(first:A, last:B):B {return last;}
+    function pair<T>(first:T, code:(value:T)=>T, last:T):T {return code(last);}
+    export function large() {return identity(9007199254740993);}
+    export function local() {const value=-42; return identity(value);}
+    export function decimalValue() {const value=0.25; return identity(value);}
+    export function written() {return identity<number>(42);}
+    export function contextual() {const value:number=identity(42); return value;}
+    export function other() {return second("not the result", 43);}
+    export function callback() {return pair(1, value=>value, 2);}
+  `, ["large","local","decimalValue","written","contextual","other","callback"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /global::System\.Func<long, long>/u);
+  assert.equal(runNative(artifact, `
+    System.Func<long> large = Module.large, local = Module.local, other = Module.other, callback = Module.callback;
+    System.Func<double> fraction = Module.decimalValue, written = Module.written, contextual = Module.contextual;
+    System.Console.Write($"{large()}:{local()}:{fraction()}:{written()}:{contextual()}:{other()}:{callback()}");
+  `), "9007199254740993:-42:0.25:42:42:43:2");
+});
+
 test("conditional expressions place only the chosen arm in their common native scalar result", async () => {
   const result = await compileReflectedSource(`
     let called: boolean = false;
