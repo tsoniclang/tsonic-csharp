@@ -58,6 +58,36 @@ System.Console.Write($"{Module.ignores((1, null))}:{Module.forwards((1, null)).I
   { nullable: true }), "True:True:3:9");
 });
 
+test("fixed tuple indices use the selected field, preserve writes on a copy, and retain optional storage", async () => {
+  const source = `import type { int, long } from "@tsonic/csharp/types.js";
+    type Pair = Parameters<(first:long, second:long)=>void>;
+    export function exchange(pair:Pair):Pair { const first = pair[0]; pair[0] = pair[1]; pair[1] = first; return pair; }
+    export function chosen(pair:[int, string?]):int { return pair[0]; }
+    export function fallback(pair:[int?]):int { return pair[0] ?? (17 as int); }`;
+  const result = await compileReflectedSource(source, ["exchange", "chosen", "fallback"],
+    (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+(long, long) original = (9007199254740993L, -17);
+var exchanged = Module.exchange(original);
+System.Console.Write($"{exchanged.Item1}:{exchanged.Item2}:{original.Item1}:{Module.chosen((8, null))}:{Module.fallback(new System.ValueTuple<int?>(null))}:{Module.fallback(new System.ValueTuple<int?>(0))}");`,
+  { nullable: true }), "-17:9007199254740993:9007199254740993:8:17:0");
+});
+
+test("rejected tuple indices and readonly writes retain the original checker diagnostic", async () => {
+  const checked = async source => compileReflectedSource(source, ["read"],
+    () => assert.fail("An unknown or illegal tuple slot reached native emission."));
+  const outside = "export function read(pair:[boolean,boolean]):boolean {return pair[2];}";
+  const result = await checked(outside);
+  assert.equal(result.kind, "refused");
+  assert.ok(result.diagnostics.some(row => row.code.rendered === "TS2493" && row.site.origin.start === outside.indexOf("2]")));
+  const readonly = "export function read(pair:readonly [boolean,boolean]):boolean {pair[0] = true; return false;}";
+  const write = await checked(readonly);
+  assert.equal(write.kind, "refused");
+  assert.ok(write.diagnostics.some(row => row.code.rendered === "TS2540"));
+});
+
 test("a fixed native tuple initializes only its omitted trailing optional slots to absence", async () => {
   const source = `import type { int } from "@tsonic/csharp/types.js";
     type Product = Parameters<(first:int, label?:string, enabled?:boolean)=>void>;
