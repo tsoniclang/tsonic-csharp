@@ -75,6 +75,18 @@ System.Console.Write($"{exchanged.Item1}:{exchanged.Item2}:{original.Item1}:{Mod
   { nullable: true }), "-17:9007199254740993:9007199254740993:8:17:0");
 });
 
+test("native coalescing preserves empty text and a present false tuple slot with singleton fallbacks", async () => {
+  const source = `export function label(value:string|undefined):string {return value ?? "none";}
+    export function enabled(values:[boolean?]):boolean {return values[0] ?? true;}`;
+  const result = await compileReflectedSource(source, ["label", "enabled"],
+    (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+System.Console.Write($"{Module.label(null)}:[{Module.label("")}]:{Module.enabled(new System.ValueTuple<bool?>(null))}:{Module.enabled(new System.ValueTuple<bool?>(false))}");`,
+  { nullable: true }), "none:[]:True:False");
+});
+
 test("rejected tuple indices and readonly writes retain the original checker diagnostic", async () => {
   const checked = async source => compileReflectedSource(source, ["read"],
     () => assert.fail("An unknown or illegal tuple slot reached native emission."));
