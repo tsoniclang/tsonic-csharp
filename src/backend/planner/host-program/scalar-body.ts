@@ -249,9 +249,11 @@ function managedDelegateType(types: Types, type: Type, nominal: DeclaredSyntaxOf
     || signature.composition !== null || signature.parameters.length > 16) return null;
   const arguments_: CsharpTypeNode[] = [];
   for (const formal of signature.parameters) {
-    if (formal.kind !== "required" || formal.passing !== "by-value" || formal.acceptsOmission || formal.initializer !== null) return null;
+    if ((formal.kind !== "required" && formal.kind !== "optional") || formal.passing !== "by-value" || formal.initializer !== null
+      || (formal.kind === "required" && formal.acceptsOmission)) return null;
     const type = storageType(types, formal.type, nominal, false, parameters);
     if (type === null || type.kind === "PredefinedType" && type.name === "void" || csharpTypeRequiresUnsafe(type)) return null;
+    if (formal.kind === "optional" && type.kind !== "NullableType") return null;
     arguments_.push(type);
   }
   const result = storageType(types, signature.result, nominal, false, parameters);
@@ -837,14 +839,22 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       }
       let provided = 0;
       let omitted = false;
-      const mappings = end.callee.kind === "direct" ? end.callee.resolution.decision.parameters
+      const mappings = end.callee.kind === "direct" || end.callee.kind === "indirect" ? end.callee.resolution.decision.parameters
         : end.callee.kind === "virtual" ? end.callee.slot.decision.parameters : null;
       for (const [index, argument] of end.arguments.entries()) {
         const selected = mappings?.[index];
         const rest = selected?.kind === "array-rest";
         if (rest && (selected.parameter !== index || index !== end.arguments.length - 1
           || argument.kind !== "value" || argument.passing !== "by-value")) return refuse(end.origin, "scalar rest argument transport");
-        if (argument.kind === "omitted") { omitted = true; continue; }
+        if (argument.kind === "omitted") {
+          if (end.callee.kind === "indirect") {
+            if (selected?.kind !== "omitted" || selected.parameter !== index)
+              return refuse(end.origin, "scalar indirect argument omission");
+            arguments_.push({ kind: "Argument", expression: { kind: "LiteralExpression", value: null } });
+          }
+          omitted = true;
+          continue;
+        }
         const passing = csharpArgumentPassing(argument.passing);
         if (omitted && !rest || passing === null || (argument.kind === "place") !== (passing !== undefined))
           return refuse(end.origin, "scalar argument transport");
@@ -854,8 +864,6 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
         arguments_.push(passing === undefined ? { kind: "Argument", expression } : { kind: "Argument", expression, passing });
         if (!rest) provided += 1;
       }
-      const indirect = end.callee.kind === "indirect";
-      if (indirect && omitted) return refuse(end.origin, "scalar indirect argument omission");
       let expression: CsharpExpression;
       if (end.callee.kind === "indirect") {
         if (end.receiver !== null) return refuse(end.origin, "scalar indirect receiver");
