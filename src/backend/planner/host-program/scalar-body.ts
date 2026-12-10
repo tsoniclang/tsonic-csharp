@@ -892,8 +892,18 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
   }
 }
 
+export type BaseArgumentStep = MirBlock & { readonly terminator: Extract<Terminator, { readonly kind: "call" | "invoke" }>
+  & { readonly destination: MirPlace["id"] } };
+
+export function isBaseArgumentStep(block: MirBlock): block is BaseArgumentStep {
+  const end = block.terminator;
+  return block.tryPart === null && (end.kind === "invoke" || end.kind === "call" && end.callee.kind === "direct" && end.receiver === null
+    && end.arguments.every(argument => argument.kind === "value" && argument.passing === "by-value"))
+    && end.destination !== null && end.unwind.kind === "escape";
+}
+
 function expressionPrefix(body: MirBody, entry: Entry, block: MirBlock, types: Types, names: ScalarBodyNames,
-  localName: ScalarAccess["localName"], generated: ScalarAccess["generated"], calls: readonly MirBlock[]) {
+  localName: ScalarAccess["localName"], generated: ScalarAccess["generated"], steps: readonly BaseArgumentStep[]) {
   const saved = new Map<MirLocal["id"], { expression: CsharpExpression; first: number; last: number }>();
   const temporaries = new Set<MirLocal["id"]>();
   let effects = 0, first = -1, last = -1;
@@ -940,16 +950,13 @@ function expressionPrefix(body: MirBody, entry: Entry, block: MirBlock, types: T
     }
     return true;
   }
-  for (const current of calls) {
+  for (const current of steps) {
     if (!statements(current)) return null;
-    const call = current.terminator;
-    const local = call.kind === "call" && call.destination !== null ? body.places[call.destination]?.base : undefined;
-    if (call.kind !== "call" || call.callee.kind !== "direct" || call.receiver !== null || local?.kind !== "local"
-      || call.arguments.some(argument => argument.kind !== "value" || argument.passing !== "by-value")
-      || !temporaries.has(local.local) || saved.has(local.local)) return null;
+    const local = body.places[current.terminator.destination]?.base;
+    if (local?.kind !== "local" || !temporaries.has(local.local) || saved.has(local.local)) return null;
     destination = local.local;
     first = last = -1;
-    const transfer = scalarEnd(current, body, types, prefix, null, call.next, null, null);
+    const transfer = scalarEnd(current, body, types, prefix, null, current.terminator.next, null, null);
     if ("kind" in transfer || transfer.statements.length !== 1) return null;
     const result = transfer.statements[0];
     if (result?.kind !== "ExpressionStatement" || result.expression.kind !== "AssignmentExpression" || !include(effects, effects)) return null;
@@ -962,19 +969,17 @@ function expressionPrefix(body: MirBody, entry: Entry, block: MirBlock, types: T
   return { access: prefix, temporaries, consumed: () => saved.size === 0 && (effects === 0 || first === 0 && last === effects - 1) };
 }
 
-function basePrefix(body: MirBody, entry: Entry, block: MirBlock, call: Call, types: Types, names: ScalarBodyNames,
+function basePrefix(body: MirBody, entry: Entry, block: MirBlock, operands: readonly MirOperand[], types: Types, names: ScalarBodyNames,
   localName: ScalarAccess["localName"], generated: ScalarAccess["generated"], placement: NativeBasePlacement) {
-  const prefix = expressionPrefix(body, entry, block, types, names, localName, generated, placement.argumentCalls);
+  const prefix = expressionPrefix(body, entry, block, types, names, localName, generated, placement.argumentSteps);
   if (prefix === null) return null;
   const arguments_: CsharpArgument[] = [];
   const beforeFields: CsharpTypeNode[] | null = placement.beforeFields ? [] : null;
-  for (const argument of call.arguments) {
-    if (argument.kind !== "value" || argument.passing !== "by-value") return null;
-    const value = operandOf(body, types, prefix.access, argument.operand);
+  for (const operand of operands) {
+    const value = operandOf(body, types, prefix.access, operand);
     if (value === null) return null;
     arguments_.push({ kind: "Argument", expression: value });
     if (beforeFields !== null) {
-      const operand = argument.operand;
       const storage = operand.kind === "place" ? body.places[operand.place]?.storage : body.constants[operand.constant]?.type;
       const type = storage === undefined ? null : names.type(storage);
       if (type === null) return null;
@@ -1014,9 +1019,9 @@ export function planNativeFieldInitializer(body: MirBody, entry: Entry, signatur
 }
 
 export interface NativeBasePlacement {
-  readonly call: Call | null;
+  readonly operands: readonly MirOperand[] | null;
   readonly next: MirBlock["id"];
-  readonly argumentCalls: readonly MirBlock[];
+  readonly argumentSteps: readonly BaseArgumentStep[];
   readonly argumentTail: MirBlock["id"];
   readonly beforeFields: boolean;
 }
@@ -1057,10 +1062,9 @@ export function planScalarBody(selected: Extract<PublishedBody, { readonly kind:
   };
   const constructor = signature.kind === "construct" && names.receiver === signature.result && !asynchronous;
   const initial = body.blocks[base?.argumentTail ?? entry.block];
-  const baseCall = base?.call ?? null;
-  const prefix = base !== null && baseCall !== null && constructor && initial !== undefined
-    ? basePrefix(body, entry, initial, baseCall, types, names, selectedLocalName, generated, base) : null;
-  if (baseCall !== null && prefix === null) return refuse(header.origin, "native base constructor argument prefix");
+  const prefix = base != null && base.operands !== null && constructor && initial !== undefined
+    ? basePrefix(body, entry, initial, base.operands, types, names, selectedLocalName, generated, base) : null;
+  if (base?.operands != null && prefix === null) return refuse(header.origin, "native base constructor argument prefix");
   const first = base?.next ?? entry.block;
   if (initializerField !== null && (names.receiver === null || asynchronous || constructor || entry.provided !== 0
     || signature.parameters.length !== 0 || body.tryRegions.length !== 0))
@@ -1079,7 +1083,7 @@ export function planScalarBody(selected: Extract<PublishedBody, { readonly kind:
   let unsafe = csharpTypeRequiresUnsafe(result);
   let receiver: MirLocal["id"] | null = null;
   for (const local of body.locals) {
-    if (local.role.kind === "exception" || prefix?.temporaries.has(local.id) === true) continue;
+    if (local.role.kind === "exception") continue;
     if (local.role.kind === "receiver") {
       if (receiver !== null || names.receiver !== local.storage || local.source !== null || local.mode !== "by-value")
         return refuse(local.origin, "authored class receiver");
@@ -1089,6 +1093,7 @@ export function planScalarBody(selected: Extract<PublishedBody, { readonly kind:
     const type = names.type(local.storage);
     if (type === null || type.kind === "PredefinedType" && type.name === "void") return refuse(local.origin, "scalar local carrier");
     unsafe ||= csharpTypeRequiresUnsafe(type);
+    if (prefix?.temporaries.has(local.id) === true) continue;
     if (local.role.kind === "parameter" && local.mode === "by-value") {
       const formal = signature.parameters[local.role.index];
       if (formal === undefined || formal.passing !== "by-value" || formal.type !== local.storage)

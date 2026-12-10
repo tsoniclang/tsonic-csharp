@@ -30,6 +30,7 @@ export type AuthoredClassCallable =
 
 export type ClassEntry = { readonly owner: AuthoredClass; readonly member: AuthoredClassCallable |
   { readonly kind: "initializer"; readonly field: AuthoredClassField } |
+  { readonly kind: "parameter-default"; readonly name: string; readonly access: "private" } |
   { readonly kind: "bound-closure"; readonly name: string; readonly access: "private" } };
 
 export interface AuthoredPropertyArm {
@@ -63,6 +64,7 @@ export interface AuthoredClass {
   readonly originalName: string;
   readonly origin: Class["origin"];
   readonly constructorFormals: ReadonlySet<string>;
+  readonly parameterDefaults: ReadonlyMap<Definition, NonNullable<Field["tsonic"]["initializer"]>>;
   readonly memberNames: ReadonlySet<string>;
   readonly name: string;
   readonly type: CsharpTypeNode;
@@ -99,6 +101,7 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
   const callables = new Map<Definition, AuthoredClassCallable>();
   const memberNames = new Set<string>();
   const constructorFormals = new Set<string>();
+  const parameterDefaults = new Map<Definition, NonNullable<Field["tsonic"]["initializer"]>>();
   let explicitConstructor = false;
   for (const member of declaration.members.nodes) {
     if (member.kind === "SemicolonClassElement") continue;
@@ -113,6 +116,9 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
         initializer: member.tsonic.initializer });
       memberNames.add(field);
       continue;
+    }
+    if ("parameters" in member && "body" in member && member.body !== null) for (const parameter of member.parameters.nodes) {
+      if (parameter.tsonic.initializer !== null) parameterDefaults.set(parameter.tsonic.declaration, parameter.tsonic.initializer);
     }
     if (member.kind === "Constructor") {
       if (member.body === null) continue;
@@ -142,7 +148,7 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
   }
   const name = allocate(originalName, memberNames);
   memberNames.add(name);
-  return { kind: "class", name, memberNames, originalName, origin: declaration.origin, type: qualify(name), base, interfaces, fields, callables, explicitConstructor, constructorFormals };
+  return { kind: "class", name, memberNames, originalName, origin: declaration.origin, type: qualify(name), base, interfaces, fields, callables, explicitConstructor, constructorFormals, parameterDefaults };
 }
 
 function selectedInterface(declaration: Interface, originalName: string, allocate: AllocateClassName,

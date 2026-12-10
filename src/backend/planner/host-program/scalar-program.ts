@@ -190,6 +190,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         return declined("authored class entry placement", body.mir.blocks[0]?.origin);
       if (body.tir.classReceiver.role === "bound-closure") {
         placement = { owner, member: { kind: "bound-closure", name: available("closure", used, owner.memberNames), access: "private" } };
+      } else if (owner.parameterDefaults.get(body.tir.owner) === body.instance.body) {
+        placement = { owner, member: { kind: "parameter-default", name: available("defaultArgument", used, owner.memberNames), access: "private" } };
       } else if (member !== undefined) {
         if (member.kind !== "constructor" && owner.base !== null) {
           if (body.inheritedMember === undefined) return declined("authored derived member slot", body.mir.blocks[0]?.origin);
@@ -343,6 +345,13 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         if (instance === null) return actual.kind === "direct"
           ? native.callee(body.mir, call, actual.resolution.decision)
           : null;
+        if (actual.kind === "body" && call.receiver !== null) {
+          const target = candidateOf(instance, provided)?.placement;
+          const receiver = call.receiver.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
+          if (target?.member.kind !== "parameter-default" || target.owner !== placement?.owner || receiver?.base.kind !== "local"
+            || body.mir.locals[receiver.base.local]?.role.kind !== "receiver") return null;
+          return { kind: "receiver-invoke", name: target.member.name, typeArguments: [] };
+        }
         if (actual.kind === "direct" && call.receiver !== null) {
           const base = placement?.owner.base;
           const owner = base == null ? null : classes.get(base);

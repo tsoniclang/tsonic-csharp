@@ -2266,6 +2266,56 @@ _ = Module.plain(true);
 System.Console.Write(Module.take());`), "LRFBD:False:True:True:True|L|LR|LRBP");
 });
 
+test("a failing native base operand does not run a derived field or constructor body", async () => {
+  const source = `
+import type { int } from "@tsonic/csharp/types.js";
+let entered=false;
+function field():boolean { entered=true; return true; }
+class Base { constructor(readonly quotient:int) {} }
+class Derived extends Base {
+  readonly ready=field();
+  constructor(left:int,right:int) {super(left/right);}
+}
+export function make(left:int,right:int):Derived {return new Derived(left,right);}
+export function started():boolean {return entered;}`;
+  const result = await compileReflectedSource(source, ["make", "started"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+try { Module.make(1,0); } catch (System.DivideByZeroException) { System.Console.Write(Module.started()+":"); }
+try { Module.make(int.MinValue,-1); } catch (System.OverflowException) { System.Console.Write(Module.started()+":"); }
+var ok=Module.make(-7,2); System.Console.Write($"{ok.quotient}:{ok.ready}:{Module.started()}");`), "False:False:-3:True:True");
+});
+
+test("native construction selects the omitted entry, retaining field and captured default order", async () => {
+  const source = `
+let trace="";
+function field():boolean { trace=trace+"F"; return false; }
+function fallback(flag:boolean):boolean { trace=trace+"A"; return !flag; }
+class Base {
+  readonly ready=field();
+  constructor(flag:boolean, readonly value:boolean=fallback(flag), readonly extra?:boolean){ trace=trace+"B"; }
+}
+class Derived extends Base {
+  constructor(flag:boolean){ super(flag); trace=trace+"D"; }
+}
+class Forward extends Base {}
+export function partial(flag:boolean):Base {return new Base(flag);}
+export function complete(flag:boolean):Base {return new Base(flag,flag,flag);}
+export function derived(flag:boolean):Derived {return new Derived(flag);}
+export function inherited(flag:boolean):Forward {return new Forward(flag,flag);}
+export function take():string { const saved=trace; trace=""; return saved; }`;
+  const result = await compileReflectedSource(source, ["partial","complete","derived","inherited","take"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var a=Module.partial(true); System.Console.Write($"{Module.take()}:{a.value}:{a.extra is null}|");
+var b=Module.complete(true); System.Console.Write($"{Module.take()}:{b.value}:{b.extra}|");
+var c=Module.derived(false); System.Console.Write($"{Module.take()}:{c.value}:{c.extra is null}|");
+var d=Module.inherited(false); System.Console.Write($"{Module.take()}:{d.value}:{d.extra is null}");`),
+    "FAB:False:True|FB:True:True|FABD:True:True|FB:False:True");
+});
+
 test("an authored native interface dispatches the advertised slot on the supplied reference", async () => {
   const result = await compileReflectedSource(`
 interface Reader { read(flag:boolean):boolean; spare():boolean; }

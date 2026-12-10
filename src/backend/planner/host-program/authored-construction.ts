@@ -1,10 +1,23 @@
 import type { HostProgram, MirOperand } from "@tsonic/host";
 import type { AuthoredClass, ClassEntry } from "./authored-class.js";
-import type { NativeBasePlacement, ScalarBodyPlan, ScalarClassAllocation } from "./scalar-body.js";
+import { isBaseArgumentStep } from "./scalar-body.js";
+import type { BaseArgumentStep, NativeBasePlacement, ScalarBodyPlan, ScalarClassAllocation } from "./scalar-body.js";
 
 type Body = Extract<HostProgram["modules"][number]["bodies"][number], { readonly kind: "selected" }>;
 type MirBlock = Body["mir"]["blocks"][number];
 type Refused = Extract<ScalarBodyPlan, { readonly kind: "unsupported" }>;
+type ConstructionCall = Extract<MirBlock["terminator"], { readonly kind: "call" }>;
+
+function providedOperands(call: ConstructionCall, provided: number): readonly MirOperand[] | null {
+  const operands: MirOperand[] = [];
+  for (const [index, argument] of call.arguments.entries()) {
+    if (index < provided) {
+      if (argument.kind !== "value" || argument.passing !== "by-value") return null;
+      operands.push(argument.operand);
+    } else if (argument.kind !== "omitted") return null;
+  }
+  return operands.length === provided ? operands : null;
+}
 
 export function authoredConstruction(classes: ReadonlyMap<Body["tir"]["owner"], AuthoredClass | null>,
   classOf: (storage: Body["mir"]["result"]) => AuthoredClass | null,
@@ -50,20 +63,19 @@ export function authoredConstruction(classes: ReadonlyMap<Body["tir"]["owner"], 
     const expected = owner.base === null ? null : classes.get(owner.base);
     if (expected == null || prefix === undefined)
       return { kind: "unsupported", operation: "authored base constructor placement", origin: owner.origin };
-    const argumentCalls: MirBlock[] = [];
+    const argumentSteps: BaseArgumentStep[] = [];
     let current: AuthoredClass | null | undefined = owner;
     for (let depth = 0; current != null; ++depth) {
       if (depth > classes.size) return { kind: "unsupported", operation: "acyclic base placement", origin: owner.origin };
       if (current !== owner && current.explicitConstructor || [...current.fields.values()].some(field => field.initializer !== null)) break;
-      if (current.base === null) return { call: null, next: entry.block, argumentCalls, argumentTail: entry.block, beforeFields: false };
+      if (current.base === null) return { operands: null, next: entry.block, argumentSteps, argumentTail: entry.block, beforeFields: false };
       current = classes.get(current.base);
     }
-    while (prefix.terminator.kind === "call" && prefix.terminator.callee.kind === "direct" && prefix.terminator.receiver === null
-      && prefix.terminator.destination !== null && prefix.terminator.unwind.kind === "escape" && prefix.tryPart === null) {
+    while (isBaseArgumentStep(prefix)) {
       const next: MirBlock | undefined = body.mir.blocks[prefix.terminator.next];
-      if (argumentCalls.length >= body.mir.blocks.length || next === undefined)
+      if (argumentSteps.length >= body.mir.blocks.length || next === undefined)
         return { kind: "unsupported", operation: "ordered base argument evaluation", origin: prefix.origin };
-      argumentCalls.push(prefix);
+      argumentSteps.push(prefix);
       prefix = next;
     }
     const first = prefix.terminator;
@@ -73,14 +85,14 @@ export function authoredConstruction(classes: ReadonlyMap<Body["tir"]["owner"], 
     const receiverPlace = receiver !== undefined && local?.role.kind === "receiver" && receiver.storage === body.tir.classReceiver?.storage ? receiver.id : null;
     if (!fieldPlacements(body, owner, cursor, first.tir, receiverPlace, prefix.id))
       return { kind: "unsupported", operation: "ordered pre-base field initialization", origin: first.origin };
-    const beforeFields = argumentCalls.length !== 0 && cursor.position !== 0;
+    const beforeFields = argumentSteps.length !== 0 && cursor.position !== 0;
     const implementation = placedConstructor(expected, body, cursor, first.tir, receiverPlace, prefix.id);
     if (implementation === null)
       return { kind: "unsupported", operation: "ordered base construction", origin: first.origin };
     if (!implementation.explicitConstructor) {
-      if (argumentCalls.length !== 0 || cursor.block !== entry.block && body.mir.blocks[entry.block]?.statements.length !== 0)
+      if (argumentSteps.length !== 0 || cursor.block !== entry.block && body.mir.blocks[entry.block]?.statements.length !== 0)
         return { kind: "unsupported", operation: "implicit base construction prefix", origin: first.origin };
-      return { call: null, next: cursor.block, argumentCalls, argumentTail: prefix.id, beforeFields };
+      return { operands: null, next: cursor.block, argumentSteps, argumentTail: prefix.id, beforeFields };
     } else {
       const block = body.mir.blocks[cursor.block];
       const call = block?.terminator;
@@ -89,10 +101,11 @@ export function authoredConstruction(classes: ReadonlyMap<Body["tir"]["owner"], 
       if (block?.tryPart !== null || call?.kind !== "call" || use?.placement !== cursor.position
         || cursor.position > 0 && block.statements.length !== 0 || call.receiver?.kind !== "place" || call.receiver.place !== receiverPlace
         || call.tir.body !== first.tir.body || call.tir.node !== first.tir.node
-        || selected?.owner !== implementation || selected.member.kind !== "constructor" || call.destination !== null || call.unwind.kind !== "escape"
-        || call.arguments.length !== use.execution.provided)
+        || selected?.owner !== implementation || selected.member.kind !== "constructor" || call.destination !== null || call.unwind.kind !== "escape")
         return { kind: "unsupported", operation: "authored base constructor placement", origin: owner.origin };
-      return { call, next: call.next, argumentCalls, argumentTail: prefix.id, beforeFields };
+      const operands = providedOperands(call, use.execution.provided);
+      if (operands === null) return { kind: "unsupported", operation: "authored base constructor argument transport", origin: call.origin };
+      return { operands, next: call.next, argumentSteps, argumentTail: prefix.id, beforeFields };
     }
   }
 
@@ -122,13 +135,9 @@ export function authoredConstruction(classes: ReadonlyMap<Body["tir"]["owner"], 
     const { call: place, execution } = written;
     const selected = placementOf(execution.instance, execution.provided);
     if (selected?.owner !== implementation || selected.member.kind !== "constructor") return null;
-    const arguments_: MirOperand[] = [];
-    for (const operand of place.arguments) {
-      if (operand.kind !== "value" || operand.passing !== "by-value"
-        || operand.operand.kind === "place" && body.mir.places[operand.operand.place]?.base.kind !== "local") return null;
-      arguments_.push(operand.operand);
-    }
-    return arguments_.length === execution.provided ? { type: owner.type, arguments: arguments_, next: place.next } : null;
+    const operands = providedOperands(place, execution.provided);
+    return operands === null || operands.some(operand => operand.kind === "place" && body.mir.places[operand.place]?.base.kind !== "local")
+      ? null : { type: owner.type, arguments: operands, next: place.next };
   }
   return { allocation, base };
 }
