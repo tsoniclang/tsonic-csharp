@@ -2748,6 +2748,37 @@ sealed class Throws(System.ArgumentException fault) : Box { public override bool
     "False:False:True:True");
 });
 
+test("an incoming inherited property invokes the native override with the calculated value and original failure", async () => {
+  const result = await compileReflectedSource(`
+    class Base {
+      held:boolean;
+      get enabled():boolean{return this.held;}
+      set enabled(value:boolean){this.held=value;}
+    }
+    class Child extends Base {}
+    export function write(box:Child,value:boolean):boolean{box.enabled=value;return box.enabled;}
+    export function ensure(box:Child):boolean{return box.enabled ||= true;}
+  `, ["write", "ensure"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+#nullable enable
+var box=new External();
+System.Console.Write($"{Module.write(box,false)}:{box.trace}:");
+box.trace=""; System.Console.Write($"{Module.ensure(box)}:{box.trace}:");
+box.held=false; box.trace=""; System.Console.Write($"{Module.ensure(box)}:{box.trace}:");
+box.trace=""; box.fault=new System.ArgumentException();
+try { _=Module.write(box,true); } catch(System.ArgumentException error) { System.Console.Write($"{object.ReferenceEquals(error,box.fault)}:{box.trace}"); }
+sealed class External : Child {
+  public string trace="";
+  public System.ArgumentException? fault;
+  public override bool enabled {
+    get { trace+="G"; return held; }
+    set { trace+=value?"T":"F"; if(fault is not null)throw fault; held=!value; }
+  }
+}`), "True:FG:True:G:True:GT:True:T");
+});
+
 test("a generic method keeps its binder spelling when the same-named source local is not an emitted formal", async () => {
   const result = await compileReflectedSource(`
     class Box{value<U>(arg:U):U{const U=arg;return U;}}
