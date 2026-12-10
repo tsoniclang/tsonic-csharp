@@ -1105,8 +1105,8 @@ function omissionInitializer(body: MirBody, entry: Entry, signature: Signature, 
   return { kind: "this", arguments: arguments_, next: { block: next, provided: entry.provided + 1 } };
 }
 
-export function planScalarBody(selected: Extract<PublishedBody, { readonly kind: "selected" }>, entry: Entry, signature: Signature, types: Types,
-  names: ScalarBodyNames, base: NativeBasePlacement | null, scope: { readonly kind: "initializer"; readonly field: string;
+export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind: "template" }>, entry: Entry, signature: Signature, types: Types,
+  names: ScalarBodyNames, constructor: boolean, base: NativeBasePlacement | null, scope: { readonly kind: "initializer"; readonly field: string;
     readonly enclosingFormals: ReadonlySet<string> } | { readonly kind: "setter" | "pre-base-default" | "constructor-omission" } | null): ScalarBodyPlan {
   const { mir: body, tir } = selected;
   const { asynchronous } = tir;
@@ -1139,7 +1139,6 @@ export function planScalarBody(selected: Extract<PublishedBody, { readonly kind:
     const role = body.locals[id]?.role;
     return (role?.kind === "parameter" ? authored.get(role.index) : undefined) ?? generated(localName(id));
   };
-  const constructor = signature.kind === "construct" && names.receiver === signature.result && !asynchronous;
   const initial = body.blocks[base?.argumentTail ?? entry.block];
   const prefix = base != null && base.operands !== null && constructor && initial !== undefined
     ? basePrefix(body, entry, initial, base.operands, types, names, selectedLocalName, generated, base) : null;
@@ -1149,7 +1148,7 @@ export function planScalarBody(selected: Extract<PublishedBody, { readonly kind:
     || signature.parameters.length !== 0 || body.tryRegions.length !== 0))
     return refuse(header.origin, "authored field initializer entry");
   if (entry.provided > fixed ||
-    signature.typeParameters.length !== 0 || signature.kind !== "call" && !constructor || signature.receiver !== null)
+    !constructor && (signature.typeParameters.length !== 0 || signature.kind !== "call") || signature.receiver !== null)
     return refuse(header.origin, "scalar call signature");
   const declaredResult = constructor ? body.result : signature.result;
   const result = names.type(declaredResult);

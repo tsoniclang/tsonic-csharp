@@ -1,12 +1,51 @@
 import type { HostProgram, MirOperand } from "@tsonic/host";
+import { fixedFormalCount } from "@tsonic/host";
+import type { CsharpParameter, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import type { AuthoredClass, ClassEntry, NominalApplication } from "./authored-class.js";
 import { isBaseArgumentStep } from "./scalar-body.js";
 import type { BaseArgumentStep, NativeBasePlacement, ScalarBodyPlan, ScalarClassAllocation } from "./scalar-body.js";
 
-type Body = Extract<HostProgram["modules"][number]["bodies"][number], { readonly kind: "selected" }>;
+type Body = Exclude<HostProgram["modules"][number]["bodies"][number], { readonly kind: "template" }>;
 type MirBlock = Body["mir"]["blocks"][number];
 type Refused = Extract<ScalarBodyPlan, { readonly kind: "unsupported" }>;
 type ConstructionCall = Extract<MirBlock["terminator"], { readonly kind: "call" }>;
+type Types = HostProgram["index"]["types"];
+
+export function constructorSignatureFailure(body: Body, signature: Types["signatures"][number], types: Types,
+  open: NominalApplication<AuthoredClass> | null): string | null {
+  const receiver = body.tir.classReceiver;
+  if (signature.kind !== "construct" || body.tir.asynchronous || receiver === undefined) return "authored constructor signature";
+  if (open === null) return signature.typeParameters.length === 0 && receiver.storage === signature.result ? null : "applied constructor result";
+  const self = types.terms[receiver.storage];
+  const result = types.terms[signature.result];
+  if (self?.kind !== "self" || self.owner !== receiver.declaration.owner || result?.kind !== "declared" || result.facet !== "instance"
+    || result.extent !== null || result.definition !== self.owner || result.arguments.length !== open.arguments.size
+    || signature.typeParameters.length !== result.arguments.length) return "declaring class constructor result";
+  let position = 0;
+  for (const parameter of open.arguments.keys()) {
+    const storage = result.arguments[position];
+    const argument = storage === undefined ? undefined : types.terms[storage];
+    if (argument?.kind !== "param" || argument.parameter !== parameter || signature.typeParameters[position]?.declaration !== parameter)
+      return "declaring class constructor parameter";
+    position++;
+  }
+  return null;
+}
+
+export function inheritedConstructorParameters(parameters: readonly CsharpParameter[], open: Body, types: Types,
+  render: (storage: Body["mir"]["result"]) => CsharpTypeNode | null): readonly CsharpParameter[] | null {
+  const signature = types.signatures[open.tir.signature];
+  if (signature === undefined || open.tir.captures.length !== 0) return null;
+  const forwarded: CsharpParameter[] = [];
+  for (const parameter of parameters) {
+    const position = parameter.isParams === true ? fixedFormalCount(signature) : forwarded.length;
+    const source = signature.parameters[position];
+    const type = source === undefined ? null : render(source.type);
+    if (type === null) return null;
+    forwarded.push({ ...parameter, type });
+  }
+  return forwarded;
+}
 
 function providedOperands(call: ConstructionCall, provided: number): readonly MirOperand[] | null {
   const operands: MirOperand[] = [];

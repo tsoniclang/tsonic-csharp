@@ -2,7 +2,7 @@ import type { HostProgram } from "@tsonic/host";
 import type { CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 
-type Body = Extract<HostProgram["modules"][number]["bodies"][number], { readonly kind: "selected" }>;
+type Body = Exclude<HostProgram["modules"][number]["bodies"][number], { readonly kind: "template" }>;
 type Types = HostProgram["index"]["types"];
 type Type = Body["mir"]["result"];
 type Render = (type: Type) => CsharpTypeNode | null;

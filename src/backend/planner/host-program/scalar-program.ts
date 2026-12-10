@@ -15,7 +15,7 @@ import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
 import { planNativeFieldInitializer, planScalarBody, scalarType } from "./scalar-body.js";
 import type { NativeFieldInitializer, ScalarBodyNames, ScalarBodyPlan } from "./scalar-body.js";
-import { authoredConstruction } from "./authored-construction.js";
+import { authoredConstruction, constructorSignatureFailure, inheritedConstructorParameters } from "./authored-construction.js";
 import { authoredProperty, exposedNominals, implementInterfaceFields, interfaceDeclaration, interfaceLineage, prepareAuthoredNominals } from "./authored-class.js";
 import { sourceFileModuleClassName } from "../names/module-holder.js";
 import type { AuthoredClass, AuthoredClassField, AuthoredInterface, ClassEntry, AuthoredNominal, AuthoredPropertyArm, InterfaceApplication, NativeDeclaration, NominalApplication } from "./authored-class.js";
@@ -24,7 +24,7 @@ import { selectedNativeNominals } from "./native-nominal.js";
 import type { SelectedNominalOf } from "./native-nominal.js";
 import { selectedNativeTasks } from "./native-task.js";
 
-type Body = Extract<HostProgram["modules"][number]["bodies"][number], { readonly kind: "selected" }>;
+type Body = Exclude<HostProgram["modules"][number]["bodies"][number], { readonly kind: "template" }>;
 type Origin = Body["mir"]["blocks"][number]["origin"];
 type Definition = Body["tir"]["owner"];
 type Module = HostProgram["modules"][number]["module"];
@@ -66,11 +66,16 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const { index } = program;
   const selectedModules = new Set<HostProgram["modules"][number]["module"]>();
   const ready = new Map<string, Body>();
+  const openMembers = new Map<Definition, Body>();
   for (const module of program.modules) for (const body of module.bodies) {
-    if (body.kind !== "selected") continue;
+    if (body.kind === "template") continue;
     const identity = instanceKey(body.instance);
     if (body.instance.bindings.kind !== "instantiated" || ready.has(identity)) return declined("scalar selected instance", body.mir.blocks[0]?.origin);
     ready.set(identity, body);
+    if (body.kind === "declaration") {
+      if (openMembers.has(body.tir.owner)) return declined("one open implementation per member declaration", body.mir.blocks[0]?.origin);
+      openMembers.set(body.tir.owner, body);
+    }
     selectedModules.add(module.module);
   }
 
@@ -300,7 +305,6 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   function declaringClass(owner: AuthoredClass, owns: (candidate: AuthoredClass) => boolean): AuthoredClass | null {
     return declaringStorage(owner, owner.parameters, owns)?.owner ?? null;
   }
-  const effectiveConstructor = (owner: AuthoredClass) => declaringClass(owner, candidate => candidate.explicitConstructor || candidate.base === null);
   function classAt(storage: Storage) {
     const term = index.types.terms[storage];
     const owner = declaredNominal(term);
@@ -322,9 +326,21 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   }
   const construction = authoredConstruction(classes, classAt, (instance, provided) => candidateOf(instance, provided)?.placement);
   function bodyOf({ body, entry, placement }: Candidate): ScalarBodyPlan | NativeFieldInitializer {
+    const owner = body.kind === "declaration" ? placement?.owner : undefined;
+    const openReceiver = owner === undefined ? null : applyNominal(owner, parameter => owner.parameters.get(parameter) ?? null);
+    const locationType = (storage: Storage) => {
+      const term = index.types.terms[storage];
+      if (openReceiver !== null && term?.kind === "self" && classes.get(term.owner) === openReceiver.owner) return openReceiver.type;
+      return scopedType(storage, openReceiver?.arguments);
+    };
     const signature = index.types.signatures[body.tir.signature];
     const header = body.mir.blocks[0];
     if (signature === undefined || header === undefined) throw new Error("A selected body must carry its signature and entry.");
+    const constructor = placement?.member.kind === "constructor";
+    if (constructor) {
+      const failure = constructorSignatureFailure(body, signature, index.types, openReceiver);
+      if (failure !== null) return { kind: "unsupported", operation: failure, origin: header.origin };
+    }
     const derived = placement?.member.kind === "constructor" && placement.owner.base !== null;
     const omission = derived && entry.provided < fixedFormalCount(signature);
     const base = derived && !omission ? construction.base(placement.owner, body, entry) : null;
@@ -334,7 +350,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       return target === undefined || target.placement !== null ? null : member(target.name, target.exterior ?? home);
     };
     const names: ScalarBodyNames = {
-      type: tasks.type,
+      type: locationType,
       receiver: body.tir.classReceiver?.storage ?? null,
       addressWidth,
       layoutValue(constant) {
@@ -354,7 +370,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       },
       taskCompletion: tasks.completion,
       field(projection, receiver, storage) {
-        const applied = classAt(receiver);
+        const applied = openReceiver !== null && receiver === body.tir.classReceiver?.storage ? openReceiver : classAt(receiver);
         if (applied === null) return native.field(projection, receiver, storage);
         const declaration = projection.member.decision.primary;
         if (declaration === null) return null;
@@ -363,7 +379,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         if (actual == null || field === undefined) return null;
         if (field.storage === storage) return field.name;
         const selectedType = scopedType(field.storage, actual.arguments);
-        const location = tasks.type(storage);
+        const location = locationType(storage);
         return selectedType !== null && location !== null && sameCsharpType(selectedType, location) ? field.name : null;
       },
       formalField(projection, receiver, storage) {
@@ -452,7 +468,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     };
     if (placement?.member.kind === "initializer" && placement.owner.base !== null)
       return planNativeFieldInitializer(body.mir, entry, signature, index.types, names);
-    return planScalarBody(body, entry, signature, index.types, names, base,
+    return planScalarBody(body, entry, signature, index.types, names, constructor, base,
       placement?.member.kind === "initializer" ? { kind: "initializer", field: placement.member.field.name, enclosingFormals: placement.owner.constructorFormals }
       : placement?.member.kind === "setter" ? { kind: "setter" }
       : omission ? { kind: "constructor-omission" }
@@ -460,6 +476,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   }
 
   const initializers = new Map<Candidate, boolean>();
+  const openConstructors = new Map<CsharpConstructorDeclaration, Body>();
   let startsEntry = false;
   for (const execution of index.initialization.modules) {
     const entry = candidates.get(instanceKey(execution.instance))?.get(execution.provided);
@@ -514,6 +531,12 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       if (continuations !== undefined) yield* continuations.values();
     }
     for (const row of renderEntries()) {
+      if (row.placement !== null && row.placement.owner.parameters.size !== 0 && row.body.kind !== "declaration") {
+        const open = openMembers.get(row.body.tir.owner);
+        if (open === undefined || open.instance.body !== row.body.instance.body || candidateOf(open.instance, row.entry.provided)?.placement?.owner !== row.placement.owner)
+          return declined("an open implementation for the selected generic member", row.body.mir.blocks[0]?.origin);
+        continue;
+      }
       const plan = bodyOf(row);
       if (plan.kind === "unsupported") return rejected(plan);
       if (row.placement?.member.kind === "initializer") {
@@ -556,6 +579,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           const declaration = method(row, plan, internal ? "private" : member.access);
           if (internal && declaration.kind === "ConstructorDeclaration") (rendered.continuations ??= []).push(declaration);
           else rendered.members.push(declaration);
+          if (!internal && declaration.kind === "ConstructorDeclaration" && row.body.kind === "declaration")
+            openConstructors.set(declaration, row.body);
           if (declaration.kind === "ConstructorDeclaration" && plan.initializer?.kind === "base" && plan.initializer.beforeFields !== null)
             (rendered.beforeFields ??= new Map()).set(declaration, plan.initializer.beforeFields);
           if (plan.initializer?.kind === "this") {
@@ -627,20 +652,26 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const base = owner.base === null ? null : classes.get(owner.base.definition);
     const baseApplication = base == null || owner.base === null ? null : appliedTerm(base, owner.base, scope, nominal);
     if (owner.base !== null && baseApplication === null) return declined("authored native base declaration");
-    if (owner.parameters.size !== 0 && (owner.callables.size !== 0 || render.initializers !== null))
-      return declined("a generic class member body with its declaring type parameters", owner.origin);
-    if (base != null && !owner.explicitConstructor) {
-      const implementation = effectiveConstructor(base);
-      if (implementation === null) return declined("inherited constructor declaration", owner.origin);
+    if (owner.parameters.size !== 0) for (const definition of owner.callables.keys()) {
+      if (!openMembers.has(definition)) return declined("an open implementation for the declared generic member", owner.origin);
+    }
+    if (baseApplication !== null && !owner.explicitConstructor) {
+      const declaring = declaringStorage(baseApplication.owner, baseApplication.arguments, candidate => candidate.explicitConstructor || candidate.base === null);
+      if (declaring === null) return declined("inherited constructor declaration", owner.origin);
+      const implementation = declaring.owner;
       if (implementation.explicitConstructor) {
         const baseEntries = emittedClasses.get(implementation)?.members;
         if (baseEntries === undefined || !baseEntries.some(entry => entry.kind === "ConstructorDeclaration"))
           return declined("selected inherited constructor entry", owner.origin);
-        for (const entry of baseEntries) if (entry.kind === "ConstructorDeclaration") entries.push({
-          kind: "ConstructorDeclaration", name: owner.name, modifiers: entry.modifiers, parameters: entry.parameters,
-          initializer: { kind: "base", arguments: entry.parameters.map(forwardParameter) },
-          body: { kind: "Block", statements: [] },
-        });
+        for (const entry of baseEntries) if (entry.kind === "ConstructorDeclaration") {
+          const open = openConstructors.get(entry);
+          const parameters = open === undefined ? entry.parameters : inheritedConstructorParameters(entry.parameters, open, index.types,
+            storage => scopedType(storage, declaring.arguments));
+          if (parameters === null) return declined("an inherited constructor parameter in its applied base", owner.origin);
+          entries.push({ kind: "ConstructorDeclaration", name: owner.name, modifiers: entry.modifiers, parameters,
+            initializer: { kind: "base", arguments: parameters.map(forwardParameter) },
+            body: { kind: "Block", statements: [] } });
+        }
       }
     }
     for (const field of owner.fields.values()) {

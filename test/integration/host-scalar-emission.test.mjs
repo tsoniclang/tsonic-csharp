@@ -2551,6 +2551,41 @@ sealed class Native<Value>(Value value) : Box<Value> {public Value get()=>value;
 sealed class Ready : Item {public bool ready()=>true;}`), "True:True:False");
 });
 
+test("generic member implementations serve independent native class applications", async () => {
+  const result = await compileReflectedSource(`
+    export class Box<T> {constructor(public value:T){} get():T{return this.value;}}
+    export function flag(value:boolean):boolean{return new Box<boolean>(value).get();}
+    export function text(value:string):string{return new Box<string>(value).get();}
+  `, ["flag", "text"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+Box<long> box=new(value:long.MaxValue);
+long number=box.get();
+box.value=long.MinValue;
+System.Console.Write($"{number}:{box.get()}:{Module.flag(true)}:{Module.text("open")}");`),
+    "9223372036854775807:-9223372036854775808:True:open");
+});
+
+test("an exposed generic class retains its uncalled members and distinct equal-applied binders", async () => {
+  const result = await compileReflectedSource(`
+    export class Pair<Left,Right> {
+      constructor(public left:Left,public right:Right){}
+      second():Right{return this.right;}
+      first():Left{return this.left;}
+    }
+    export function echo(value:Pair<boolean,boolean>):Pair<boolean,boolean>{return value;}
+  `, ["echo"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var probe=new Pair<string,long>(left:"a",right:long.MinValue);
+string first=probe.first();
+long second=probe.second();
+var flags=new Pair<bool,bool>(true,false);
+System.Console.Write($"{first}:{second}:{object.ReferenceEquals(flags,Module.echo(flags))}");`), "a:-9223372036854775808:True");
+});
+
 test("generic class heritage keeps open base arguments and closed native allocation types", async () => {
   const result = await compileReflectedSource(`
     export interface Named<Item> {value:Item[]|undefined;}
@@ -2572,6 +2607,21 @@ Named<bool> selected=Module.nameOf(flags);
 System.Console.Write($"{words is StringBox}:{object.ReferenceEquals(input,((Named<string>)words).value)}:{object.ReferenceEquals(flags,selected)}:{field?[0]}");
 selected.value=null;
 System.Console.Write($":{field is null}:{Module.flags(null).value is null}");`, { nullable: true }), "True:True:True:True:True:True");
+});
+
+test("an inherited constructor forwards the declaring generic formal in the derived scope", async () => {
+  const result = await compileReflectedSource(`
+    export class Base<T> {constructor(public value:T){} read():T{return this.value;}}
+    export class Middle<V> extends Base<V> {}
+    export class StringBox extends Middle<string> {}
+    export function make(value:string):StringBox{return new StringBox(value);}
+  `, ["make"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+string text=Module.make("forwarded").read();
+long wide=new Middle<long>(value:long.MaxValue).read();
+System.Console.Write($"{text}:{wide}");`), "forwarded:9223372036854775807");
 });
 
 test("a class implements an applied interface property with its original native field", async () => {
