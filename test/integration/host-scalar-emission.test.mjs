@@ -2588,6 +2588,29 @@ sealed class Changed(long value):Cell<long>(value){public override long helper()
     "True:9223372036854775807:-9223372036854775808:32");
 });
 
+test("an exposed generic override dispatches on its object while super calls its declaring base", async () => {
+  const result = await compileReflectedSource(`
+    export class Base<T>{read(first:T,second:T):T{return first;}}
+    export class Middle<V> extends Base<V>{}
+    export class Derived<T> extends Middle<T>{
+      read(first:T,second:T):T{return second;}
+      original(first:T,second:T):T{return super.read(first,second);}
+    }
+    export class FlagBase{flag(value:boolean):boolean{return value;}}
+    export class Flags<T> extends FlagBase{flag(value:boolean):boolean{return !value;}}
+    export function expose(value:Derived<boolean>):Derived<boolean>{return value;}
+    export function flags(value:Flags<boolean>):Flags<boolean>{return value;}
+  `, ["expose", "flags"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var instance = new Derived<long>();
+Base<long> parent = instance;
+FlagBase flags = new Flags<string>();
+System.Console.Write($"{parent.read(long.MinValue,long.MaxValue)}:{instance.original(long.MinValue,long.MaxValue)}:{flags.flag(true)}:{new FlagBase().flag(true)}");`),
+    "9223372036854775807:-9223372036854775808:False:True");
+});
+
 test("an exposed generic class retains its uncalled members and distinct equal-applied binders", async () => {
   const result = await compileReflectedSource(`
     export class Pair<Left,Right> {

@@ -450,11 +450,14 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         if (actual.kind === "direct" && call.receiver !== null) {
           const base = placement?.owner.base;
           const owner = base == null ? null : classes.get(base.definition);
-          const target = candidateOf(instance, provided)?.placement;
+          const endpoint = actual.resolution.decision.api;
+          const declared = openMembers.get(endpoint.declaration);
+          if (declared !== undefined && declared.instance.body !== instance.body) return null;
+          const target = candidateOf(declared === undefined ? instance : declared.instance, provided)?.placement;
           const receiver = call.receiver.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
           if (target?.member.kind !== "method" || owner == null || receiver?.base.kind !== "local"
             || body.mir.locals[receiver.base.local]?.role.kind !== "receiver" || receiver.storage !== body.tir.classReceiver?.storage
-            || declaringClass(owner, candidate => candidate.callables.has(actual.resolution.decision.api.declaration)) !== target.owner) return null;
+            || declaringClass(owner, candidate => candidate.callables.has(endpoint.declaration)) !== target.owner) return null;
           return { kind: "base-invoke", name: target.member.name };
         }
         const selected = entryOf(instance, provided);
@@ -532,7 +535,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       if (continuations !== undefined) yield* continuations.values();
     }
     for (const row of renderEntries()) {
-      if (row.placement !== null && row.placement.owner.parameters.size !== 0 && row.body.kind !== "declaration") {
+      if (row.placement !== null && row.body.kind !== "declaration"
+        && (row.placement.owner.parameters.size !== 0 || openMembers.has(row.body.tir.owner))) {
         const open = openMembers.get(row.body.tir.owner);
         if (open === undefined || open.instance.body !== row.body.instance.body || candidateOf(open.instance, row.entry.provided)?.placement?.owner !== row.placement.owner)
           return declined("an open implementation for the selected generic member", row.body.mir.blocks[0]?.origin);
