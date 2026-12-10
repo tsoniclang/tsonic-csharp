@@ -46,23 +46,41 @@ export function authoredConstruction(classes: ReadonlyMap<Body["tir"]["owner"], 
   };
 
   function base(owner: AuthoredClass, body: Body, entry: Body["mir"]["entries"][number]): NativeBasePlacement | Refused {
-    const first = body.mir.blocks[entry.block]?.terminator;
+    let prefix = body.mir.blocks[entry.block];
     const expected = owner.base === null ? null : classes.get(owner.base);
-    if (expected == null || first === undefined)
+    if (expected == null || prefix === undefined)
       return { kind: "unsupported", operation: "authored base constructor placement", origin: owner.origin };
-    const cursor = { block: entry.block, position: 0 };
+    const argumentCalls: MirBlock[] = [];
+    let current: AuthoredClass | null | undefined = owner;
+    for (let depth = 0; current != null; ++depth) {
+      if (depth > classes.size) return { kind: "unsupported", operation: "acyclic base placement", origin: owner.origin };
+      if (current !== owner && current.explicitConstructor || [...current.fields.values()].some(field => field.initializer !== null)) break;
+      if (current.base === null) return { call: null, next: entry.block, argumentCalls, argumentTail: entry.block, beforeFields: false };
+      current = classes.get(current.base);
+    }
+    while (prefix.terminator.kind === "call" && prefix.terminator.callee.kind === "direct" && prefix.terminator.receiver === null
+      && prefix.terminator.destination !== null && prefix.terminator.unwind.kind === "escape" && prefix.tryPart === null) {
+      const next: MirBlock | undefined = body.mir.blocks[prefix.terminator.next];
+      if (argumentCalls.length >= body.mir.blocks.length || next === undefined)
+        return { kind: "unsupported", operation: "ordered base argument evaluation", origin: prefix.origin };
+      argumentCalls.push(prefix);
+      prefix = next;
+    }
+    const first = prefix.terminator;
+    const cursor = { block: prefix.id, position: 0 };
     const receiver = first.kind === "call" && first.receiver?.kind === "place" ? body.mir.places[first.receiver.place] : undefined;
     const local = receiver?.base.kind === "local" ? body.mir.locals[receiver.base.local] : undefined;
     const receiverPlace = receiver !== undefined && local?.role.kind === "receiver" && receiver.storage === body.tir.classReceiver?.storage ? receiver.id : null;
-    if (!fieldPlacements(body, owner, cursor, first.tir, receiverPlace, entry.block))
+    if (!fieldPlacements(body, owner, cursor, first.tir, receiverPlace, prefix.id))
       return { kind: "unsupported", operation: "ordered pre-base field initialization", origin: first.origin };
-    const implementation = placedConstructor(expected, body, cursor, first.tir, receiverPlace, entry.block);
+    const beforeFields = argumentCalls.length !== 0 && cursor.position !== 0;
+    const implementation = placedConstructor(expected, body, cursor, first.tir, receiverPlace, prefix.id);
     if (implementation === null)
       return { kind: "unsupported", operation: "ordered base construction", origin: first.origin };
     if (!implementation.explicitConstructor) {
-      if (cursor.block !== entry.block && body.mir.blocks[entry.block]?.statements.length !== 0)
+      if (argumentCalls.length !== 0 || cursor.block !== entry.block && body.mir.blocks[entry.block]?.statements.length !== 0)
         return { kind: "unsupported", operation: "implicit base construction prefix", origin: first.origin };
-      return { call: null, next: cursor.block };
+      return { call: null, next: cursor.block, argumentCalls, argumentTail: prefix.id, beforeFields };
     } else {
       const block = body.mir.blocks[cursor.block];
       const call = block?.terminator;
@@ -74,7 +92,7 @@ export function authoredConstruction(classes: ReadonlyMap<Body["tir"]["owner"], 
         || selected?.owner !== implementation || selected.member.kind !== "constructor" || call.destination !== null || call.unwind.kind !== "escape"
         || call.arguments.length !== use.execution.provided)
         return { kind: "unsupported", operation: "authored base constructor placement", origin: owner.origin };
-      return { call, next: call.next };
+      return { call, next: call.next, argumentCalls, argumentTail: prefix.id, beforeFields };
     }
   }
 

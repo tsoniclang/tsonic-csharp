@@ -2232,6 +2232,40 @@ System.Console.Write($"{Module.run(true)}:{Module.baseState()}:{Module.bodyState
     "False:True:True:True:True:True:True:False:False:False");
 });
 
+for (const library of ["native", "es5"]) test(`base argument effects precede derived fields, including on either argument's exception (${library})`, async () => {
+  const source = `
+import { InvalidOperationException } from "@tsonic/dotnet/System.js";
+let trace="";
+function left(value:boolean):boolean { trace=trace+"L"; if (!value) throw new InvalidOperationException(); return !value; }
+function right(value:boolean):boolean { trace=trace+"R"; if (!value) throw new InvalidOperationException(); return value; }
+function field():boolean { trace=trace+"F"; return true; }
+class Base { constructor(public first:boolean, public second:boolean) { trace=trace+"B"; } }
+class Plain extends Base { constructor(value:boolean) { super(left(value),right(value)); trace=trace+"P"; } }
+class Derived extends Base {
+  ready=field();
+  saved:boolean;
+  constructor(baseArgument2_0:boolean, other:boolean) {
+    super(left(baseArgument2_0),right(other)); this.saved=baseArgument2_0; trace=trace+"D";
+  }
+}
+class Child extends Derived {}
+export function make(first:boolean,second:boolean):Child { return new Child(first,second); }
+export function plain(value:boolean):Plain { return new Plain(value); }
+export function take():string { const saved=trace; trace=""; return saved; }`;
+  const result = await compileReflectedSource(source, ["make", "plain", "take"], emitScalarTarget, [], { library });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /private Derived\(/u);
+  assert.doesNotMatch(artifact.text, /private (?:Plain|Child)\(/u);
+  assert.equal(runNative(artifact, `
+var ok = Module.make(true,true);
+System.Console.Write($"{Module.take()}:{ok.first}:{ok.second}:{ok.saved}:{ok.ready}|");
+try { _ = new Derived(baseArgument2_0:false, other:true); } catch (System.InvalidOperationException) { System.Console.Write(Module.take()+"|"); }
+try { _ = new Child(baseArgument2_0:true, other:false); } catch (System.InvalidOperationException) { System.Console.Write(Module.take()+"|"); }
+_ = Module.plain(true);
+System.Console.Write(Module.take());`), "LRFBD:False:True:True:True|L|LR|LRBP");
+});
+
 test("an authored native interface dispatches the advertised slot on the supplied reference", async () => {
   const result = await compileReflectedSource(`
 interface Reader { read(flag:boolean):boolean; spare():boolean; }

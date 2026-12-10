@@ -108,9 +108,9 @@ export function planConstructorDeclaration(
     ),
     attributes: planAttributesForSubject(node, sourceFile, input, diagnostics),
     parameters: parameters.parameters,
-    ...(leadingSuperCall === undefined
+    ...(baseArguments === undefined
       ? {}
-      : { baseArguments }),
+      : { initializer: { kind: "base", arguments: baseArguments } }),
     body: {
       kind: "Block",
       statements: planBlockStatements(declaration.Body, sourceFile, input, diagnostics, state,

@@ -2,7 +2,7 @@ import type { HostProgram } from "@tsonic/host";
 import type { ReflectionOf } from "../../../compilation/reflection-inputs.js";
 import { decodeModuleId, instanceKey } from "@tsonic/host";
 import type { ExtensionDiagnostic } from "@tsonic/tsts";
-import type { CsharpClassDeclaration, CsharpCompilationUnit, CsharpExpression, CsharpModifier, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import type { CsharpArgument, CsharpClassDeclaration, CsharpCompilationUnit, CsharpConstructorDeclaration, CsharpExpression, CsharpModifier, CsharpParameter, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
 import type { CsharpTargetBinaryExecutionDriver } from "../../../target-model/types/model.js";
 import type { SelectedSignaturePolicyOf } from "../../../providers/relations/selected-signatures.js";
@@ -33,6 +33,7 @@ type LocalPlan = Extract<ScalarBodyPlan, { readonly kind: "complete" }>;
 type Rejected = Extract<ScalarBodyPlan, { readonly kind: "unsupported" }>;
 interface ClassRender {
   readonly members: CsharpTypeMember[];
+  beforeFields: Map<CsharpConstructorDeclaration, readonly CsharpTypeNode[]> | null;
   properties: Map<string, { getter?: AuthoredPropertyArm; setter?: AuthoredPropertyArm }> | null;
   initializers: Map<AuthoredClassField, LocalPlan | NativeFieldInitializer> | null;
 }
@@ -156,7 +157,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const emitClass = (owner: AuthoredClass): ClassRender => {
     const existing = emittedClasses.get(owner);
     if (existing !== undefined) return existing;
-    const rows: ClassRender = { members: [], initializers: null, properties: null };
+    const rows: ClassRender = { members: [], beforeFields: null, initializers: null, properties: null };
     emittedClasses.set(owner, rows);
     requiredTypes.add(owner);
     return rows;
@@ -455,7 +456,12 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         property[member.kind] = { storage, type, access: member.access, override: row.body.inheritedMember != null,
           unsafe: plan.unsafe, body: plan.block };
         properties.set(member.name, property);
-      } else rendered.members.push(method(row, plan, member.access));
+      } else {
+        const declaration = method(row, plan, member.access);
+        rendered.members.push(declaration);
+        if (declaration.kind === "ConstructorDeclaration" && plan.baseInitializer?.beforeFields != null)
+          (rendered.beforeFields ??= new Map()).set(declaration, plan.baseInitializer.beforeFields);
+      }
     }
   }
   const startup: CsharpStatement[] = [];
@@ -515,8 +521,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           return declined("selected inherited constructor entry", owner.origin);
         for (const entry of baseEntries) if (entry.kind === "ConstructorDeclaration") entries.push({
           kind: "ConstructorDeclaration", name: owner.name, modifiers: entry.modifiers, parameters: entry.parameters,
-          baseArguments: entry.parameters.map(parameter => ({ kind: "Argument", expression: identifier(parameter.name),
-            ...(parameter.passing === undefined ? {} : { passing: parameter.passing }) })),
+          initializer: { kind: "base", arguments: entry.parameters.map(forwardParameter) },
           body: { kind: "Block", statements: [] },
         });
       }
@@ -550,10 +555,16 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       modifiers: unsafeInitialization ? ["public", "unsafe"] : ["public"],
       body: { kind: "Block", statements: initialize },
     });
-    const placed = initialize.length === 0 || !owner.explicitConstructor ? entries : entries.map((entry): CsharpTypeMember =>
-      entry.kind !== "ConstructorDeclaration" ? entry : { ...entry,
-        modifiers: unsafeInitialization && !entry.modifiers.includes("unsafe") ? [...entry.modifiers, "unsafe"] : entry.modifiers,
-        body: { kind: "Block", statements: [...initialize, { kind: "Block", body: entry.body }] } });
+    const placed: CsharpTypeMember[] = [...fields];
+    for (const entry of entries) {
+      if (entry.kind !== "ConstructorDeclaration") { placed.push(entry); continue; }
+      const implementation: CsharpConstructorDeclaration = initialize.length === 0 || !owner.explicitConstructor ? entry : {
+        ...entry, modifiers: unsafeInitialization && !entry.modifiers.includes("unsafe") ? [...entry.modifiers, "unsafe"] : entry.modifiers,
+        body: { kind: "Block", statements: [...initialize, { kind: "Block", body: entry.body }] } };
+      const saved = render.beforeFields?.get(entry);
+      if (saved === undefined) placed.push(implementation);
+      else placed.push(...orderedConstructor(implementation, saved, entries, render.beforeFields));
+    }
     const implemented: CsharpTypeNode[] = [];
     for (const definition of owner.interfaces) {
       const implementedType = interfaces.get(definition);
@@ -562,7 +573,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       implemented.push(implementedType.type);
     }
     nominalDeclarations.set(owner, { kind: "ClassDeclaration", name: owner.name, modifiers: ["internal"],
-      ...(base == null ? null : { baseType: base.type }), ...(implemented.length === 0 ? {} : { interfaces: implemented }), members: [...fields, ...placed] });
+      ...(base == null ? null : { baseType: base.type }), ...(implemented.length === 0 ? {} : { interfaces: implemented }), members: placed });
   }
   const exposedTypes = exposedNominals(moduleDeclarations, nominalDeclarations);
   const declarations: NativeDeclaration[] = [...moduleDeclarations];
@@ -594,13 +605,48 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     members: namespace === null ? declarations : [{ kind: "NamespaceDeclaration", name: namespace, members: declarations }] } };
 }
 
+function forwardParameter(parameter: CsharpParameter): CsharpArgument {
+  return { kind: "Argument", expression: identifier(parameter.name), ...(parameter.passing === undefined ? {} : { passing: parameter.passing }) };
+}
+
+function orderedConstructor(entry: CsharpConstructorDeclaration, saved: readonly CsharpTypeNode[], entries: readonly CsharpTypeMember[],
+  ordered: ReadonlyMap<CsharpConstructorDeclaration, readonly CsharpTypeNode[]> | null): readonly CsharpConstructorDeclaration[] {
+  if (entry.initializer?.kind !== "base" || saved.length === 0 || saved.length !== entry.initializer.arguments.length)
+    throw new Error("An ordered base placement requires its evaluated arguments.");
+  const occupied = new Set<string>();
+  const arity = entry.parameters.length + saved.length;
+  let sameArity = false;
+  for (const constructor of entries) if (constructor.kind === "ConstructorDeclaration") {
+    for (const parameter of constructor.parameters) occupied.add(parameter.name.replace(/^@/u, ""));
+    const other = ordered?.get(constructor);
+    if (constructor.parameters.length === arity || other !== undefined && other !== saved && constructor.parameters.length + other.length === arity)
+      sameArity = true;
+  }
+  const parameters: CsharpParameter[] = [];
+  const evaluated: CsharpArgument[] = [];
+  for (const [index, argument] of entry.initializer.arguments.entries()) {
+    const type = saved[index];
+    if (type === undefined) throw new Error("A saved base argument requires its selected carrier.");
+    const name = available(`baseArgument${entry.parameters.length}_${index}`, occupied);
+    parameters.push({ type, name, ...(sameArity && index === saved.length - 1 ? { passing: "in" } : {}) });
+    evaluated.push({ ...argument, name });
+  }
+  return [{ ...entry, initializer: { kind: "this", arguments: [
+    ...evaluated, ...entry.parameters.map(forwardParameter),
+  ] }, body: { kind: "Block", statements: [] } },
+  { ...entry, modifiers: entry.modifiers.includes("unsafe") ? ["private", "unsafe"] : ["private"],
+    parameters: [...parameters, ...entry.parameters], initializer: { kind: "base", arguments: parameters.map(parameter => ({
+      kind: "Argument", expression: identifier(parameter.name),
+    })) } }];
+}
+
 function method(candidate: Candidate, plan: LocalPlan, access: "public" | "internal" | "protected" | "private"): CsharpTypeMember {
   const modifiers: CsharpModifier[] = [access];
   if (candidate.placement === null) modifiers.push("static");
   if (plan.unsafe) modifiers.push("unsafe");
   if (candidate.placement?.member.kind === "constructor") return {
     kind: "ConstructorDeclaration", name: candidate.name, modifiers, parameters: plan.parameters, body: plan.block,
-    ...(plan.baseArguments === null ? null : { baseArguments: plan.baseArguments }),
+    ...(plan.baseInitializer === null ? null : { initializer: { kind: "base", arguments: plan.baseInitializer.arguments } }),
   };
   if (candidate.placement?.member.kind === "method" && access !== "private")
     modifiers.push(candidate.body.inheritedMember == null ? "virtual" : "override");

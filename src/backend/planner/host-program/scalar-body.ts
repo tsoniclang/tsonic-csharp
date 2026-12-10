@@ -85,7 +85,7 @@ interface IndexedAccess {
 export type ScalarBodyPlan =
   | { readonly kind: "complete"; readonly parameters: readonly CsharpParameter[]; readonly returnType: CsharpTypeNode;
       readonly block: CsharpBlock; readonly unsafe: boolean; readonly async: "none" | "with-await" | "without-await";
-      readonly baseArguments: readonly CsharpArgument[] | null }
+      readonly baseInitializer: { readonly arguments: readonly CsharpArgument[]; readonly beforeFields: readonly CsharpTypeNode[] | null } | null }
   | Refused;
 
 const name = (value: string): CsharpExpression => ({ kind: "IdentifierName", name: value });
@@ -893,58 +893,95 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
 }
 
 function expressionPrefix(body: MirBody, entry: Entry, block: MirBlock, types: Types, names: ScalarBodyNames,
-  localName: ScalarAccess["localName"], generated: ScalarAccess["generated"]) {
-  const saved = new Map<MirLocal["id"], CsharpExpression>();
+  localName: ScalarAccess["localName"], generated: ScalarAccess["generated"], calls: readonly MirBlock[]) {
+  const saved = new Map<MirLocal["id"], { expression: CsharpExpression; first: number; last: number }>();
   const temporaries = new Set<MirLocal["id"]>();
+  let effects = 0, first = -1, last = -1;
+  const include = (start: number, end: number) => {
+    if (start < 0) return true;
+    if (last >= 0 && last + 1 !== start) return false;
+    if (first < 0) first = start;
+    last = end;
+    return true;
+  };
   let destination: MirLocal["id"] | null = null;
   const prefix: ScalarAccess = { ...names, localName, generated, staticField: () => null, field: () => null, formalField: () => null,
     local(local, role) {
-      if (role === "write") return local === destination ? name(localName(local)) : null;
+      if (role === "write" || role === "location") return local === destination ? name(localName(local)) : null;
       if (role !== "read") return null;
       const value = saved.get(local);
       if (value !== undefined) {
         saved.delete(local);
-        return value;
+        return include(value.first, value.last) ? value.expression : null;
       }
       const formal = body.locals[local];
       return formal?.role.kind === "parameter" && formal.mode === "by-value" && formal.role.index < entry.provided
         ? name(localName(local)) : null;
     } };
-  for (const statement of block.statements) {
-    if (statement.kind === "storage-live") {
-      const temporary = body.locals[statement.local];
-      const type = temporary === undefined ? undefined : types.terms[temporary.storage];
-      if (temporary?.role.kind !== "temporary" || type?.kind !== "primitive" && type?.kind !== "literal"
-        || temporaries.has(statement.local)) return null;
-      temporaries.add(statement.local);
-      continue;
+  function statements(current: MirBlock): boolean {
+    for (const statement of current.statements) {
+      if (statement.kind === "storage-live") {
+        const temporary = body.locals[statement.local];
+        if (temporary?.role.kind !== "temporary" || temporary.mode !== "local" || names.type(temporary.storage) === null
+          || temporaries.has(statement.local)) return false;
+        temporaries.add(statement.local);
+        continue;
+      }
+      if (statement.kind !== "assign"
+        || (statement.value.kind !== "use" && statement.value.kind !== "unary"
+          && statement.value.kind !== "binary" && statement.value.kind !== "convert")) return false;
+      const local = body.places[statement.place]?.base;
+      if (local?.kind !== "local" || !temporaries.has(local.local) || saved.has(local.local)) return false;
+      destination = local.local;
+      first = last = -1;
+      const planned = scalarStatement(statement, body, types, prefix, null);
+      if (planned?.kind !== "ExpressionStatement" || planned.expression.kind !== "AssignmentExpression") return false;
+      saved.set(destination, { expression: planned.expression.right, first, last });
     }
-    if (statement.kind !== "assign"
-      || (statement.value.kind !== "use" && statement.value.kind !== "unary"
-        && statement.value.kind !== "binary" && statement.value.kind !== "convert")) return null;
-    const local = body.places[statement.place]?.base;
-    if (local?.kind !== "local" || !temporaries.has(local.local) || saved.has(local.local)) return null;
-    destination = local.local;
-    const planned = scalarStatement(statement, body, types, prefix, null);
-    if (planned?.kind !== "ExpressionStatement" || planned.expression.kind !== "AssignmentExpression") return null;
-    saved.set(destination, planned.expression.right);
+    return true;
   }
+  for (const current of calls) {
+    if (!statements(current)) return null;
+    const call = current.terminator;
+    const local = call.kind === "call" && call.destination !== null ? body.places[call.destination]?.base : undefined;
+    if (call.kind !== "call" || call.callee.kind !== "direct" || call.receiver !== null || local?.kind !== "local"
+      || call.arguments.some(argument => argument.kind !== "value" || argument.passing !== "by-value")
+      || !temporaries.has(local.local) || saved.has(local.local)) return null;
+    destination = local.local;
+    first = last = -1;
+    const transfer = scalarEnd(current, body, types, prefix, null, call.next, null, null);
+    if ("kind" in transfer || transfer.statements.length !== 1) return null;
+    const result = transfer.statements[0];
+    if (result?.kind !== "ExpressionStatement" || result.expression.kind !== "AssignmentExpression" || !include(effects, effects)) return null;
+    ++effects;
+    saved.set(destination, { expression: result.expression.right, first, last });
+  }
+  if (!statements(block)) return null;
   destination = null;
-  return { access: prefix, saved, temporaries };
+  first = last = -1;
+  return { access: prefix, temporaries, consumed: () => saved.size === 0 && (effects === 0 || first === 0 && last === effects - 1) };
 }
 
 function basePrefix(body: MirBody, entry: Entry, block: MirBlock, call: Call, types: Types, names: ScalarBodyNames,
-  localName: ScalarAccess["localName"], generated: ScalarAccess["generated"]) {
-  const prefix = expressionPrefix(body, entry, block, types, names, localName, generated);
+  localName: ScalarAccess["localName"], generated: ScalarAccess["generated"], placement: NativeBasePlacement) {
+  const prefix = expressionPrefix(body, entry, block, types, names, localName, generated, placement.argumentCalls);
   if (prefix === null) return null;
   const arguments_: CsharpArgument[] = [];
+  const beforeFields: CsharpTypeNode[] | null = placement.beforeFields ? [] : null;
   for (const argument of call.arguments) {
     if (argument.kind !== "value" || argument.passing !== "by-value") return null;
     const value = operandOf(body, types, prefix.access, argument.operand);
     if (value === null) return null;
     arguments_.push({ kind: "Argument", expression: value });
+    if (beforeFields !== null) {
+      const operand = argument.operand;
+      const storage = operand.kind === "place" ? body.places[operand.place]?.storage : body.constants[operand.constant]?.type;
+      const type = storage === undefined ? null : names.type(storage);
+      if (type === null) return null;
+      beforeFields.push(type);
+    }
   }
-  return prefix.saved.size === 0 ? { arguments: arguments_, temporaries: prefix.temporaries } : null;
+  return prefix.consumed() ? { initializer: { arguments: arguments_, beforeFields }, temporaries: prefix.temporaries } : null;
 }
 
 export type NativeFieldInitializer = { readonly kind: "field-initializer"; readonly expression: CsharpExpression };
@@ -955,12 +992,12 @@ export function planNativeFieldInitializer(body: MirBody, entry: Entry, signatur
   if (block === undefined) throw new Error("A selected field initializer requires its entry.");
   const unsupported = () => refuse(block.origin, "native expression for a field initialized before the base constructor");
   if (entry.provided !== 0 || signature.parameters.length !== 0 || signature.result !== body.result || body.tryRegions.length !== 0) return unsupported();
-  const prefix = expressionPrefix(body, entry, block, types, names, localName, stem => stem);
+  const prefix = expressionPrefix(body, entry, block, types, names, localName, stem => stem, []);
   if (prefix === null) return unsupported();
   const end = block.terminator;
   if (end.kind === "return" && end.value !== null) {
     const expression = operandOf(body, types, prefix.access, end.value);
-    return expression === null || prefix.saved.size !== 0 ? unsupported() : { kind: "field-initializer", expression };
+    return expression === null || !prefix.consumed() ? unsupported() : { kind: "field-initializer", expression };
   }
   if (end.kind !== "call" || end.destination === null || end.unwind.kind !== "escape") return unsupported();
   const result = body.places[end.destination]?.base;
@@ -970,7 +1007,7 @@ export function planNativeFieldInitializer(body: MirBody, entry: Entry, signatur
   const access: ScalarAccess = { ...prefix.access, local: (id, role) => id === result.local && role === "location"
     ? name(localName(id)) : prefix.access.local(id, role) };
   const transfer = scalarEnd(block, body, types, access, null, end.next, null, null);
-  if ("kind" in transfer || transfer.statements.length !== 1 || prefix.saved.size !== 0) return unsupported();
+  if ("kind" in transfer || transfer.statements.length !== 1 || !prefix.consumed()) return unsupported();
   const statement = transfer.statements[0];
   return statement?.kind === "ExpressionStatement" && statement.expression.kind === "AssignmentExpression"
     ? { kind: "field-initializer", expression: statement.expression.right } : unsupported();
@@ -979,6 +1016,9 @@ export function planNativeFieldInitializer(body: MirBody, entry: Entry, signatur
 export interface NativeBasePlacement {
   readonly call: Call | null;
   readonly next: MirBlock["id"];
+  readonly argumentCalls: readonly MirBlock[];
+  readonly argumentTail: MirBlock["id"];
+  readonly beforeFields: boolean;
 }
 
 export function planScalarBody(selected: Extract<PublishedBody, { readonly kind: "selected" }>, entry: Entry, signature: Signature, types: Types,
@@ -1016,10 +1056,10 @@ export function planScalarBody(selected: Extract<PublishedBody, { readonly kind:
     return (role?.kind === "parameter" ? authored.get(role.index) : undefined) ?? generated(localName(id));
   };
   const constructor = signature.kind === "construct" && names.receiver === signature.result && !asynchronous;
-  const initial = body.blocks[entry.block];
+  const initial = body.blocks[base?.argumentTail ?? entry.block];
   const baseCall = base?.call ?? null;
-  const prefix = baseCall !== null && constructor && body.tryRegions.length === 0 && initial !== undefined
-    ? basePrefix(body, entry, initial, baseCall, types, names, selectedLocalName, generated) : null;
+  const prefix = base !== null && baseCall !== null && constructor && initial !== undefined
+    ? basePrefix(body, entry, initial, baseCall, types, names, selectedLocalName, generated, base) : null;
   if (baseCall !== null && prefix === null) return refuse(header.origin, "native base constructor argument prefix");
   const first = base?.next ?? entry.block;
   if (initializerField !== null && (names.receiver === null || asynchronous || constructor || entry.provided !== 0
@@ -1175,6 +1215,6 @@ export function planScalarBody(selected: Extract<PublishedBody, { readonly kind:
   for (const statement of assembleNativeBlocks(roots, entryLabel, statementAt, targets, regions)) variables.push(statement);
   if (targets.has("initializerDone"))
     variables.push({ kind: "LabeledStatement", name: "initializerDone", statement: { kind: "EmptyStatement" } });
-  return { kind: "complete", parameters, returnType: result, block: content(variables), unsafe, baseArguments: prefix?.arguments ?? null,
+  return { kind: "complete", parameters, returnType: result, block: content(variables), unsafe, baseInitializer: prefix?.initializer ?? null,
     async: !asynchronous ? "none" : awaiting ? "with-await" : "without-await" };
 }
