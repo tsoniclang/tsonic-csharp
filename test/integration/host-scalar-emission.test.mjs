@@ -2643,6 +2643,22 @@ string reference=box.value<string>("left","right");
 System.Console.Write($"{integer}:{reference}:{Module.run()}");`), "9223372036854775807:right:True");
 });
 
+test("only a method binder colliding with an emitted value is renamed, without capturing another binder", async () => {
+  const result = await compileReflectedSource(`
+    export class Box<U_2>{
+      value<U,U_1>(U:U,peer:U_1):U{return U;}
+      forward<V>(item:V):V{return this.value<V,boolean>(item,true);}
+    }
+    export function expose(box:Box<boolean>):Box<boolean>{return box;}
+  `, ["expose"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.equal(runNative(result.value.artifacts.find(row => row.path === "Module.cs"), `
+var box=new Box<string>();
+var types=typeof(Box<>).GetMethod("value")!.GetGenericArguments();
+System.Console.Write($"{types[0].Name}:{types[1].Name}:{box.value<long,bool>(U:long.MaxValue,peer:true)}:{box.forward<string>("yes")}");`),
+  "U_3:U_1:9223372036854775807:yes");
+});
+
 test("a virtual generic method and its lexical base use the same object and different implementations", async () => {
   const result = await compileReflectedSource(`
     export class Base<T>{value<U>(first:T,second:U,other:U):U{return second;}}

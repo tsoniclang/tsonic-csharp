@@ -1,7 +1,6 @@
 import type { HostProgram, MirOperand } from "@tsonic/host";
 import { fixedFormalCount, optionalValueDomainOf } from "@tsonic/host";
 import { parseFiniteNumberLiteral } from "../../../target-model/syntax/literal-values.js";
-import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
 import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
 import { csharpManagedDelegateName } from "../../../target-model/types/delegates.js";
@@ -12,7 +11,7 @@ import { selectedMemberExpression } from "../types/native-forwarding.js";
 import { assembleNativeBlocks, blockLabel, cleanupLabel, jumpTo, nativeProtectionOf } from "./protected-control.js";
 import type { LocalAccess, NativeProtection } from "./protected-control.js";
 import type {
-  CsharpArgument, CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode,
+  CsharpArgument, CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode, CsharpTypeParameter,
 } from "../../target-ast/roslyn/index.js";
 
 type PublishedBody = HostProgram["modules"][number]["bodies"][number];
@@ -42,6 +41,8 @@ export interface ScalarClassAllocation {
 }
 
 export interface ScalarBodyNames {
+  readonly formals: ReadonlyMap<number, string>;
+  readonly methodParameters: readonly CsharpTypeParameter[];
   readonly type: (type: Type) => CsharpTypeNode | null;
   readonly receiver: Type | null;
   readonly addressWidth: 32 | 64 | null;
@@ -86,6 +87,7 @@ interface IndexedAccess {
 
 export type ScalarBodyPlan =
   | { readonly kind: "complete"; readonly parameters: readonly CsharpParameter[]; readonly returnType: CsharpTypeNode;
+      readonly typeParameters: ScalarBodyNames["methodParameters"];
       readonly block: CsharpBlock; readonly unsafe: boolean; readonly async: "none" | "with-await" | "without-await";
       readonly initializer: { readonly kind: "base"; readonly arguments: readonly CsharpArgument[]; readonly beforeFields: readonly CsharpTypeNode[] | null }
         | { readonly kind: "this"; readonly arguments: readonly CsharpArgument[]; readonly next: Entry } | null }
@@ -1107,29 +1109,16 @@ function omissionInitializer(body: MirBody, entry: Entry, signature: Signature, 
 
 export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind: "template" }>, entry: Entry, signature: Signature, types: Types,
   names: ScalarBodyNames, constructor: boolean, base: NativeBasePlacement | null, scope: { readonly kind: "initializer"; readonly field: string;
-    readonly enclosingFormals: ReadonlySet<string> } | { readonly kind: "setter" | "pre-base-default" | "constructor-omission" } | null): ScalarBodyPlan {
+    readonly enclosingFormals: ReadonlySet<string> } | { readonly kind: "pre-base-default" | "constructor-omission" } | null): ScalarBodyPlan {
   const { mir: body, tir } = selected;
   const { asynchronous } = tir;
   const header = body.blocks[0];
   if (header === undefined) throw new Error("A selected body must carry its entry.");
   const fixed = fixedFormalCount(signature);
-  const authored = new Map<number, string>();
   const initializerField = scope?.kind === "initializer" ? scope.field : null;
-  const reserved = new Set(scope?.kind === "initializer" ? scope.enclosingFormals : null);
-  let ordinal = 0;
-  for (const formal of tir.params) {
-    if (formal.tsonic.role === "this") continue;
-    if (scope?.kind === "setter" && ordinal === 0) {
-      authored.set(ordinal, "value");
-      reserved.add("value");
-    } else if (formal.name.kind === "Identifier") {
-      const spelling = tryCsharpIdentifier(formal.name.text);
-      if (spelling === undefined) return refuse(formal.origin, "authored formal identifier");
-      authored.set(ordinal, asynchronous && spelling === "await" ? "@await" : spelling);
-      reserved.add(spelling);
-    }
-    ordinal++;
-  }
+  const reserved = new Set(names.formals.values());
+  if (scope?.kind === "initializer") for (const formal of scope.enclosingFormals) reserved.add(formal);
+  for (const parameter of names.methodParameters) reserved.add(parameter.name);
   const generated = (stem: string): string => {
     let candidate = initializerField === null ? stem : `initial_${stem}`;
     while (reserved.has(candidate)) candidate += "_";
@@ -1137,7 +1126,7 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
   };
   const selectedLocalName = (id: MirLocal["id"]): string => {
     const role = body.locals[id]?.role;
-    return (role?.kind === "parameter" ? authored.get(role.index) : undefined) ?? generated(localName(id));
+    return (role?.kind === "parameter" ? names.formals.get(role.index) : undefined) ?? generated(localName(id));
   };
   const initial = body.blocks[base?.argumentTail ?? entry.block];
   const prefix = base != null && base.operands !== null && constructor && initial !== undefined
@@ -1221,7 +1210,7 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
   if (scope?.kind === "constructor-omission") {
     const initializer = omissionInitializer(body, entry, signature, types, access, parameters);
     return initializer === null ? refuse(header.origin, "ordered derived constructor formal initialization")
-      : { kind: "complete", parameters, returnType: result, block: content([]), unsafe, async: "none", initializer };
+      : { kind: "complete", parameters, typeParameters: names.methodParameters, returnType: result, block: content([]), unsafe, async: "none", initializer };
   }
   let awaiting = false;
   const statements = new Map<MirBlock["id"], { readonly incomingIndex: MirPlace["id"] | null; readonly emitted: readonly CsharpStatement[] }>();
@@ -1302,6 +1291,6 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
   for (const statement of assembleNativeBlocks(roots, entryLabel, statementAt, targets, regions)) variables.push(statement);
   if (targets.has("initializerDone"))
     variables.push({ kind: "LabeledStatement", name: "initializerDone", statement: { kind: "EmptyStatement" } });
-  return { kind: "complete", parameters, returnType: result, block: content(variables), unsafe, initializer: prefix === null ? null : { kind: "base", ...prefix.initializer },
+  return { kind: "complete", parameters, typeParameters: names.methodParameters, returnType: result, block: content(variables), unsafe, initializer: prefix === null ? null : { kind: "base", ...prefix.initializer },
     async: !asynchronous ? "none" : awaiting ? "with-await" : "without-await" };
 }

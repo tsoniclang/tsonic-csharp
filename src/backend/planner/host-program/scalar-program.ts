@@ -33,6 +33,41 @@ type Term = HostProgram["index"]["types"]["terms"][number];
 type Nominal = Extract<Term, { readonly kind: "declared" }>;
 type LocalPlan = Extract<ScalarBodyPlan, { readonly kind: "complete" }>;
 type Rejected = Extract<ScalarBodyPlan, { readonly kind: "unsupported" }>;
+type ParameterNames = Extract<ClassEntry["member"], { kind: "method" }>["parameters"];
+const noMethodParameters: ParameterNames = new Map();
+
+function formalNames(body: Body, setter: boolean): ReadonlyMap<number, string> | Rejected {
+  const names = new Map<number, string>();
+  let ordinal = 0;
+  for (const formal of body.tir.params) {
+    if (formal.tsonic.role === "this") continue;
+    if (setter && ordinal === 0) names.set(ordinal, "value");
+    else if (formal.name.kind === "Identifier") {
+      const name = tryCsharpIdentifier(formal.name.text);
+      if (name === undefined) return { kind: "unsupported", operation: "authored formal identifier", origin: formal.origin };
+      names.set(ordinal, body.tir.asynchronous && name === "await" ? "@await" : name);
+    }
+    ++ordinal;
+  }
+  return names;
+}
+
+function methodParameterNames(authored: ParameterNames, formals: ReadonlyMap<number, string>, enclosing: ParameterNames): ParameterNames {
+  if (authored.size === 0) return authored;
+  const spelling = (name: string) => name.startsWith("@") ? name.slice(1) : name;
+  const values = new Set(Array.from(formals.values(), spelling));
+  let occupied: Set<string> | undefined;
+  let renamed: Map<Definition, Extract<CsharpTypeNode, { kind: "IdentifierName" }>> | undefined;
+  for (const [definition, parameter] of authored) {
+    const name = spelling(parameter.name);
+    if (!values.has(name)) continue;
+    occupied ??= new Set([...values, ...Array.from(authored.values(), row => spelling(row.name)),
+      ...Array.from(enclosing.values(), row => spelling(row.name))]);
+    (renamed ??= new Map(authored)).set(definition, { kind: "IdentifierName", name: available(name, occupied) });
+  }
+  return renamed ?? authored;
+}
+
 function matchesMethodParameters(body: Body, signature: HostProgram["index"]["types"]["signatures"][number],
   parameters: ReadonlyMap<Definition, CsharpTypeNode>): boolean {
   if (parameters.size !== signature.typeParameters.length) return false;
@@ -342,7 +377,10 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   function bodyOf({ body, entry, placement }: Candidate): ScalarBodyPlan | NativeFieldInitializer {
     const owner = body.kind === "declaration" ? placement?.owner : undefined;
     const openReceiver = owner === undefined ? null : applyNominal(owner, parameter => owner.parameters.get(parameter) ?? null);
-    const methodParameters = placement?.member.kind === "method" ? placement.member.parameters : closed;
+    const formals = formalNames(body, placement?.member.kind === "setter");
+    if ("kind" in formals) return formals;
+    const methodParameters = placement?.member.kind === "method"
+      ? methodParameterNames(placement.member.parameters, formals, placement.owner.parameters) : noMethodParameters;
     const scope = methodParameters.size === 0 ? openReceiver?.arguments : new Map([...(openReceiver?.arguments ?? []), ...methodParameters]);
     const lexicalReceiver = (storage: Storage) => {
       const term = index.types.terms[storage];
@@ -381,6 +419,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       return target === undefined || target.placement !== null ? null : member(target.name, target.exterior ?? home);
     };
     const names: ScalarBodyNames = {
+      formals, methodParameters: Array.from(methodParameters.values(), ({ name }) => ({ name })),
       type: locationType,
       receiver: body.tir.classReceiver?.storage ?? null,
       addressWidth,
@@ -507,7 +546,6 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       return planNativeFieldInitializer(body.mir, entry, signature, index.types, names);
     return planScalarBody(body, entry, signature, index.types, names, constructor, base,
       placement?.member.kind === "initializer" ? { kind: "initializer", field: placement.member.field.name, enclosingFormals: placement.owner.constructorFormals }
-      : placement?.member.kind === "setter" ? { kind: "setter" }
       : omission ? { kind: "constructor-omission" }
       : placement?.member.kind === "parameter-default" && placement.member.beforeBase ? { kind: "pre-base-default" } : null);
   }
@@ -849,8 +887,7 @@ function method(candidate: Candidate, plan: LocalPlan, access: "public" | "inter
   if (plan.async !== "none") modifiers.push("async");
   return { kind: "MethodDeclaration", name: candidate.name,
     modifiers,
-    ...(candidate.placement?.member.kind === "method" && candidate.placement.member.parameters.size !== 0
-      ? { typeParameters: Array.from(candidate.placement.member.parameters.values(), ({ name }) => ({ name })) } : {}),
+    ...(plan.typeParameters.length === 0 ? {} : { typeParameters: plan.typeParameters }),
     ...(plan.async === "without-await" ? { asyncWithoutAwait: true } : {}),
     returnType: plan.returnType, parameters: plan.parameters, body: plan.block };
 }
