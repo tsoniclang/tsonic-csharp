@@ -791,6 +791,16 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       return operand === null ? refuse(end.origin, "throw operand")
         : { statements: [{ kind: "ThrowStatement", expression: operand }], successors: [] };
     }
+    case "absence-test": {
+      const subject = operandOf(body, types, names, end.operand);
+      const storage = end.operand.kind === "place" ? body.places[end.operand.place]?.storage : body.constants[end.operand.constant]?.type;
+      if (subject === null || storage === undefined) return refuse(end.origin, "native absence test");
+      const term = types.terms[storage];
+      const payload = term?.kind === "optional" ? types.terms[term.value] : term;
+      return branch(payload?.kind === "pointer" ? { kind: "BinaryExpression", left: subject, operatorToken: { kind: "EqualsEqualsToken" },
+        right: { kind: "LiteralExpression", value: null } } : { kind: "NullPatternExpression", expression: subject, negated: false },
+        end.absent, end.present);
+    }
     case "switch": {
       if (end.targets.length === 0) return transfer(end.otherwise);
       const [target] = end.targets;
