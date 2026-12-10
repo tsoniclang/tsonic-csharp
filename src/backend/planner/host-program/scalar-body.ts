@@ -6,6 +6,7 @@ import { csharpArgumentPassing } from "../../../target-model/types/argument-pass
 import { csharpManagedDelegateName } from "../../../target-model/types/delegates.js";
 import { assign as assignment, nullForgiving } from "../expressions/csharp-expression-builders.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
+import { csharpTupleExpression, csharpTupleType } from "../types/csharp-tuples.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { selectedMemberExpression } from "../types/native-forwarding.js";
 import { assembleNativeBlocks, blockLabel, cleanupLabel, jumpTo, nativeProtectionOf } from "./protected-control.js";
@@ -158,9 +159,22 @@ export function scalarType(types: Types, type: Type, nominal: DeclaredSyntaxOf, 
   return storageType(types, type, nominal, true, parameters);
 }
 
+type StorageLevel = "pointer" | "array" | "nullable";
+type TupleTerm = Extract<Types["terms"][number], { readonly kind: "tuple" }>;
+
+function wrappedStorage(syntax: CsharpTypeNode, levels: StorageLevel[] | null): CsharpTypeNode {
+  for (let level = levels?.pop(); level !== undefined; level = levels?.pop()) {
+    syntax = level === "pointer" ? { kind: "PointerType", pointee: syntax } : level === "array"
+      ? { kind: "ArrayType", elementType: syntax } : { kind: "NullableType", inner: syntax };
+  }
+  return syntax;
+}
+
 function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, delegate: boolean, parameters?: TypeArguments): CsharpTypeNode | null {
   let current = type;
-  let levels: ("pointer" | "array" | "nullable")[] | null = null;
+  let levels: StorageLevel[] | null = null;
+  let parents: { readonly type: Type; readonly term: TupleTerm; readonly elements: CsharpTypeNode[]; readonly levels: StorageLevel[] | null }[] | null = null;
+  let open: Set<Type> | null = null;
   for (;;) {
     const outer = types.terms[current];
     const present = outer?.kind === "optional" && types.terms[outer.value]?.kind === "declared"
@@ -172,25 +186,55 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, delega
       continue;
     }
     const term = types.terms[present ?? current];
-    if (term?.kind !== "pointer" && term?.kind !== "array") break;
-    if (levels?.length === types.terms.length || term.kind === "array" && levels?.[levels.length - 1] === "pointer") return null;
-    (levels ??= []).push(term.kind);
-    current = term.kind === "pointer" ? term.pointee : term.element;
+    if (term?.kind === "pointer" || term?.kind === "array") {
+      if (levels?.length === types.terms.length || term.kind === "array" && levels?.[levels.length - 1] === "pointer") return null;
+      (levels ??= []).push(term.kind);
+      current = term.kind === "pointer" ? term.pointee : term.element;
+      continue;
+    }
+    let syntax: CsharpTypeNode | null;
+    if (term?.kind === "tuple") {
+      if (open?.has(current) === true) return null;
+      const first = term.elements[0];
+      if (first !== undefined) {
+        if (first.kind !== "required" && first.kind !== "optional") return null;
+        (parents ??= []).push({ type: current, term, elements: [], levels });
+        (open ??= new Set()).add(current);
+        levels = null;
+        current = first.type;
+        continue;
+      }
+      syntax = csharpTupleType([]);
+    } else {
+      const spelling = scalarTypeSpelling(types, current);
+      if (spelling === "void" && levels?.[levels.length - 1] === "array") return null;
+      syntax = spelling === null
+        ? levels?.includes("pointer") ? null : term?.kind === "declared" ? nominal(term)
+          : term?.kind === "param" ? parameters?.get(term.parameter) ?? null
+          : delegate ? managedDelegateType(types, current, nominal, parameters) : null
+        : { kind: "PredefinedType", name: spelling };
+      if (syntax === null) return null;
+    }
+    syntax = wrappedStorage(syntax, levels);
+    for (;;) {
+      const parent = parents === null ? undefined : parents[parents.length - 1];
+      if (parent === undefined) return syntax;
+      const slot = parent.term.elements[parent.elements.length];
+      if (slot === undefined || syntax.kind === "PredefinedType" && syntax.name === "void") return null;
+      if (slot.kind === "optional" && syntax.kind !== "NullableType") return null;
+      parent.elements.push(syntax);
+      const next = parent.term.elements[parent.elements.length];
+      if (next !== undefined) {
+        if (next.kind !== "required" && next.kind !== "optional") return null;
+        levels = null;
+        current = next.type;
+        break;
+      }
+      syntax = wrappedStorage(csharpTupleType(parent.elements), parent.levels);
+      open?.delete(parent.type);
+      parents?.pop();
+    }
   }
-  const spelling = scalarTypeSpelling(types, current);
-  if (spelling === "void" && levels?.[levels.length - 1] === "array") return null;
-  const term = types.terms[current];
-  let syntax: CsharpTypeNode | null = spelling === null
-    ? levels?.includes("pointer") ? null : term?.kind === "declared" ? nominal(term)
-      : term?.kind === "param" ? parameters?.get(term.parameter) ?? null
-      : delegate ? managedDelegateType(types, current, nominal, parameters) : null
-    : { kind: "PredefinedType", name: spelling };
-  if (syntax === null) return null;
-  for (let level = levels?.pop(); level !== undefined; level = levels?.pop()) {
-    syntax = level === "pointer" ? { kind: "PointerType", pointee: syntax } : level === "array"
-      ? { kind: "ArrayType", elementType: syntax } : { kind: "NullableType", inner: syntax };
-  }
-  return syntax;
 }
 
 function managedDelegateType(types: Types, type: Type, nominal: DeclaredSyntaxOf, parameters?: TypeArguments): CsharpTypeNode | null {
@@ -275,10 +319,12 @@ function placeOf(body: MirBody, types: Types, names: ScalarAccess, id: MirPlace[
   const { base } = place;
   if (base.kind === "local") return names.local(base.local, access);
   if (base.kind === "static") return names.staticField(base.definition);
-  if (base.kind === "place" && (base.projection.kind === "field" || base.projection.kind === "initialization-field") && base.place < id) {
+  if (base.kind === "place" && base.place < id) {
     const parent = body.places[base.place];
-    const field = parent === undefined ? null : base.projection.kind === "field" ? names.field(base.projection, parent.storage, place.storage)
-      : names.formalField(base.projection, parent.storage, place.storage);
+    if (parent === undefined) return null;
+    const field = base.projection.kind === "field" ? names.field(base.projection, parent.storage, place.storage)
+      : base.projection.kind === "initialization-field" ? names.formalField(base.projection, parent.storage, place.storage)
+      : base.projection.kind === "element" && types.terms[parent.storage]?.kind === "tuple" ? `Item${base.projection.index + 1}` : null;
     if (field === null) return null;
     const receiver = placeOf(body, types, names, base.place, access === "write" ? "location" : access);
     return receiver === null ? null : { kind: "SimpleMemberAccessExpression", receiver, name: field };
@@ -441,6 +487,17 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     return refuse(statement.origin, "managed array check without an immediate element access");
   const destination = indexedWrite ? indexed.location : placeOf(body, types, names, statement.place, "write");
   if (destination === null) return refuse(statement.origin, "assignment location");
+  if (value.kind === "aggregate" && value.aggregate.kind === "tuple") {
+    const type = names.type(value.type);
+    if (type === null) return refuse(statement.origin, "tuple storage");
+    const elements: CsharpExpression[] = [];
+    for (const operand of value.aggregate.elements) {
+      const selected = operandOf(body, types, names, operand);
+      if (selected === null) return refuse(statement.origin, "tuple element");
+      elements.push(selected);
+    }
+    return assignment(destination, csharpTupleExpression(elements, type));
+  }
   if (value.kind === "use") {
     const selected = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
     return selected === null ? refuse(statement.origin, "assignment operand") : assignment(destination, selected);

@@ -8,6 +8,7 @@ export function csharpNativeFacts(addressWidth: 32 | 64 | null): HostAnalysisInp
       { carrier: "float64", holding: "in-place" },
       { carrier: "int32", holding: "in-place" },
       { carrier: "int64", holding: "in-place" },
+      { carrier: "tuple", holding: "in-place" },
     ],
     arrayExtents: [{ carrier: "array", result: "int32" }],
     arrayIteration: "indexed",
