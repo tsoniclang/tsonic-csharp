@@ -2416,6 +2416,80 @@ System.Console.Write($"{object.ReferenceEquals(first,cell)}:{field}:{first.tag}|
     "True:True:cell|True:False:lens|False");
 });
 
+test("one authored interface property dispatches to storage, accessors and an external implementation", async () => {
+  const compiled = await compileReflectedSource(`
+interface Slot { value:boolean; }
+class Cell implements Slot { constructor(public value:boolean) {} }
+class Lens implements Slot {
+  constructor(public held:boolean) {}
+  get value():boolean {return !this.held;}
+  set value(next:boolean) {this.held=!next;}
+}
+export function update(slot:Slot, next:boolean):boolean {slot.value=next; return slot.value;}
+export function cell(value:boolean):Cell {return new Cell(value);}
+export function lens(value:boolean):Lens {return new Lens(value);}
+`, ["update", "cell", "lens"], emitScalarTarget);
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const artifact = compiled.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var cell=Module.cell(false);
+ref bool stored=ref cell.value;
+var lens=Module.lens(true);
+var external=new External();
+System.Console.Write($"{Module.update(cell,true)}:{stored}|{Module.update(lens,true)}:{lens.held}|{Module.update(external,false)}:{external.Trace}");
+sealed class External : Slot {
+  public string Trace="";
+  private bool stored;
+  public bool value { get { Trace+="G"; return stored; } set { Trace+="S"; stored=value; } }
+}`), "True:True|True:False|False:SG");
+});
+
+test("a logical interface property write observes the receiver, getter, RHS and setter in source order", async () => {
+  const compiled = await compileReflectedSource(`
+    interface Flag { value:boolean; }
+    export function update(slot:Flag, supply:()=>boolean):boolean {return slot.value ||= supply();}
+    export function observe(slot:Flag):void {slot.value;}
+  `, ["update", "observe"], emitScalarTarget);
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const artifact = compiled.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var probe=new Probe();
+bool Supply(){probe.Trace+="R"; return true;}
+System.Console.Write($"{Module.update(probe,Supply)}:{probe.Trace}|");
+probe.Trace="";
+System.Console.Write($"{Module.update(probe,Supply)}:{probe.Trace}|");
+probe.Stored=false; probe.Trace="";
+var failure=new System.Exception();
+try {Module.update(probe,()=>{probe.Trace+="R"; throw failure;});}
+catch(System.Exception caught){System.Console.Write($"{object.ReferenceEquals(caught,failure)}:{probe.Trace}|");}
+probe.Trace=""; Module.observe(probe); System.Console.Write(probe.Trace);
+sealed class Probe : Flag {
+  public bool Stored;
+  public string Trace="";
+  public bool value { get {Trace+="G"; return Stored;} set {Trace+="S"; Stored=value;} }
+}`), "True:GRS|True:G|True:GR|G");
+});
+
+test("an interface property returns the exact reference supplied to its setter", async () => {
+  const result = await compileReflectedSource(`
+    interface Item { id():boolean; }
+    interface Holder { value:Item; }
+    export function exchange(holder:Holder, next:Item):Item {holder.value=next; return holder.value;}
+  `, ["exchange"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var next=new Value();
+var holder=new Container();
+System.Console.Write($"{object.ReferenceEquals(next,Module.exchange(holder,next))}:{holder.Trace}");
+sealed class Value : Item {public bool id()=>true;}
+sealed class Container : Holder {
+  private Item saved=new Value();
+  public string Trace="";
+  public Item value {get{Trace+="G";return saved;}set{Trace+="S";saved=value;}}
+}`), "True:SG");
+});
+
 test("an interface call on an incoming native object uses its declared slot and real exception", async () => {
   const compiled = await compileReflectedSource(`
 interface Reader { read(flag:boolean):boolean; echo(value:Reader):Reader; }

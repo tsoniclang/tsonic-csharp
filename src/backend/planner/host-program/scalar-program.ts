@@ -332,17 +332,25 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           return selected?.kind === "method" ? { kind: "receiver-invoke", name: selected.name, typeArguments: [] } : null;
         }
         if (actual.kind === "accessor") {
-          if (actual.endpoint.body === null) return native.accessor(body.mir, call, actual);
           const place = call.receiver?.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
-          const receiver = place === undefined ? null : classOf(place.storage);
-          const declaring = receiver === null ? null : declaringClass(receiver, owner => owner.callables.has(actual.endpoint.declaration));
-          const slot = declaring?.callables.get(actual.endpoint.declaration);
-          if (slot?.kind !== actual.role) return null;
+          const receiver = place === undefined ? null : declaredNominal(index.types.terms[place.storage]);
+          let name: string;
+          if (actual.endpoint.body === null) {
+            if (receiver?.kind !== "interface") return native.accessor(body.mir, call, actual);
+            const slot = receiver.members.get(actual.endpoint.declaration);
+            if (slot?.declaration.kind !== "PropertySignature") return null;
+            name = slot.name;
+          } else {
+            const declaring = receiver?.kind !== "class" ? null : declaringClass(receiver, owner => owner.callables.has(actual.endpoint.declaration));
+            const slot = declaring?.callables.get(actual.endpoint.declaration);
+            if (slot?.kind !== actual.role) return null;
+            name = slot.name;
+          }
           const signature = index.types.signatures[actual.application.signature];
           if (signature === undefined) return null;
           const discarded = actual.role === "getter" && call.destination === null ? tasks.type(signature.result) : null;
           if (actual.role === "getter" && call.destination === null && discarded === null) return null;
-          return { kind: "member", receiver: null, name: slot.name, discarded, invocation: actual.role === "getter"
+          return { kind: "member", receiver: null, name, discarded, invocation: actual.role === "getter"
             ? { operation: "property-get" } : { operation: "property-set", valueParameterIndex: 0 } };
         }
         const instance = actual.kind === "direct" ? actual.resolution.activation
