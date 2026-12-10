@@ -144,10 +144,23 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     else if (prior?.identity === identity) prior.provided.add(execution.provided);
     else byDefinition.set(definition, null);
   }
+  const qualify = (name: string, typeArguments?: readonly CsharpTypeNode[]): CsharpTypeNode => ({ kind: "AliasQualifiedName", alias: "global",
+    name: namespace === null ? { kind: "IdentifierName", name, ...(typeArguments === undefined ? {} : { typeArguments }) }
+      : qualifiedCsharpType(namespace, name, typeArguments) });
+  const typeNames = new Set<string>();
+  const { classes, interfaces } = prepareAuthoredNominals(program, (name, members) => available(name, typeNames, members), qualify);
+  const namedClasses = new Set<AuthoredClass>();
   for (const entry of index.initialization.external) {
     if (!selectedModules.has(entry.module) || entry.definitions.length !== 1)
       return declined("scalar external entry");
     const [definition] = entry.definitions;
+    if (entry.storage.length === 0 && classes.has(definition)) {
+      const owner = classes.get(definition);
+      if (owner == null || tryCsharpIdentifier(entry.name) !== owner.originalName)
+        return declined("the selected public class declaration and its native export name", owner?.origin);
+      namedClasses.add(owner);
+      continue;
+    }
     const execution = entry.storage.length === 0 ? byDefinition.get(definition) : null;
     if (entry.storage.length === 0 && execution == null) return declined("unambiguous scalar entry");
     const origin = execution == null ? undefined : ready.get(execution.identity)?.mir.blocks[0]?.origin;
@@ -167,11 +180,6 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     exposed.set(execution.identity, { module: entry.module, name, provided: execution.provided });
   }
 
-  const qualify = (name: string, typeArguments?: readonly CsharpTypeNode[]): CsharpTypeNode => ({ kind: "AliasQualifiedName", alias: "global",
-    name: namespace === null ? { kind: "IdentifierName", name, ...(typeArguments === undefined ? {} : { typeArguments }) }
-      : qualifiedCsharpType(namespace, name, typeArguments) });
-  const typeNames = new Set<string>();
-  const { classes, interfaces } = prepareAuthoredNominals(program, (name, members) => available(name, typeNames, members), qualify);
   const home = index.initialization.entry;
   const used = reserved.get(home) ?? new Set<string>();
   const moduleClass = available("Module", typeNames, used);
@@ -211,6 +219,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     return rows;
   };
   const usedApplications = new Map<CsharpTypeNode, AuthoredNominal>();
+  for (const owner of namedClasses) emitClass(owner);
   type Scope = InterfaceApplication["arguments"];
   const closed: Scope = new Map();
   function declaredNominal(term: Term | undefined): AuthoredNominal | null {
@@ -807,7 +816,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       ...(owner.parameters.size === 0 ? {} : { typeParameters: Array.from(owner.parameters.values(), ({ name }) => ({ name })) }),
       ...(baseApplication === null ? {} : { baseType: baseApplication.type }), ...(implemented.length === 0 ? {} : { interfaces: implemented }), members: placed });
   }
-  const exposedTypes = exposedNominals(moduleDeclarations, nominalDeclarations, usedApplications);
+  const exposedTypes = exposedNominals(moduleDeclarations, nominalDeclarations, usedApplications, namedClasses);
   const declarations: NativeDeclaration[] = [...moduleDeclarations];
   for (const [owner, declaration] of nominalDeclarations) {
     if (exposedTypes.has(owner) && owner.name !== owner.originalName)
