@@ -162,7 +162,9 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, delega
   let current = type;
   let levels: ("pointer" | "array" | "nullable")[] | null = null;
   for (;;) {
-    const present = optionalScalar(types, current);
+    const outer = types.terms[current];
+    const present = outer?.kind === "optional" && types.terms[outer.value]?.kind === "declared"
+      ? outer.value : optionalScalar(types, current);
     if (present !== null && types.terms[present]?.kind !== "pointer") {
       if (levels?.length === types.terms.length || levels?.[levels.length - 1] === "pointer") return null;
       (levels ??= []).push("nullable");

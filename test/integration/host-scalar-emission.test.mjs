@@ -2704,6 +2704,23 @@ box.ready=false;
 System.Console.Write(same.read());`), "True:True:False");
 });
 
+test("an external native caller reaches classes through constructor fields, method results and inherited public slots", async () => {
+  const result = await compileReflectedSource(`
+    class Base{read():boolean{return true;}}
+    class Cell extends Base{owner:Box|undefined;}
+    class Peer{read():boolean{return false;}}
+    class Box{constructor(public cell:Cell){} current(){return this.cell;}}
+    export function expose(value:Box):Box{return value;}
+  `, ["expose"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.equal(runNative(result.value.artifacts.find(row => row.path === "Module.cs"), `
+var cell = new Cell();
+var box = Module.expose(new Box(cell:cell));
+cell.owner = box;
+System.Console.Write($"{box.cell.read()}:{object.ReferenceEquals(cell,box.current())}:{object.ReferenceEquals(box,box.current().owner)}");`),
+    "True:True:True");
+});
+
 test("an exposed generic class retains its uncalled members and distinct equal-applied binders", async () => {
   const result = await compileReflectedSource(`
     export class Pair<Left,Right> {
