@@ -27,6 +27,7 @@ type Call = Extract<Terminator, { readonly kind: "call" }>;
 type MirConstant = MirBody["constants"][number];
 type MirPlace = MirBody["places"][number];
 type MirStatement = MirBlock["statements"][number];
+type UnaryValue = Extract<Extract<MirStatement, { kind: "assign" }>["value"], { kind: "unary" }>;
 type Type = MirBody["result"];
 type Types = HostProgram["index"]["types"];
 type Signature = Types["signatures"][number];
@@ -305,6 +306,39 @@ function constant(types: Types, row: MirConstant, addressWidth: ScalarBodyNames[
     : value.kind === "bigint" ? integerLiteral(carrier, value.value, addressWidth) : null;
 }
 
+function usesNativeLength(value: UnaryValue, types: Types): boolean {
+  const { operation, operands, result } = value.operation.decision;
+  const receiver = operands[0];
+  const length = types.terms[result];
+  return operation.kind === "string-extent" || operation.kind === "array-extent" && operation.holding === "by-reference"
+    && receiver !== undefined && types.terms[receiver]?.kind === "array" && length?.kind === "primitive" && length.primitive === "int32";
+}
+
+function operationChecksPresence(body: MirBody, types: Types, block: MirBlock, check: Extract<Terminator, { kind: "check" }>): boolean {
+  const next = body.blocks[check.next];
+  if (next === undefined || next.tryPart?.region !== block.tryPart?.region || next.tryPart?.kind !== block.tryPart?.kind) return false;
+  for (const statement of next.statements) {
+    if (statement.kind === "storage-live" || statement.kind === "storage-dead") continue;
+    return statement.kind === "assign" && body.places[statement.place]?.base.kind === "local"
+      && statement.tir.body === check.tir.body && statement.tir.node === check.tir.node
+      && statement.value.kind === "unary" && statement.value.operand.kind === "place"
+      && statement.value.operand.place === check.place && usesNativeLength(statement.value, types);
+  }
+  const call = next.terminator;
+  if (call.kind !== "call" || call.callee.kind !== "indirect" || call.callee.resolution.presence?.failure !== "unwind"
+    || call.callee.operand.kind !== "place" || call.callee.operand.place !== check.place
+    || call.tir.body !== check.tir.body || call.tir.node !== check.tir.node
+    || !call.arguments.every(argument => argument.kind === "value" && (argument.operand.kind === "constant"
+      || body.places[argument.operand.place]?.base.kind === "local"))) return false;
+  const unwind = call.unwind;
+  switch (check.unwind.kind) {
+    case "escape": return unwind.kind === "escape";
+    case "handler": return unwind.kind === "handler" && unwind.target === check.unwind.target && unwind.exception === check.unwind.exception;
+    case "carry": return unwind.kind === "carry" && unwind.target === check.unwind.target && unwind.route === check.unwind.route;
+    default: return false;
+  }
+}
+
 function checkedOptionalSource(body: MirBody, types: Types, names: ScalarAccess, id: MirPlace["id"]): CsharpExpression | null {
   const place = body.places[id];
   if (place === undefined) return null;
@@ -335,7 +369,7 @@ function placeOf(body: MirBody, types: Types, names: ScalarAccess, id: MirPlace[
   const carrier = types.terms[place.storage]?.kind;
   if (selected === null || carrier === "pointer") return selected;
   if (access !== "read") return null;
-  if (carrier === "string" || carrier === "callable") return nullForgiving(selected);
+  if (carrier === "string" || carrier === "callable" || carrier === "array") return nullForgiving(selected);
   return { kind: "InvocationExpression", arguments: [],
     callee: { kind: "SimpleMemberAccessExpression", receiver: selected, name: "GetValueOrDefault" } };
 }
@@ -557,15 +591,12 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
   }
   if (value.kind === "unary") {
-    const { operation, operands, result, execution } = value.operation.decision;
+    const { operation, result, execution } = value.operation.decision;
     if (execution.kind !== "pure") return refuse(statement.origin, value.kind);
     const operand = operandOf(body, types, names, value.operand);
     if (operand === null) return refuse(statement.origin, value.kind);
-    const receiver = operands[0];
     const resultType = types.terms[result];
-    if (operation.kind === "string-extent" || operation.kind === "array-extent" && operation.holding === "by-reference"
-      && receiver !== undefined && types.terms[receiver]?.kind === "array" && resultType?.kind === "primitive" && resultType.primitive === "int32")
-      return assignment(destination, lengthOf(operand));
+    if (usesNativeLength(value, types)) return assignment(destination, lengthOf(operand));
     if (operation.kind !== "native-operator") return refuse(statement.origin, value.kind);
     const { operator, carrier } = operation;
     if (resultType?.kind !== "primitive" || resultType.primitive !== carrier) return refuse(statement.origin, value.kind);
@@ -989,6 +1020,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       const original = checkedOptionalSource(body, types, names, end.place);
       if (original === null || !throws && end.unwind.kind !== "abort")
         return refuse(end.origin, "scalar presence check");
+      if (throws && operationChecksPresence(body, types, block, end)) return transfer(end.next);
       return transfer(end.next, [absenceGuard(original, throws)]);
     }
     default: return refuse(end.origin, end.kind);

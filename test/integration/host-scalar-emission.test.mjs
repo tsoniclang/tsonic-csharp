@@ -3382,6 +3382,38 @@ test("postfix assertions and present reads preserve the actual delegate referenc
   `, { nullable: true }), "True:True:True:True:False:True:1");
 });
 
+test("an optional delegate is held before arguments and invoked only after they complete", async () => {
+  const source = `
+    type Callback = (flag:boolean)=>boolean;
+    export function call(fn:Callback|undefined, arg:()=>boolean):boolean { return fn!(arg()); }
+    export function replace(fn:Callback|undefined, later:Callback):boolean { return fn!((fn=later,true)); }
+    export function caught(fn:Callback|undefined, arg:()=>boolean):boolean {
+      try { return fn!(arg()); } catch { return false; }
+    }
+  `;
+  const result = await compileReflectedSource(source, ["call", "replace", "caught"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.doesNotMatch(artifact.text, /NullReferenceException|== null|FailFast|DynamicInvoke/u);
+  assert.equal(runNative(artifact, `using System;
+    int arguments = 0, calls = 0;
+    Func<bool> argument = () => { ++arguments; return true; };
+    Func<bool,bool> original = value => { ++calls; return !value; };
+    Func<bool,bool> later = value => throw new InvalidOperationException("replaced");
+    Console.Write($"{Module.call(original, argument)}:{Module.replace(original, later)}:");
+    try { Module.call(null, argument); } catch (NullReferenceException) { Console.Write("missing:"); }
+    var failure = new InvalidOperationException("arg");
+    try { Module.call(null, () => throw failure); } catch (Exception seen) { Console.Write($"{ReferenceEquals(failure, seen)}:"); }
+    Console.Write($"{Module.caught(null, argument)}:{arguments}:{calls}");
+  `, { nullable: true }), "False:False:missing:True:False:3:2");
+  const abort = await compileReflectedSource(source, ["call", "replace", "caught"], emitScalarTarget, [],
+    { selectNativeFacts: facts => ({ ...facts, absentAccessFailure: "abort" }) });
+  assert.equal(abort.kind, "ok", abort.diagnostics[0]?.message);
+  const [aborting] = abort.value.artifacts;
+  assert.equal((aborting.text.match(/Environment\.FailFast\(/gu) ?? []).length, 3);
+  assert.equal(runNative(aborting, "System.Console.Write(Module.call(arg => !arg, () => false));", { nullable: true }), "True");
+});
+
 test("asserted direct, saved and forwarded callees execute the selected native code", async () => {
   const result = await compileReflectedSource(`
     function named(flag:boolean, flip:boolean=false):boolean { return flip ? !flag : flag; }
@@ -4737,6 +4769,34 @@ System.Console.Write($"{object.ReferenceEquals(values,Module.original(values))}:
       selectNativeFacts: facts => ({ ...facts, carrierHolding: facts.carrierHolding.map(row => row.carrier === "array" ? { ...row, holding: "in-place" } : row) }) });
   assert.equal(inline.kind, "refused");
   assert.deepEqual(inline.diagnostics.map(row => row.code.rendered), ["TSONIC_INCOMPATIBLE_NATIVE_FLOW"]);
+});
+
+test("the length read, not the non-null assertion, owns an absent managed array's failure", async () => {
+  const source = `export function size(values: readonly number[] | undefined) { return values!.length; }
+    export function caught(values: readonly number[] | undefined): boolean {
+      try { return values!.length > 0; } catch { return false; }
+    }`;
+  const result = await compileSource(source, ["size", "caught"], emitScalarTarget, defaultOptions,
+    { library: "es5", selectNativeFacts: facts => ({ ...facts, absentAccessFailure: "unwind" }) });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /\.Length\b/u);
+  assert.doesNotMatch(artifact.text, /NullReferenceException|== null|FailFast/u);
+  assert.equal(runNative(artifact, `System.Console.Write($"{Module.size(new double[3])}:");
+try { Module.size(null); } catch (System.NullReferenceException) { System.Console.Write("dereference:"); }
+System.Console.Write($"{Module.caught(new double[1])}:{Module.caught(null)}");`,
+    { nullable: true }), "3:dereference:True:False");
+  const abort = await compileSource(source, ["size", "caught"], emitScalarTarget, defaultOptions,
+    { library: "es5", selectNativeFacts: facts => ({ ...facts, absentAccessFailure: "abort" }) });
+  assert.equal(abort.kind, "ok", abort.diagnostics[0]?.message);
+  assert.equal((abort.value.artifacts[0].text.match(/Environment\.FailFast\(/gu) ?? []).length, 2);
+});
+
+test("unasserted optional array length retains the original checker error", async () => {
+  const outcome = await compileSource("export function invalid(values: readonly number[] | undefined): number { return values.length; }",
+    ["invalid"], () => assert.fail("invalid source reached C#"), defaultOptions, { library: "es5" });
+  assert.equal(outcome.kind, "refused");
+  assert.deepEqual(outcome.diagnostics.map(row => row.code.rendered), ["TS18048"]);
 });
 
 test("selected managed-array extents keep the original references and jagged element types", async () => {
