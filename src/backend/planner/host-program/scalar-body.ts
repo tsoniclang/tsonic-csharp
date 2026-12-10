@@ -5,7 +5,7 @@ import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js"
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
 import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
 import { csharpManagedDelegateName } from "../../../target-model/types/delegates.js";
-import { assign as assignment } from "../expressions/csharp-expression-builders.js";
+import { assign as assignment, nullForgiving } from "../expressions/csharp-expression-builders.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { selectedMemberExpression } from "../types/native-forwarding.js";
@@ -267,9 +267,10 @@ function placeOf(body: MirBody, types: Types, names: ScalarAccess, id: MirPlace[
     return receiver === null ? null : { kind: "SimpleMemberAccessExpression", receiver, name: field };
   }
   const selected = checkedOptionalSource(body, types, names, id);
-  if (selected === null || types.terms[place.storage]?.kind === "pointer") return selected;
+  const carrier = types.terms[place.storage]?.kind;
+  if (selected === null || carrier === "pointer") return selected;
   if (access !== "read") return null;
-  if (scalarTypeSpelling(types, place.storage) === "string") return selected;
+  if (carrier === "string" || carrier === "callable") return nullForgiving(selected);
   return { kind: "InvocationExpression", arguments: [],
     callee: { kind: "SimpleMemberAccessExpression", receiver: selected, name: "GetValueOrDefault" } };
 }
@@ -439,6 +440,15 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       return refuse(statement.origin, value.kind);
     const { from, to, embedding } = operation;
     const source = types.terms[from];
+    if (embedding.conversion === "optional-reference-view") {
+      const operand = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
+      const type = types.terms[to];
+      const optional = source?.kind === "optional" && source.value === to;
+      if (operand === null || !(optional || source?.kind === "intrinsic" && source.intrinsic === "absence") ||
+        type?.kind !== "string" && type?.kind !== "pointer" && type?.kind !== "callable"
+        && !(optional && (type?.kind === "shape" || type?.kind === "declared"))) return refuse(statement.origin, value.kind);
+      return assignment(destination, type.kind === "pointer" ? operand : nullForgiving(operand));
+    }
     if (embedding.conversion === "numeric" || embedding.conversion === "integer-to-float") {
       const syntax = names.type(to);
       if (source?.kind !== "primitive" || types.terms[to]?.kind !== "primitive" || syntax === null

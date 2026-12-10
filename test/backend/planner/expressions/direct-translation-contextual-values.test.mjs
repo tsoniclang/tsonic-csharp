@@ -166,7 +166,8 @@ test("direct C# translation consumes exact non-null expression refinements", () 
   assert.equal(compiled.sourceDiagnosticsText, "");
   assert.deepEqual(compiled.extensionDiagnostics, []);
   assert.deepEqual(compiled.targetDiagnostics, []);
-  assert.equal(compiled.artifacts.get("src/Index.cs"), `using System;
+  assert.equal(compiled.artifacts.get("src/Index.cs"), `#nullable enable annotations
+using System;
 
 namespace Tsonic.Generated
 {
@@ -183,6 +184,24 @@ namespace Tsonic.Generated
     }
 }
 `);
+});
+
+test("postfix assertions do not extract an optional native value in direct translation", () => {
+  const compile = result => compileCsharpSource({ sourceText: `
+    export function read(value:boolean|null):${result} { return value!; }
+  ` });
+  const lifted = compile("boolean|null");
+  assert.equal(lifted.sourceDiagnosticsText, "");
+  assert.deepEqual(lifted.extensionDiagnostics, []);
+  assert.deepEqual(lifted.targetDiagnostics, []);
+  assert.match(lifted.artifacts.get("src/Index.cs"), /public static bool\? read\(bool\? value\)[\s\S]*?return value;/u);
+  const required = compile("boolean");
+  assert.equal(required.sourceDiagnosticsText, "");
+  assert.deepEqual(required.extensionDiagnostics, []);
+  assert.deepEqual(required.targetDiagnostics.map(row => [row.code, row.message]), [
+    ["CSHARP_UNSUPPORTED_AST", "A nullable C# value cannot implicitly convert to its non-nullable element type."],
+  ]);
+  assert.equal(required.artifacts.has("src/Index.cs"), false);
 });
 
 test("direct C# translation specializes generic object-shape members from exact selected types", () => {

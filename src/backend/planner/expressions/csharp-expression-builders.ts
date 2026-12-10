@@ -33,6 +33,10 @@ export function and(left: CsharpExpression, right: CsharpExpression): CsharpExpr
   return binary(left, { kind: "AmpersandAmpersandToken" }, right);
 }
 
+export function nullForgiving(operand: CsharpExpression): CsharpExpression {
+  return { kind: "PostfixUnaryExpression", operand, operatorToken: { kind: "ExclamationToken" } };
+}
+
 export function lessThan(left: CsharpExpression, right: CsharpExpression): CsharpExpression {
   return binary(left, { kind: "LessThanToken" }, right);
 }

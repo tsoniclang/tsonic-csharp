@@ -1,6 +1,8 @@
 import type { CsharpPlanningContext } from "../context.js";
+import { isCsharpNullableReferenceTargetType } from "../../../target-model/types/nullable.js";
 import {
   AsConditionalExpression,
+  AsNonNullExpression,
   AsParenthesizedExpression,
   AsSatisfiesExpression,
   HasSourceKind,
@@ -140,9 +142,13 @@ export function planExpressionWithExpectedTypeCore(
     );
   }
   if (HasSourceKind(input.program.source.ast, node, KindNonNullExpression)) {
-    return sourceRepresentation(
-      planners.planExpression(node, sourceFile, input, diagnostics),
-    );
+    const operand = AsNonNullExpression(input.program.source.ast, node)!.Expression!;
+    if (isCsharpNullableReferenceTargetType(input.types.classifications.resolveNode(operand, sourceFile)))
+      return sourceRepresentation(planners.planExpression(node, sourceFile, input, diagnostics, state));
+    return expectedRepresentation(planners.planExpressionWithExpectedType(
+      operand, sourceFile, input, diagnostics,
+      expectedType, expectedTypeSubject, effectiveExpectedTargetType, state,
+    ));
   }
   if (HasSourceKind(input.program.source.ast, node, KindTypeAssertionExpression)) {
     if (input.program.source.ast.isConstAssertion(node)) {

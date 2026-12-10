@@ -2725,6 +2725,25 @@ export function notify(flag: boolean, action: (value: boolean) => void): void { 
   `), "False:True:True:3");
 });
 
+test("postfix assertions and present reads preserve the actual delegate reference", async () => {
+  const result = await compileReflectedSource(`
+    type Callback = (arg:boolean)=>boolean;
+    export function keep(value:Callback|undefined):Callback { return value!; }
+    export function choose(value:Callback|undefined, fallback:Callback):Callback {
+      if (value === undefined) return fallback;
+      return value!;
+    }
+  `, ["keep", "choose"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.doesNotMatch(artifact.text, /GetValueOrDefault|NullReferenceException|DynamicInvoke/u);
+  assert.equal(runNative(artifact, `using System;
+    Func<bool,bool> fn = value => !value;
+    Console.Write($"{Module.keep(null) is null}:{ReferenceEquals(fn, Module.keep(fn))}:");
+    Console.Write($"{ReferenceEquals(fn, Module.choose(null, fn))}:{ReferenceEquals(fn, Module.choose(fn, null!))}");
+  `, { nullable: true }), "True:True:True:True");
+});
+
 test("singleton-returning delegates call through a boolean formal without an adapter", async () => {
   const result = await compileReflectedSource(`
     function through(code: () => boolean): boolean { return code(); }
@@ -3696,7 +3715,7 @@ test("native strings preserve code units, empty storage and the single null stat
     var held = new string('v', 3);
     Console.Write($"{sample.Length}:{(int)sample[0]}:{(int)sample[1]}:{(int)sample[2]}:{(int)sample[3]}:");
     Console.Write($"{ReferenceEquals(held,Module.echo(held))}:{Module.select(\"\",\"fallback\").Length}:{Module.select(null,\"fallback\")}:");
-    try { Module.present(null); } catch (NullReferenceException) { Console.Write(\"absent\"); }
+    if (Module.present(null) is null) Console.Write(\"absent\");
   `, { nullable: true }), "4:937:55296:10:0:True:0:fallback:absent");
 });
 
@@ -3949,7 +3968,8 @@ test("the selected native string extent counts UTF-16 code units without allocat
   const source = String.raw`
 export function count(text: string): number { return text.length; }
 export function literalLength(): number { return ("🌱\uD800x").length; }`;
-  const result = await compileSource(source, ["count", "literalLength"], (program, options, target) => {
+  const result = await compileSource(source + "\nexport function size(text:string|undefined):number {return text!.length;}",
+    ["count", "literalLength", "size"], (program, options, target) => {
     for (const name of ["count", "literalLength"]) {
       const entry = program.index.initialization.external.find(row => row.name === name);
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected"
@@ -3960,14 +3980,15 @@ export function literalLength(): number { return ("🌱\uD800x").length; }`;
       assert.equal(program.index.types.terms[extents[0].value.operation.decision.result].primitive, "float64");
     }
     return emitScalarTarget(program, options, target);
-  }, defaultOptions, { library: "es5" });
+  }, defaultOptions, { library: "es5", selectNativeFacts: facts => ({ ...facts, absentAccessFailure: "unwind" }) });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.equal((artifact.text.match(/\.Length\b/gu) ?? []).length, 2);
+  assert.equal((artifact.text.match(/\.Length\b/gu) ?? []).length, 3);
   assert.doesNotMatch(artifact.text, /ToCharArray|Substring|EnumerateRunes/u);
   assert.equal(runNative(artifact, String.raw`
-System.Console.Write($"{Module.count("")}:{Module.count("🌱\uD800x")}:{Module.literalLength()}");
-`), "0:4:4");
+System.Console.Write($"{Module.count("")}:{Module.count("🌱\uD800x")}:{Module.literalLength()}:{Module.size("🌱")}:");
+try { Module.size(null); } catch (System.NullReferenceException) { System.Console.Write("dereference"); }
+`, { nullable: true }), "0:4:4:2:dereference");
 });
 
 test("selected managed-array extents keep the original references and jagged element types", async () => {
@@ -4199,21 +4220,35 @@ export function direct(...values: boolean[]): boolean[] { return values; }`;
   `), "1:True:4:False:True:False:True:True");
 });
 
-test("a selected scalar assertion preserves its carrier and takes the absence failure", async () => {
-  const outcome = await compileSource(`
-    export function required(value:int|undefined):int { return value!; }
-    export function alreadyPresent(value:int):int { return value!; }
-  `, ["required", "alreadyPresent"], emitScalarTarget);
-  assert.equal(outcome.kind, "ok", outcome.diagnostics[0]?.message);
-  const [artifact] = outcome.value.artifacts;
-  assert.match(artifact.text, /public static int required\(int\? value\)/u);
-  assert.match(artifact.text, /public static int alreadyPresent\(int value\)/u);
-  assert.equal((artifact.text.match(/GetValueOrDefault\(\)/gu) ?? []).length, 1);
-  assert.equal((artifact.text.match(/NullReferenceException\(/gu) ?? []).length, 1);
-  assert.equal(runNative(artifact, `using System;
-    Console.WriteLine($"{Module.required(int.MinValue)}:{Module.alreadyPresent(0)}");
-    try { Module.required(null); } catch (NullReferenceException) { Console.WriteLine("absent"); }
-  `), "-2147483648:0\nabsent");
+test("non-null assertions preserve native absence and evaluate only the authored operations", async () => {
+  for (const failure of ["unwind", "abort"]) {
+    const source = `
+      let calls:int = 0;
+      function next():int|undefined { calls = calls + 1; return undefined; }
+      export function discard():int { next()!; return calls; }
+      export function lifted(value:int|undefined):int|undefined { return value!; }
+      export function required(value:int|undefined):int { if(value === undefined) return 7; return value!; }
+      export function alreadyPresent(value:int):int { return value!; }
+      export function reference(value:string|undefined):string { return value!; }
+      export function absentReference():string { return undefined!; }
+    `;
+    const options = { selectNativeFacts: facts => ({ ...facts, absentAccessFailure: failure }) };
+    const outcome = await compileSource(source, ["discard", "lifted", "required", "alreadyPresent", "reference", "absentReference"], emitScalarTarget, defaultOptions, options);
+    assert.equal(outcome.kind, "ok", outcome.diagnostics[0]?.message);
+    const [artifact] = outcome.value.artifacts;
+    assert.match(artifact.text, /public static int required\(int\? value\)/u);
+    assert.doesNotMatch(artifact.text, /NullReferenceException|FailFast|\.Value\b/u);
+    assert.equal((artifact.text.match(/== null/gu) ?? []).length, 1);
+    assert.equal(runNative(artifact, `using System;
+      var held = new string('x',2);
+      Console.Write($"{Module.discard()}:{Module.discard()}:{Module.lifted(null) is null}:{Module.lifted(0)}:{Module.required(null)}:{Module.required(int.MinValue)}:{Module.alreadyPresent(0)}:{Module.reference(null) is null}:{ReferenceEquals(held,Module.reference(held))}:{Module.absentReference() is null}");
+    `, { nullable: true }), "1:2:True:0:7:-2147483648:0:True:True:True");
+    const incompatible = await compileSource("export function required(value:int|undefined):int { return value!; }",
+      ["required"], emitScalarTarget, defaultOptions, options);
+    assert.equal(incompatible.kind, "refused");
+    assert.deepEqual(incompatible.diagnostics.map(row => row.code.rendered), ["TSONIC_INCOMPATIBLE_NATIVE_FLOW"]);
+    assert.equal("value" in incompatible, false);
+  }
 });
 
 test("C# preserves selected switch edges and evaluates even a case-free subject once", async () => {

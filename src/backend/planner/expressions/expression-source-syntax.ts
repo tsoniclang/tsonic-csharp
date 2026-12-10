@@ -41,6 +41,8 @@ import {
   parseBigIntLiteral,
   parseFiniteNumberLiteral,
 } from "../../../target-model/syntax/literal-values.js";
+import { isCsharpNullableReferenceTargetType } from "../../../target-model/types/nullable.js";
+import { nullForgiving } from "./csharp-expression-builders.js";
 import {
   csharpBigIntegerTargetType,
 } from "../../../target-model/types/index.js";
@@ -158,16 +160,10 @@ export function tryPlanSourceSyntaxExpression(
     case KindSatisfiesExpression:
       return planExpression(AsSatisfiesExpression(input.program.source.ast, node)!.Expression!, sourceFile, input, diagnostics);
     case KindNonNullExpression: {
-      const expression = AsNonNullExpression(input.program.source.ast, node)!.Expression;
-      return planAssertionExpression(
-        node,
-        expression,
-        node,
-        sourceFile,
-        input,
-        diagnostics,
-        planExpression,
-      );
+      const operand = AsNonNullExpression(input.program.source.ast, node)!.Expression!;
+      const value = planExpression(operand, sourceFile, input, diagnostics);
+      return value !== undefined && isCsharpNullableReferenceTargetType(input.types.classifications.resolveNode(operand, sourceFile))
+        ? nullForgiving(value) : value;
     }
     case KindTypeAssertionExpression: {
       const assertion = AsTypeAssertion(input.program.source.ast, node)!;
