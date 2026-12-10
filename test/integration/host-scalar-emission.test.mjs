@@ -2511,6 +2511,64 @@ sealed class External : Slot {
 }`), "True:True:SGG");
 });
 
+test("an applied generic interface preserves each inherited property type for native callers", async () => {
+  const result = await compileReflectedSource(`
+    interface Slot<T> { value:T; echo(value:T):T; }
+    interface Layer<U> extends Slot<U> {}
+    interface Flags extends Layer<boolean> {}
+    interface Words extends Layer<string> {}
+    export function swapFlag(slot:Flags, next:boolean):boolean {slot.value=next;return slot.value;}
+    export function swapWord(slot:Words, next:string):string {slot.value=next;return slot.value;}
+    export function echoWord(slot:Slot<string>, value:string):string {return slot.echo(value);}
+    export function echoFlag(slot:Flags, value:boolean):boolean {return slot.echo(value);}
+  `, ["swapFlag", "swapWord", "echoWord", "echoFlag"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var cell=new External();
+System.Console.Write($"{Module.swapFlag(cell,true)}:{Module.swapWord(cell,"native")}:{((Slot<bool>)cell).value}:{Module.echoWord(cell,"TS")}:{Module.echoFlag(cell,true)}");
+sealed class External : Flags, Words {
+  bool Slot<bool>.value { get; set; }
+  string Slot<string>.value { get; set; } = "";
+  string Slot<string>.echo(string value)=>value+"!";
+  bool Slot<bool>.echo(bool value)=>!value;
+}`), "True:native:True:TS!:False");
+});
+
+test("a public interface argument exposes the nested nominal even after another application of the same interface", async () => {
+  const result = await compileReflectedSource(`
+    interface Item { ready():boolean; }
+    interface Box<Value> {get():Value;}
+    export function flags(box:Box<boolean>):Box<boolean> {return box;}
+    export function items(box:Box<Box<Item>>):Box<Box<Item>> {return box;}
+  `, ["flags", "items"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var box=new Native<Box<Item>>(new Native<Item>(new Ready()));
+System.Console.Write($"{object.ReferenceEquals(box,Module.items(box))}:{Module.items(box).get().get().ready()}:{Module.flags(new Native<bool>(false)).get()}");
+sealed class Native<Value>(Value value) : Box<Value> {public Value get()=>value;}
+sealed class Ready : Item {public bool ready()=>true;}`), "True:True:False");
+});
+
+test("a class implements an applied interface property with its original native field", async () => {
+  const result = await compileReflectedSource(`
+    interface Slot<T> {value:T;}
+    class Cell implements Slot<boolean> {constructor(public value:boolean){}}
+    export function create(flag:boolean):Cell {return new Cell(flag);}
+    export function write(slot:Slot<boolean>, value:boolean):boolean {slot.value=value;return slot.value;}
+  `, ["create", "write"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var cell=Module.create(false);
+ref bool saved=ref cell.value;
+Slot<bool> slot=cell;
+System.Console.Write($"{Module.write(slot,true)}:{saved}");
+saved=false;
+System.Console.Write($":{slot.value}");`), "True:True:False");
+});
+
 test("a diamond of base interfaces forwards one shared property to the same addressable field", async () => {
   const result = await compileReflectedSource(`
     interface BaseSlot {value:boolean;}

@@ -31,6 +31,7 @@ type Signature = Types["signatures"][number];
 type Origin = MirBlock["origin"];
 type DeclaredType = Extract<Types["terms"][number], { readonly kind: "declared" }>;
 type DeclaredSyntaxOf = (type: DeclaredType) => CsharpTypeNode | null;
+type TypeArguments = ReadonlyMap<DeclaredType["definition"], CsharpTypeNode>;
 type PlaceProjection = Extract<MirPlace["base"], { readonly kind: "place" }>["projection"];
 type FormalField = Extract<PlaceProjection, { readonly kind: "initialization-field" }>;
 
@@ -151,11 +152,11 @@ function absenceType(types: Types, type: Type): boolean {
   return term?.kind === "intrinsic" && term.intrinsic === "absence";
 }
 
-export function scalarType(types: Types, type: Type, nominal: DeclaredSyntaxOf): CsharpTypeNode | null {
-  return storageType(types, type, nominal, true);
+export function scalarType(types: Types, type: Type, nominal: DeclaredSyntaxOf, parameters?: TypeArguments): CsharpTypeNode | null {
+  return storageType(types, type, nominal, true, parameters);
 }
 
-function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, delegate: boolean): CsharpTypeNode | null {
+function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, delegate: boolean, parameters?: TypeArguments): CsharpTypeNode | null {
   let current = type;
   let levels: ("pointer" | "array" | "nullable")[] | null = null;
   for (;;) {
@@ -177,7 +178,8 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, delega
   const term = types.terms[current];
   let syntax: CsharpTypeNode | null = spelling === null
     ? levels?.includes("pointer") ? null : term?.kind === "declared" ? nominal(term)
-      : delegate ? managedDelegateType(types, current, nominal) : null
+      : term?.kind === "param" ? parameters?.get(term.parameter) ?? null
+      : delegate ? managedDelegateType(types, current, nominal, parameters) : null
     : { kind: "PredefinedType", name: spelling };
   if (syntax === null) return null;
   for (let level = levels?.pop(); level !== undefined; level = levels?.pop()) {
@@ -187,7 +189,7 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, delega
   return syntax;
 }
 
-function managedDelegateType(types: Types, type: Type, nominal: DeclaredSyntaxOf): CsharpTypeNode | null {
+function managedDelegateType(types: Types, type: Type, nominal: DeclaredSyntaxOf, parameters?: TypeArguments): CsharpTypeNode | null {
   const callable = types.terms[type];
   if (callable?.kind !== "callable" || callable.calls.length !== 1 || callable.constructs.length !== 0) return null;
   const [endpoint] = callable.calls;
@@ -197,11 +199,11 @@ function managedDelegateType(types: Types, type: Type, nominal: DeclaredSyntaxOf
   const arguments_: CsharpTypeNode[] = [];
   for (const formal of signature.parameters) {
     if (formal.kind !== "required" || formal.passing !== "by-value" || formal.acceptsOmission || formal.initializer !== null) return null;
-    const type = storageType(types, formal.type, nominal, false);
+    const type = storageType(types, formal.type, nominal, false, parameters);
     if (type === null || type.kind === "PredefinedType" && type.name === "void" || csharpTypeRequiresUnsafe(type)) return null;
     arguments_.push(type);
   }
-  const result = storageType(types, signature.result, nominal, false);
+  const result = storageType(types, signature.result, nominal, false, parameters);
   if (result === null || csharpTypeRequiresUnsafe(result)) return null;
   const returnsVoid = result.kind === "PredefinedType" && result.name === "void";
   if (!returnsVoid) arguments_.push(result);

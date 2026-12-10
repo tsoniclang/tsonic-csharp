@@ -17,9 +17,10 @@ import type { NativeFieldInitializer, ScalarBodyNames, ScalarBodyPlan } from "./
 import { authoredConstruction } from "./authored-construction.js";
 import { authoredProperty, exposedNominals, implementInterfaceFields, interfaceDeclaration, interfaceLineage, prepareAuthoredNominals } from "./authored-class.js";
 import { sourceFileModuleClassName } from "../names/module-holder.js";
-import type { AuthoredClass, AuthoredClassField, AuthoredInterface, ClassEntry, AuthoredNominal, AuthoredPropertyArm, NativeDeclaration } from "./authored-class.js";
+import type { AuthoredClass, AuthoredClassField, AuthoredInterface, ClassEntry, AuthoredNominal, AuthoredPropertyArm, InterfaceApplication, NativeDeclaration } from "./authored-class.js";
 import { selectedNativeMembers } from "./native-call.js";
 import { selectedNativeNominals } from "./native-nominal.js";
+import type { SelectedNominalOf } from "./native-nominal.js";
 import { selectedNativeTasks } from "./native-task.js";
 
 type Body = Extract<HostProgram["modules"][number]["bodies"][number], { readonly kind: "selected" }>;
@@ -113,8 +114,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     exposed.set(execution.identity, { module: entry.module, name, provided: execution.provided });
   }
 
-  const qualify = (name: string): CsharpTypeNode => ({ kind: "AliasQualifiedName", alias: "global",
-    name: namespace === null ? identifier(name) : qualifiedCsharpType(namespace, name) });
+  const qualify = (name: string, typeArguments?: readonly CsharpTypeNode[]): CsharpTypeNode => ({ kind: "AliasQualifiedName", alias: "global",
+    name: namespace === null ? { kind: "IdentifierName", name, ...(typeArguments === undefined ? {} : { typeArguments }) }
+      : qualifiedCsharpType(namespace, name, typeArguments) });
   const typeNames = new Set<string>();
   const { classes, interfaces } = prepareAuthoredNominals(program, (name, members) => available(name, typeNames, members), qualify);
   const home = index.initialization.entry;
@@ -163,27 +165,66 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     requiredTypes.add(owner);
     return rows;
   };
-  const declaredNominal = (term: Term | undefined): AuthoredNominal | null =>
-    term?.kind === "declared" && term.facet === "instance" && term.arguments.length === 0 && term.extent === null
-      ? classes.get(term.definition) ?? interfaces.get(term.definition) ?? null : null;
-  const interfaceMember = (receiver: AuthoredInterface, declaration: Nominal["definition"]) => {
-    for (const owner of interfaceLineage([receiver], interfaces)) {
-      const slot = owner.members.get(declaration);
-      if (slot !== undefined) return { slot, qualifier: owner === receiver ? undefined : owner.type };
+  const usedApplications = new Map<CsharpTypeNode, AuthoredInterface>();
+  type Scope = InterfaceApplication["arguments"];
+  const closed: Scope = new Map();
+  function declaredNominal(term: Term | undefined): AuthoredNominal | null {
+    if (term?.kind !== "declared" || term.facet !== "instance" || term.extent !== null) return null;
+    const contract = interfaces.get(term.definition);
+    return contract != null && contract.parameters.size === term.arguments.length ? contract
+      : term.arguments.length === 0 ? classes.get(term.definition) ?? null : null;
+  }
+  function applyInterface(owner: AuthoredInterface, argument: (parameter: Definition, position: number) => CsharpTypeNode | null): InterfaceApplication | null {
+    requiredTypes.add(owner);
+    if (owner.parameters.size === 0) return { owner, type: owner.type, arguments: closed };
+    const arguments_ = new Map<Definition, CsharpTypeNode>();
+    for (const parameter of owner.parameters.keys()) {
+      const type = argument(parameter, arguments_.size);
+      if (type === null) return null;
+      arguments_.set(parameter, type);
+    }
+    const type = qualify(owner.name, Array.from(arguments_.values()));
+    usedApplications.set(type, owner);
+    return { owner, type, arguments: arguments_ };
+  }
+  function appliedTerm(owner: AuthoredInterface, term: Nominal, scope: Scope, nativeOf: SelectedNominalOf) {
+    return applyInterface(owner, (_parameter, position) => {
+      const storage = term.arguments[position];
+      return storage === undefined ? null : renderType(storage, scope, nativeOf);
+    });
+  }
+  function renderType(storage: Storage, scope: Scope, nativeOf: SelectedNominalOf): CsharpTypeNode | null {
+    return scalarType(index.types, storage, term => {
+      const owner = declaredNominal(term);
+      if (owner === null) return nativeOf(term)?.type ?? null;
+      if (owner.kind === "interface") return appliedTerm(owner, term, scope, nativeOf)?.type ?? null;
+      emitClass(owner);
+      return owner.type;
+    }, scope);
+  }
+  const nominal = selectedNativeNominals(index, reflectionOf, admitReferences, (storage, selected) => renderType(storage, closed, selected));
+  const tasks = selectedNativeTasks(index.types, ready.values(), storage => renderType(storage, closed, nominal));
+  const scopedType = (storage: Storage, scope?: Scope) => scope === undefined || scope.size === 0
+    ? tasks.type(storage) : renderType(storage, scope, nominal);
+  function interfaceAt(storage: Storage, scope: Scope) {
+    const term = index.types.terms[storage];
+    const owner = declaredNominal(term);
+    return owner?.kind === "interface" && term?.kind === "declared" ? appliedTerm(owner, term, scope, nominal) : null;
+  }
+  function interfaceMember(receiver: AuthoredInterface, declaration: Definition, bindings: Extract<Body["instance"]["bindings"], { kind: "instantiated" }>["bindings"]) {
+    for (const self of bindings.selfBindings) {
+      const owner = interfaces.get(self.owner);
+      const slot = owner?.members.get(declaration);
+      if (owner == null || slot === undefined) continue;
+      if (owner === receiver) return { slot, qualifier: undefined };
+      const applied = applyInterface(owner, key => {
+        const row = bindings.classBindings.find(binding => binding.parameter === key);
+        return row?.kind === "bound" ? tasks.type(row.type) : null;
+      });
+      return applied === null ? null : { slot, qualifier: applied.type };
     }
     return null;
-  };
-  const authoredType = (term: Nominal): CsharpTypeNode | null => {
-    const declared = declaredNominal(term);
-    if (declared === null) return null;
-    if (declared.kind === "class") emitClass(declared);
-    else requiredTypes.add(declared);
-    return declared.type;
-  };
-  const nominal = selectedNativeNominals(index, reflectionOf, admitReferences, (type, selected) =>
-    scalarType(index.types, type, term => authoredType(term) ?? selected(term)?.type ?? null));
-  const tasks = selectedNativeTasks(index.types, ready.values(), type =>
-    scalarType(index.types, type, term => authoredType(term) ?? nominal(term)?.type ?? null));
+  }
   const native = selectedNativeMembers(index, reflectionOf, directSignatureOf, nominal, {
     newName: () => available("native", used), qualify: member,
   }, admitReferences, diagnostic => { referenceFailure ??= diagnostic; });
@@ -331,7 +372,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           const owner = declaredNominal(index.types.terms[actual.slot.carrier]);
           const declaration = actual.slot.decision.advertised.declaration;
           if (owner?.kind === "interface") {
-            const selected = interfaceMember(owner, declaration);
+            const selected = interfaceMember(owner, declaration, actual.slot.decision.bindings);
             return selected?.slot.declaration.kind !== "MethodSignature" ? null : { kind: "receiver-invoke", name: selected.slot.name,
               ...(selected.qualifier === undefined ? {} : { declaringReceiver: selected.qualifier }), typeArguments: [] };
           }
@@ -346,7 +387,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           let qualifier: CsharpTypeNode | undefined;
           if (actual.endpoint.body === null) {
             if (receiver?.kind !== "interface") return native.accessor(body.mir, call, actual);
-            const selected = interfaceMember(receiver, actual.endpoint.declaration);
+            const selected = interfaceMember(receiver, actual.endpoint.declaration, actual.application.bindings);
             if (selected?.slot.declaration.kind !== "PropertySignature") return null;
             name = selected.slot.name;
             qualifier = selected.qualifier;
@@ -547,13 +588,13 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   for (const owner of requiredTypes) {
     if (owner.kind === "interface") {
       const bases: CsharpTypeNode[] = [];
-      for (const definition of owner.bases) {
-        const base = interfaces.get(definition);
-        if (base == null) return declined("the declared base interface", owner.origin);
-        requiredTypes.add(base);
+      const scope = new Map(Array.from(owner.parameters, ([definition, name]) => [definition, identifier(name)]));
+      for (const storage of owner.bases) {
+        const base = interfaceAt(storage, scope);
+        if (base === null) return declined("the declared base interface", owner.origin);
         bases.push(base.type);
       }
-      const declaration = interfaceDeclaration(owner, program, tasks.type, bases);
+      const declaration = interfaceDeclaration(owner, program, storage => scopedType(storage, scope), bases);
       if (declaration === null) return declined("authored native interface declaration", owner.origin);
       nominalDeclarations.set(owner, declaration);
       continue;
@@ -628,22 +669,21 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       else placed.push(...orderedConstructor(implementation, saved, entries, render.beforeFields));
     }
     const implemented: CsharpTypeNode[] = [];
-    const direct: AuthoredInterface[] = [];
-    for (const definition of owner.interfaces) {
-      const implementedType = interfaces.get(definition);
-      if (implementedType == null) return declined("the selected implemented interface", owner.origin);
+    const direct: InterfaceApplication[] = [];
+    for (const storage of owner.interfaces) {
+      const implementedType = interfaceAt(storage, closed);
+      if (implementedType === null) return declined("the selected implemented interface", owner.origin);
       direct.push(implementedType);
-      requiredTypes.add(implementedType);
       implemented.push(implementedType.type);
     }
-    for (const contract of interfaceLineage(direct, interfaces)) {
-      if (!implementInterfaceFields(contract, name => declaringClass(owner, candidate => candidate.name !== name && candidate.memberNames.has(name)),
-        tasks.type, placed)) return declined("the implemented interface property's native storage", owner.origin);
+    for (const contract of interfaceLineage(direct, interfaceAt)) {
+      if (contract === null || !implementInterfaceFields(contract, name => declaringClass(owner, candidate => candidate.name !== name && candidate.memberNames.has(name)),
+        scopedType, placed)) return declined("the implemented interface property's native storage", owner.origin);
     }
     nominalDeclarations.set(owner, { kind: "ClassDeclaration", name: owner.name, modifiers: ["internal"],
       ...(base == null ? null : { baseType: base.type }), ...(implemented.length === 0 ? {} : { interfaces: implemented }), members: placed });
   }
-  const exposedTypes = exposedNominals(moduleDeclarations, nominalDeclarations);
+  const exposedTypes = exposedNominals(moduleDeclarations, nominalDeclarations, usedApplications);
   const declarations: NativeDeclaration[] = [...moduleDeclarations];
   for (const [owner, declaration] of nominalDeclarations) {
     if (exposedTypes.has(owner) && owner.name !== owner.originalName)
