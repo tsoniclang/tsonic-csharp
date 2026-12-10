@@ -2416,6 +2416,24 @@ System.Console.Write($"{object.ReferenceEquals(first,cell)}:{field}:{first.tag}|
     "True:True:cell|True:False:lens|False");
 });
 
+test("an interface call on an incoming native object uses its declared slot and real exception", async () => {
+  const compiled = await compileReflectedSource(`
+interface Reader { read(flag:boolean):boolean; echo(value:Reader):Reader; }
+export function invoke(reader:Reader, flag:boolean):boolean {return reader.read(flag);}
+export function echo(reader:Reader, value:Reader):Reader {return reader.echo(value);}
+`, ["invoke", "echo"], emitScalarTarget);
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const artifact = compiled.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var good=new Good();
+var bad=new Bad();
+System.Console.Write($"{Module.invoke(good,false)}:{good.Count}:{object.ReferenceEquals(Module.echo(good,bad),bad)}|");
+try {Module.invoke(bad,true);} catch(System.Exception error){System.Console.Write(object.ReferenceEquals(error,bad.Failure));}
+sealed class Good : Reader {public int Count; public bool read(bool flag){Count++; return !flag;} public Reader echo(Reader value)=>value;}
+sealed class Bad : Reader {public readonly System.Exception Failure=new(); public bool read(bool flag)=>throw Failure; public Reader echo(Reader value)=>this;}`),
+    "True:1:True|True");
+});
+
 test("a nominal result returns the original object through its native interface", async () => {
   const result = await compileReflectedSource(`
 interface Reader { read():boolean; }
