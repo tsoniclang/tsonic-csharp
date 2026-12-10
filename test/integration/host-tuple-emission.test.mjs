@@ -87,6 +87,27 @@ System.Console.Write($"{Module.label(null)}:[{Module.label("")}]:{Module.enabled
   { nullable: true }), "none:[]:True:False");
 });
 
+test("fixed string slots preserve the selected reference, optional presence and the value before replacement", async () => {
+  const source = [
+    'type Pair = [string,string]; function second(values:Pair):string {return values[1];}',
+    'export function fromValues(first:string, last:string):string {return second([first,last]);}',
+    'export function snapshot(values:[string,string]):string {const old=values[0]; values[0]=values[1]; return old;}',
+    'export function replace(pair:Pair, value:string):Pair { pair[1]=value; return pair; }',
+    'export function display(values:[string,string?,boolean?]):string {return `${values[0]}:${values[1] ?? "none"}:${values[2] ?? false}`;}',
+  ].join("\n");
+  const result = await compileReflectedSource(source, ["fromValues", "snapshot", "replace", "display"],
+    (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+string first = new string('x', 3), second = new string('x', 3);
+var pair = (first, second);
+var changed = Module.replace(pair, first);
+if (!object.ReferenceEquals(changed.Item2, first) || !object.ReferenceEquals(pair.Item2, second)) throw new System.Exception("value copy");
+System.Console.Write($"{object.ReferenceEquals(second, Module.fromValues(first, second))}|{object.ReferenceEquals(first, Module.snapshot(pair))}|{object.ReferenceEquals(first, pair.Item1)}|{Module.display(("a", null, null))}|{Module.display(("a", "", false))}");`,
+  { nullable: true }), "True|True|True|a:none:False|a::False");
+});
+
 test("rejected tuple indices and readonly writes retain the original checker diagnostic", async () => {
   const checked = async source => compileReflectedSource(source, ["read"],
     () => assert.fail("An unknown or illegal tuple slot reached native emission."));
