@@ -2685,6 +2685,25 @@ test("a non-generic class publishes its uncalled generic method for the native c
     "System.Console.Write(new Box().value<long>(long.MaxValue));"), "9223372036854775807");
 });
 
+test("a public concrete class exposes its native constructor, field initializer and uncalled method", async () => {
+  const result = await compileReflectedSource(`
+    export class Box{
+      ready:boolean=true;
+      constructor(public flag:boolean){}
+      read():boolean{if(this.ready)return this.flag;return false;}
+    }
+    class Peer{read():boolean{return false;}}
+    export function expose(value:Box):Box{return value;}
+  `, ["expose"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.equal(runNative(result.value.artifacts.find(row => row.path === "Module.cs"), `
+var box=new Box(flag:true);
+var same=Module.expose(box);
+System.Console.Write($"{object.ReferenceEquals(box,same)}:{same.read()}:");
+box.ready=false;
+System.Console.Write(same.read());`), "True:True:False");
+});
+
 test("an exposed generic class retains its uncalled members and distinct equal-applied binders", async () => {
   const result = await compileReflectedSource(`
     export class Pair<Left,Right> {
