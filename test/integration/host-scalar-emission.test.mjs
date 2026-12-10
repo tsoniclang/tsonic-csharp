@@ -2316,7 +2316,7 @@ var d=Module.inherited(false); System.Console.Write($"{Module.take()}:{d.value}:
     "FAB:False:True|FB:True:True|FABD:True:True|FB:False:True");
 });
 
-test("a derived constructor resolves its own omitted entries before fields without exposing unselected overloads", async () => {
+test("a derived constructor resolves omissions before fields and only forwards entries offered by its use or public declaration", async () => {
   const source = `
 import { InvalidOperationException } from "@tsonic/dotnet/System.js";
 let trace="";
@@ -2333,6 +2333,7 @@ class Derived extends Base {
 class Forward extends Derived {}
 export function short(flag:boolean):Forward {return new Forward(flag);}
 export function supplied(flag:boolean):Derived {return new Derived(flag, flag);}
+export function hidden(flag:boolean):boolean {return short(flag).b && supplied(flag).value;}
 export function take():string {const saved=trace; trace=""; return saved;}`;
   const result = await compileReflectedSource(source, ["short","supplied","take"], emitScalarTarget);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
@@ -2342,8 +2343,16 @@ var a=Module.@short(true);
 System.Console.Write($"{Module.take()}:{a.a}:{a.b}:{a.value}:{a.extra is null}|");
 try { _=Module.@short(false); } catch(System.InvalidOperationException) { System.Console.Write(Module.take()+"|"); }
 var b=Module.supplied(false);
-System.Console.Write($"{Module.take()}:{b.a}:{b.value}|{typeof(Derived).GetConstructors().Length}:{typeof(Forward).GetConstructors().Length}");`),
-    "ABFCD:False:True:True:True|A|BFCD:False:True|2:2");
+System.Console.Write($"{Module.take()}:{b.a}:{b.value}|{typeof(Derived).GetConstructors().Length}:{typeof(Forward).GetConstructors().Length}|");
+var three=new Forward(flag:true,a:false,b:false);
+var four=new Derived(flag:false,a:true,b:true,extra:false);
+System.Console.Write($"{three.value}:{four.extra}:{Module.take()}");`),
+    "ABFCD:False:True:True:True|A|BFCD:False:True|4:4|False:False:FCDFCD");
+  const hidden = await compileReflectedSource(source, ["hidden","take"], emitScalarTarget);
+  assert.equal(hidden.kind, "ok", hidden.diagnostics[0]?.message);
+  assert.equal(runNative(hidden.value.artifacts.find(row => row.path === "Module.cs"), `
+System.Console.Write($"{Module.hidden(true)}:{Module.take()}|{typeof(Derived).GetConstructors().Length}:{typeof(Forward).GetConstructors().Length}");`),
+    "False:ABFCDBFCD|2:2");
 });
 
 test("a derived constructor forwards the updated earlier formal after evaluating its default", async () => {
@@ -2719,6 +2728,35 @@ var box = Module.expose(new Box(cell:cell));
 cell.owner = box;
 System.Console.Write($"{box.cell.read()}:{object.ReferenceEquals(cell,box.current())}:{object.ReferenceEquals(box,box.current().owner)}");`),
     "True:True:True");
+});
+
+test("a generic method keeps its binder spelling when the same-named source local is not an emitted formal", async () => {
+  const result = await compileReflectedSource(`
+    class Box{value<U>(arg:U):U{const U=arg;return U;}}
+    export function expose(value:Box):Box{return value;}
+  `, ["expose"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /\bU value<U>\(U arg\)/u);
+  assert.equal(runNative(artifact, "System.Console.Write(Module.expose(new Box()).value<long>(arg:long.MaxValue));"),
+    "9223372036854775807");
+});
+
+test("placed local expressions use their own class and method type parameters, captures and original receiver", async () => {
+  const result = await compileReflectedSource(`
+    class Cell<T> {
+      constructor(public stored:T){}
+      first<U>(U:U, replacement:U):U {const saved=U; U=replacement; return saved;}
+      second<U>(ignored:U):T {const saved=this.stored; return saved;}
+    }
+    export function expose(value:Cell<boolean>):Cell<boolean>{return value;}
+  `, ["expose"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.equal(runNative(result.value.artifacts.find(row => row.path === "Module.cs"), `
+var cell=new Cell<string>(stored:"own");
+var peer=new Cell<string>(stored:"peer");
+System.Console.Write($"{cell.first<long>(U:long.MaxValue,replacement:0)}:{cell.second<bool>(true)}:{peer.second<int>(4)}");`),
+    "9223372036854775807:own:peer");
 });
 
 test("an exposed generic class retains its uncalled members and distinct equal-applied binders", async () => {

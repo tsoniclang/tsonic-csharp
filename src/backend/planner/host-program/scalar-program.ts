@@ -69,13 +69,14 @@ function methodParameterNames(authored: ParameterNames, formals: ReadonlyMap<num
 }
 
 function matchesMethodParameters(body: Body, signature: HostProgram["index"]["types"]["signatures"][number],
-  parameters: ReadonlyMap<Definition, CsharpTypeNode>): boolean {
-  if (parameters.size !== signature.typeParameters.length) return false;
+  parameters: ReadonlyMap<Definition, CsharpTypeNode>, lexical: boolean): boolean {
+  if ((lexical ? 0 : parameters.size) !== signature.typeParameters.length
+    || lexical && parameters.size !== body.tir.lexicalBindings.methodBindings.length) return false;
   let position = 0;
   for (const parameter of parameters.keys()) {
     const binding = body.tir.lexicalBindings.methodBindings[position];
     if (body.kind !== "declaration" || binding?.kind !== "rigid" || binding.parameter !== parameter
-      || signature.typeParameters[position]?.declaration !== parameter) return false;
+      || !lexical && signature.typeParameters[position]?.declaration !== parameter) return false;
     ++position;
   }
   return true;
@@ -290,9 +291,14 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       const parameter = owner.parameterDefaults.get(body.tir.owner);
       if (body.tir.classReceiver.role === "bound-closure") {
         placement = { owner, member: { kind: "bound-closure", name: available("closure", used, owner.memberNames), access: "private" } };
-      } else if (parameter?.body === body.instance.body) {
-        placement = { owner, member: { kind: "parameter-default", name: available("defaultArgument", used, owner.memberNames),
-          access: "private", beforeBase: parameter.beforeBase } };
+      } else if (body.tir.classReceiver.role === "local-initializer" || parameter?.body === body.instance.body) {
+        const local = body.tir.classReceiver.role === "local-initializer";
+        const callable = body.tir.classReceiver.role === "local-initializer" ? body.tir.classReceiver.member : parameter?.callable;
+        const enclosing = callable === undefined ? undefined : owner.callables.get(callable);
+        if (callable === undefined || enclosing === undefined) return declined("a placed initializer's declaring member", body.mir.blocks[0]?.origin);
+        placement = { owner, member: { kind: "placed-initializer", name: available(local ? "initializer" : "defaultArgument", used, owner.memberNames),
+          access: "private", callable, parameters: enclosing.kind === "method" ? enclosing.parameters : noMethodParameters,
+          beforeBase: !local && parameter?.beforeBase === true } };
       } else if (member !== undefined) {
         if (body.kind === "declaration" && member.body !== body.instance.body) return declined("the declaring member body", body.mir.blocks[0]?.origin);
         if (member.kind !== "constructor" && owner.base !== null) {
@@ -379,7 +385,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const openReceiver = owner === undefined ? null : applyNominal(owner, parameter => owner.parameters.get(parameter) ?? null);
     const formals = formalNames(body, placement?.member.kind === "setter");
     if ("kind" in formals) return formals;
-    const methodParameters = placement?.member.kind === "method"
+    const methodParameters = placement?.member.kind === "method" || placement?.member.kind === "placed-initializer"
       ? methodParameterNames(placement.member.parameters, formals, placement.owner.parameters) : noMethodParameters;
     const scope = methodParameters.size === 0 ? openReceiver?.arguments : new Map([...(openReceiver?.arguments ?? []), ...methodParameters]);
     const lexicalReceiver = (storage: Storage) => {
@@ -387,7 +393,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       return openReceiver !== null && term?.kind === "self" && classes.get(term.owner) === openReceiver.owner ? openReceiver : null;
     };
     const locationType = (storage: Storage) => lexicalReceiver(storage)?.type ?? scopedType(storage, scope);
-    const callTypeArguments = (member: Extract<ClassEntry["member"], { kind: "method" }>,
+    const callTypeArguments = (member: { readonly parameters: ParameterNames },
       bindings: Extract<Body["instance"]["bindings"], { kind: "instantiated" }>["bindings"]) => {
       if (member.parameters.size !== bindings.methodBindings.length) return null;
       const arguments_: CsharpTypeNode[] = [];
@@ -408,7 +414,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     if (constructor) {
       const failure = constructorSignatureFailure(body, signature, index.types, openReceiver);
       if (failure !== null) return { kind: "unsupported", operation: failure, origin: header.origin };
-    } else if (!matchesMethodParameters(body, signature, methodParameters))
+    } else if (!matchesMethodParameters(body, signature, methodParameters, placement?.member.kind === "placed-initializer"))
       return { kind: "unsupported", operation: "the declaring method type parameters", origin: header.origin };
     const derived = placement?.member.kind === "constructor" && placement.owner.base !== null;
     const omission = derived && entry.provided < fixedFormalCount(signature);
@@ -512,13 +518,15 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         if (actual.kind === "body" && call.receiver !== null) {
           const target = memberCandidate(instance, provided)?.placement;
           const receiver = call.receiver.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
-          if (target?.member.kind !== "parameter-default" || target.owner !== placement?.owner || receiver?.base.kind !== "local"
+          if (target?.member.kind !== "placed-initializer" || target.member.callable !== body.tir.owner
+            || target.owner !== placement?.owner || receiver?.base.kind !== "local"
             || body.mir.locals[receiver.base.local]?.role.kind !== "receiver") return null;
           if (target.member.beforeBase) {
             const type = locationType(receiver.storage);
             return type === null ? null : { kind: "pre-base-default", member: { kind: "SimpleMemberAccessExpression", receiver: type, name: target.member.name } };
           }
-          return { kind: "receiver-invoke", name: target.member.name, typeArguments: [] };
+          const typeArguments = instance.bindings.kind === "instantiated" ? callTypeArguments(target.member, instance.bindings.bindings) : null;
+          return typeArguments === null ? null : { kind: "receiver-invoke", name: target.member.name, typeArguments };
         }
         if (actual.kind === "direct" && call.receiver !== null) {
           const base = placement?.owner.base;
@@ -547,7 +555,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     return planScalarBody(body, entry, signature, index.types, names, constructor, base,
       placement?.member.kind === "initializer" ? { kind: "initializer", field: placement.member.field.name, enclosingFormals: placement.owner.constructorFormals }
       : omission ? { kind: "constructor-omission" }
-      : placement?.member.kind === "parameter-default" && placement.member.beforeBase ? { kind: "pre-base-default" } : null);
+      : placement?.member.kind === "placed-initializer" && placement.member.beforeBase ? { kind: "pre-base-default" } : null);
   }
 
   const initializers = new Map<Candidate, boolean>();
@@ -875,7 +883,7 @@ function orderedConstructor(entry: CsharpConstructorDeclaration, saved: readonly
 
 function method(candidate: Candidate, plan: LocalPlan, access: "public" | "internal" | "protected" | "private"): CsharpTypeMember {
   const modifiers: CsharpModifier[] = [access];
-  if (candidate.placement === null || candidate.placement.member.kind === "parameter-default" && candidate.placement.member.beforeBase)
+  if (candidate.placement === null || candidate.placement.member.kind === "placed-initializer" && candidate.placement.member.beforeBase)
     modifiers.push("static");
   if (plan.unsafe) modifiers.push("unsafe");
   if (candidate.placement?.member.kind === "constructor") return {

@@ -35,7 +35,8 @@ export type AuthoredClassCallable = { readonly body: NonNullable<Method["tsonic"
 
 export type ClassEntry = { readonly owner: AuthoredClass; readonly member: AuthoredClassCallable |
   { readonly kind: "initializer"; readonly field: AuthoredClassField } |
-  { readonly kind: "parameter-default"; readonly name: string; readonly access: "private"; readonly beforeBase: boolean } |
+  { readonly kind: "placed-initializer"; readonly name: string; readonly access: "private"; readonly beforeBase: boolean;
+    readonly callable: Definition; readonly parameters: ParameterScope } |
   { readonly kind: "bound-closure"; readonly name: string; readonly access: "private" } };
 
 export interface AuthoredPropertyArm {
@@ -69,7 +70,7 @@ export interface AuthoredClass {
   readonly originalName: string;
   readonly origin: Class["origin"];
   readonly constructorFormals: ReadonlySet<string>;
-  readonly parameterDefaults: ReadonlyMap<Definition, { readonly body: NonNullable<Field["tsonic"]["initializer"]>; readonly beforeBase: boolean }>;
+  readonly parameterDefaults: ReadonlyMap<Definition, { readonly body: NonNullable<Field["tsonic"]["initializer"]>; readonly callable: Definition; readonly beforeBase: boolean }>;
   readonly memberNames: ReadonlyMap<string, Definition | null>;
   readonly name: string;
   readonly type: CsharpTypeNode;
@@ -109,7 +110,7 @@ function selectedClass(declaration: Class, originalName: string, parameters: Par
   const callables = new Map<Definition, AuthoredClassCallable>();
   const memberNames = new Map<string, Definition | null>();
   const constructorFormals = new Set<string>();
-  const parameterDefaults = new Map<Definition, { readonly body: NonNullable<Field["tsonic"]["initializer"]>; readonly beforeBase: boolean }>();
+  const parameterDefaults = new Map<Definition, { readonly body: NonNullable<Field["tsonic"]["initializer"]>; readonly callable: Definition; readonly beforeBase: boolean }>();
   let explicitConstructor = false;
   for (const member of declaration.members.nodes) {
     if (member.kind === "SemicolonClassElement") continue;
@@ -127,7 +128,7 @@ function selectedClass(declaration: Class, originalName: string, parameters: Par
     }
     if ("parameters" in member && "body" in member && member.body !== null) for (const parameter of member.parameters.nodes) {
       if (parameter.tsonic.initializer !== null) parameterDefaults.set(parameter.tsonic.declaration,
-        { body: parameter.tsonic.initializer, beforeBase: member.kind === "Constructor" && base !== null });
+        { body: parameter.tsonic.initializer, callable: member.tsonic.definition, beforeBase: member.kind === "Constructor" && base !== null });
     }
     if (member.kind === "Constructor") {
       if (member.body === null) continue;
