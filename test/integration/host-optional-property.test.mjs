@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { compileReflectedSource, runNative } from "../helpers/native-source-package.mjs";
+
+test("optional interface properties carry absence through the selected native accessor", async () => {
+  const source = `
+import type { int } from "@tsonic/csharp/types.js";
+interface Model { readonly label?:string; flag?:boolean; count?:int; }
+export function keep(input:Model):Model { return input; }
+export function label(input:Model):string { return input.label ?? "none"; }
+export function write(input:Model, flag:boolean):void { input.flag = flag; }
+`;
+  const result = await compileReflectedSource(source, ["keep", "label", "write"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var cell = new Cell();
+Model same = Module.keep(cell);
+var absent = Module.label(same);
+cell.Text = "";
+var empty = Module.label(same);
+cell.Text = "present";
+var present = Module.label(same);
+Module.write(same, false);
+bool? stored = same.flag;
+int? count = same.count;
+cell.Throws = true;
+try { Module.label(same); } catch (System.ArgumentException) { cell.Trace += "!"; }
+System.Console.Write($"{object.ReferenceEquals(cell, same)}:{absent}:{empty.Length}:{present}:{stored}:{count.HasValue}:{cell.Trace}");
+sealed class Cell : Model {
+  public string? Text;
+  public bool Throws;
+  public string Trace = "";
+  public string? label { get { Trace += "G"; if (Throws) throw new System.ArgumentException(); return Text; } }
+  private bool? stored;
+  public bool? flag { get => stored; set { Trace += "S"; stored = value; } }
+  public int? count { get; set; }
+}`, { nullable: true }), "True:none:0:present:False:False:GGGSG!");
+  const invalid = "interface Model { readonly label?:Missing; } export function keep(input:Model):Model {return input;}";
+  const refused = await compileReflectedSource(invalid, ["keep"], () => assert.fail("An invalid property annotation reached emission."));
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(refused.diagnostics.map(row => [row.code.rendered, row.site.origin.start]), [["TS2304", invalid.indexOf("Missing")]]);
+});

@@ -199,7 +199,8 @@ function selectedInterface(program: HostProgram, declaration: Interface, origina
   for (const member of declaration.members.nodes) {
     if (member.kind !== "MethodSignature" && member.kind !== "PropertySignature"
       || member.kind === "MethodSignature" && member.typeParameters !== null || member.name.kind !== "Identifier"
-      || member.postfixToken !== null || member.tsonic.attributes.length !== 0) return null;
+      || member.postfixToken !== null && (member.kind !== "PropertySignature" || member.postfixToken.kind !== "QuestionToken")
+      || member.tsonic.attributes.length !== 0) return null;
     const name = tryCsharpIdentifier(member.name.text);
     if (name === undefined || members.has(member.tsonic.definition)) return null;
     names.add(name);
