@@ -6,7 +6,6 @@ import type { CsharpArgument, CsharpClassDeclaration, CsharpCompilationUnit, Csh
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
 import type { CsharpTargetBinaryExecutionDriver } from "../../../target-model/types/model.js";
 import type { SelectedSignaturePolicyOf } from "../../../providers/relations/selected-signatures.js";
-import type { DotnetReflectionTypeDataProvider } from "../../../providers/native/reflection/provider.js";
 import { binaryExecutionDriverStatement } from "../program/binary-driver.js";
 import { moduleInitializerMethod } from "../program/module-initializer.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
@@ -198,17 +197,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     receiver: holderOf(module).type,
     name,
   });
-  const checkedReferences = new Set<DotnetReflectionTypeDataProvider>();
-  let referenceFailure: ExtensionDiagnostic | undefined;
-  const admitReferences = (reflection: DotnetReflectionTypeDataProvider) => {
-    if (referenceFailure === undefined && !checkedReferences.has(reflection)) {
-      referenceFailure = reflection.validateReferences();
-      checkedReferences.add(reflection);
-    }
-    return referenceFailure === undefined;
-  };
-  const rejected = (failure: Rejected): ScalarProgramPlan => referenceFailure === undefined
-    ? failure : { kind: "provider-refused", origin: failure.origin, diagnostic: referenceFailure };
+  let providerFailure: ExtensionDiagnostic | undefined;
+  const rejected = (failure: Rejected): ScalarProgramPlan => providerFailure === undefined
+    ? failure : { kind: "provider-refused", origin: failure.origin, diagnostic: providerFailure };
   const emittedClasses = new Map<AuthoredClass, ClassRender>();
   const requiredTypes = new Set<AuthoredNominal>();
   const emitClass = (owner: AuthoredClass): ClassRender => {
@@ -253,7 +244,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       return owner === null ? nativeOf(term)?.type ?? null : appliedTerm(owner, term, scope, nativeOf)?.type ?? null;
     }, scope);
   }
-  const nominal = selectedNativeNominals(index, reflectionOf, admitReferences, (storage, selected) => renderType(storage, closed, selected));
+  const nominal = selectedNativeNominals(index, reflectionOf, (storage, selected) => renderType(storage, closed, selected));
   const tasks = selectedNativeTasks(index.types, ready.values(), storage => renderType(storage, closed, nominal));
   const scopedType = (storage: Storage, scope?: Scope) => scope === undefined || scope.size === 0
     ? tasks.type(storage) : renderType(storage, scope, nominal);
@@ -278,7 +269,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   }
   const native = selectedNativeMembers(index, reflectionOf, directSignatureOf, nominal, {
     newName: () => available("native", used), qualify: member,
-  }, admitReferences, diagnostic => { referenceFailure ??= diagnostic; });
+  }, diagnostic => { providerFailure ??= diagnostic; });
   const candidates = new Map<string, ReadonlyMap<number, Candidate>>();
   for (const [identity, body] of ready) {
     const exterior = exposed.get(identity);

@@ -5160,6 +5160,28 @@ test("the selected JS surface returns a relocatable native runtime dependency gr
     assert.equal(existsSync(resolve(emitted, "bin/Debug/net10.0", assembly + ".dll")), true);
 });
 
+test("the pack's own starter source and settings build and run without an authored Main", async () => {
+  const { createCsharpStarterProject } = await import("../../dist/descriptor/csharp-starter-project.js");
+  const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
+  const { analysisLimits } = await import(fixtureFiles("front/analysis-input.mjs"));
+  const fixture = await loadFrontFixture();
+  const starter = createCsharpStarterProject({ projectName: "hello-csharp" });
+  const sourceFiles = Object.fromEntries(starter.files.map(file => [relative("src", file.path), file.contents]));
+  const options = { kind: "record", fields: Object.entries(starter.target.options) };
+  const result = await compileCsharpSession({
+    limits: analysisLimits(), selection: nativeSelection(options),
+    targetModule: fixture.packageOf(csharpPackageRoot), capabilityModules: [],
+  }, selectedPaths, () => fixture.captureProject({ sourceFiles, libraries: [], providerPackages: [csharpPackageInput()] }), emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const directory = mkdtempSync(resolve(repoRoot, ".temp/starter-executable-"));
+  writeReturnedArtifacts(directory, result.value.artifacts);
+  const project = result.value.artifacts.find(artifact => artifact.kind === "project" && artifact.path === "HelloCsharp.csproj");
+  assert.ok(project);
+  const output = execFileSync("dotnet", ["run", "--project", project.path, "--configuration", "Release", "--disable-build-servers"],
+    { cwd: directory, encoding: "utf8", env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" } }).trim();
+  assert.equal(output, "Hello from hello-csharp!");
+});
+
 test("a generated executable starts the selected module schedule, not an authored Main", async () => {
   const source = `
 import { step } from "./dependency.js";

@@ -1,5 +1,6 @@
 import { hostDiagnosticCode } from "@tsonic/host";
 import type { PluginLoadRequest, PreparedTargetPack, PreparedTargetSession, Result, SelectedTarget, TargetHandoff } from "@tsonic/host";
+import type { ExtensionDiagnostic } from "@tsonic/tsts";
 import { loadCsharpProviderPackages, selectedProviderInputs } from "../compilation/capability-inputs.js";
 import type { SelectedProviderPackage } from "../compilation/capability-inputs.js";
 import { resolve } from "node:path";
@@ -39,6 +40,16 @@ function csharpDiagnostic(code: string, message: string, origin: SelectedSourceO
 
 function refuseCsharp(code: string, message: string, origin: SelectedSourceOrigin): Extract<Result<never>, { readonly kind: "refused" }> {
   return { kind: "refused", diagnostics: [csharpDiagnostic(code, message, origin)] };
+}
+
+function providerDiagnostic(diagnostic: ExtensionDiagnostic, origin: SelectedSourceOrigin): Result<never>["diagnostics"][number] {
+  return {
+    code: { kind: "extension", number: diagnostic.numericCode, extensionCode: diagnostic.extensionCode,
+      rendered: diagnostic.publicCode ?? `TSEXT${diagnostic.numericCode}` },
+    severity: diagnostic.category, site: origin === null ? { kind: "none" } : { kind: "source", origin },
+    source: diagnostic.extensionId, evidence: diagnostic.evidence?.map(entry => entry.message) ?? [], message: diagnostic.message,
+    arguments: [], related: [], fix: null,
+  };
 }
 
 interface CsharpSessionPaths {
@@ -122,31 +133,33 @@ function withSelectedCsharpTarget<Value>(modules: CsharpSourceModules, packages:
   }
   if (checker.kind === "refused") return checker;
   const { extensions, declarationProviders, semanticModules, requiredProviderModules } = checker.value;
-  const reflectionOf = selectedReflectionOf([reflection, ...external.map(row => row.provider)]);
+  const providers = [reflection, ...external.map(row => row.provider)];
+  const reflectionOf = selectedReflectionOf(providers);
+  function changedReferences(): Extract<Result<never>, { readonly kind: "refused" }> | undefined {
+    for (const provider of providers) {
+      const diagnostic = provider.validateReferences();
+      if (diagnostic !== undefined) return { kind: "refused", diagnostics: [providerDiagnostic(diagnostic, null)] };
+    }
+    return undefined;
+  }
   const addressWidth = configuration.project.kind === "generated" ? csharpProjectAddressWidth(classified.value.properties) : null;
   let closed = false;
   const handoff: TargetHandoff = (program, configured) => {
     if (closed) return refuseCsharp(invalidOption, "The C# session is closed.", null);
     if (configured !== options) return refuseCsharp(invalidOption, "The handoff options do not belong to this C# session.", null);
+    const changed = changedReferences();
+    if (changed !== undefined) return changed;
     const plan = planScalarProgram(program, reflectionOf, inputs.value.directSignatureOf, namespace, addressWidth,
       configuration.project.kind === "user-owned" ? { kind: "user-owned" } : configuration.outputType === "Exe"
         ? { kind: "generated-executable", driver: inputs.value.target.binaryExecutionDriver } : { kind: "generated-library" });
     if (plan.kind === "unsupported") return refuseCsharp(unsupported, `C# scalar emission does not support ${plan.operation}.`, plan.origin);
-    if (plan.kind === "provider-refused") {
-      const { diagnostic, origin } = plan;
-      return { kind: "refused", diagnostics: [{
-        code: { kind: "extension", number: diagnostic.numericCode, extensionCode: diagnostic.extensionCode,
-          rendered: diagnostic.publicCode ?? `TSEXT${diagnostic.numericCode}` },
-        severity: diagnostic.category, site: { kind: "source", origin }, source: diagnostic.extensionId,
-        evidence: diagnostic.evidence?.map(entry => entry.message) ?? [], message: diagnostic.message,
-        arguments: [], related: [], fix: null,
-      }] };
-    }
+    if (plan.kind === "provider-refused") return { kind: "refused", diagnostics: [providerDiagnostic(plan.diagnostic, plan.origin)] };
     const startupObject = plan.startupType === null ? null : configuration.namespace === undefined
       ? plan.startupType : `${configuration.namespace}.${plan.startupType}`;
     const sources = [{ path: "Module.cs", unit: plan.syntax }];
     const project = planCsharpProject({ configuration, project: classified.value }, startupObject === null ? {} : { startupObject });
-    return { kind: "ok", value: materializeCsharpOutputPlan({ sources, project, runtimeArtifacts: inputs.value.artifacts }), diagnostics: [] };
+    const value = materializeCsharpOutputPlan({ sources, project, runtimeArtifacts: inputs.value.artifacts });
+    return changedReferences() ?? { kind: "ok", value, diagnostics: [] };
   };
   try {
     return use({ handoff, supplySource: () => closed ? refuseCsharp(invalidOption, "The C# session is closed.", null)

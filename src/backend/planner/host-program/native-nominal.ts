@@ -1,6 +1,5 @@
 import type { HostProgram } from "@tsonic/host";
 import type { ReflectionOf } from "../../../compilation/reflection-inputs.js";
-import type { DotnetReflectionTypeDataProvider } from "../../../providers/native/reflection/provider.js";
 import type { TargetTypeRef } from "../../../target-model/types/model.js";
 import { csharpTargetBindingFact } from "../../../target-model/types/model.js";
 import type { CsharpTypeNode } from "../../target-ast/roslyn/index.js";
@@ -22,7 +21,7 @@ export type SelectedNominalOf = (term: Nominal) => SelectedNominal | null;
 type NativeArgumentMatch = (source: SourceType, native: TargetTypeRef) => boolean;
 
 export function selectedNativeNominals(index: Index, reflectionOf: ReflectionOf,
-  admitReferences: (provider: DotnetReflectionTypeDataProvider) => boolean, render: (type: SourceType, nominal: SelectedNominalOf) => CsharpTypeNode | null): SelectedNominalOf {
+  render: (type: SourceType, nominal: SelectedNominalOf) => CsharpTypeNode | null): SelectedNominalOf {
   if (index.nativeNominals.length === 0) return () => null;
   const declarations = new Map<Row["definition"], Row | null>();
   for (const row of index.nativeNominals) declarations.set(row.definition, declarations.has(row.definition) ? null : row);
@@ -39,7 +38,7 @@ export function selectedNativeNominals(index: Index, reflectionOf: ReflectionOf,
     if (binding === undefined || (row.holding === "in-place" ? binding.kind !== "struct" : binding.kind !== "class" && binding.kind !== "interface")) return null;
     const physical = binding.csharpType;
     if (physical?.kind !== "target-named" || physical.id !== binding.id || (binding.typeParameters?.length ?? 0) !== term.arguments.length
-      || (physical.typeArguments?.length ?? 0) !== term.arguments.length || !admitReferences(provider)) return null;
+      || (physical.typeArguments?.length ?? 0) !== term.arguments.length) return null;
     prepared.set(term, null);
     const arguments_: CsharpTypeNode[] = [];
     for (const [position, argument] of term.arguments.entries()) {

@@ -120,7 +120,7 @@ function matchesNativeValue(index: Index, source: Type, native: TargetTypeRef, r
 
 export function selectedNativeMembers(index: Index, reflectionOf: ReflectionOf,
   directSignatureOf: SelectedSignaturePolicyOf, nominal: SelectedNominalOf, scope: ForwardingScope,
-  admitReferences: (provider: DotnetReflectionTypeDataProvider) => boolean, reject: (diagnostic: ExtensionDiagnostic) => void): NativeMembers {
+  reject: (diagnostic: ExtensionDiagnostic) => void): NativeMembers {
   const byDeclaration = new Map<Candidate["definition"], Map<string, Candidate | null>>();
   for (const record of index.signatures) {
     if (record.kind !== "api-signature" || record.provider === null || record.bindings.kind !== "instantiated") continue;
@@ -146,8 +146,7 @@ export function selectedNativeMembers(index: Index, reflectionOf: ReflectionOf,
     const matches = nativeValueMatch(index, reflection, nominal, bindings);
     const declaring = instance === null ? member.declaringType.kind === "target-named" && member.declaringType.id === projection.targetBinding.id
       : matchesNativeNominal(instance, member.declaringType, matches);
-    return declaring && matches(storage, member.returnType)
-      && admitReferences(reflection) ? member : null;
+    return declaring && matches(storage, member.returnType) ? member : null;
   }
   return {
     forwarders: () => methods.values(),
@@ -261,8 +260,7 @@ export function selectedNativeMembers(index: Index, reflectionOf: ReflectionOf,
           invocationTypeParameters: relation.invocationTypeParameters, selectedTypeParameterCount: relation.selectedTypeParameterCount,
         }, arguments_, undefined, nominal, forward, targetSlots);
       }
-      const selected = selectedNativeCallee(index, body, call, decision, identity, reflection, nominal, receiver, forward);
-      return selected !== null && admitReferences(reflection) ? selected : null;
+      return selectedNativeCallee(index, body, call, decision, identity, reflection, nominal, receiver, forward);
     },
   };
 }
