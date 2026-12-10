@@ -1,5 +1,5 @@
 import type { HostProgram, MirOperand } from "@tsonic/host";
-import { fixedFormalCount, optionalValueDomainOf } from "@tsonic/host";
+import { fixedFormalCount, nativeStringUnionBaseOf, optionalValueDomainOf } from "@tsonic/host";
 import { parseFiniteNumberLiteral } from "../../../target-model/syntax/literal-values.js";
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
 import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
@@ -137,6 +137,7 @@ function scalarTypeSpelling(types: Types, type: Type): string | null {
     term = base;
   }
   if (term?.kind === "string") return "string";
+  if (term?.kind === "union" && typeof nativeStringUnionBaseOf(term, null, id => types.terms[id], () => true) === "number") return "string";
   if (term?.kind !== "primitive") return null;
   const render = csharpSourcePrimitiveCsharpRender(term.primitive);
   return render.kind === "predefined" ? render.name : null;
@@ -585,7 +586,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
         || source.value.kind === "string" && types.terms[carrier]?.kind === "string"
         || source.value.kind === "number" && scalarTypeSpelling(types, carrier) === "double");
     const sameCarrier = embedding.conversion === "literal-fit" && literalFitsCarrier(to)
-      || embedding.conversion === "nominal-reference-view"
+      || embedding.conversion === "string-reference-view" || embedding.conversion === "nominal-reference-view"
       || embedding.conversion === "callable" && source?.kind === "callable" && types.terms[target ?? to]?.kind === "callable"
       || target !== null && (embedding.conversion === "absence" && absenceType(types, from)
         || embedding.conversion === "union-injection" && (from === target || literalFitsCarrier(target)));
