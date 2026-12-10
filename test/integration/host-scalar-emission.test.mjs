@@ -2709,6 +2709,32 @@ test("an unwritten generic number binds its supplied native value, not the check
   `), "9007199254740993:-42:0.25:42:42:43:2");
 });
 
+test("selected numeric singleton calls retain their native ABI and execute at the original site", async () => {
+  const result = await compileReflectedSource(`
+    let seen = false;
+    function exact():42 {seen=!seen;return 42;}
+    function identity<T>(value:T):T {return value;}
+    function constrained<T extends number>(value:T):T {return value;}
+    export function observed():boolean {return seen;}
+    export function saved(){const value=exact();return identity((value));}
+    export function nested(){return identity(exact());}
+    export function written(){return identity<42>(42);}
+    export function bounded(){return constrained(42);}
+    export function fromFormal(value:42){return (value);}
+  `, ["observed", "saved", "nested", "written", "bounded", "fromFormal"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+    System.Func<double> saved = Module.saved, nested = Module.nested, written = Module.written, bounded = Module.bounded;
+    System.Func<double, double> formal = Module.fromFormal;
+    System.Console.Write($"{Module.observed()}:{saved()}:{Module.observed()}:{nested()}:{Module.observed()}:{written()}:{bounded()}:{formal(42)}");
+  `), "False:42:True:42:False:42:42:42");
+  const wrong = await compileReflectedSource("function identity<T>(value:T):T{return value;} export function wrong(){return identity<41>(42);}",
+    ["wrong"], () => assert.fail("A different singleton must not reach C# emission"));
+  assert.equal(wrong.kind, "refused");
+  assert.deepEqual(wrong.diagnostics.map(row => row.code.rendered), ["TS2345"]);
+});
+
 test("conditional expressions place only the chosen arm in their common native scalar result", async () => {
   const result = await compileReflectedSource(`
     let called: boolean = false;
