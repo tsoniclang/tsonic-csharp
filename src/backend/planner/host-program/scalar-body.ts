@@ -67,7 +67,7 @@ export type ScalarCallTarget =
   | { readonly kind: "invoke"; readonly member: CsharpExpression; readonly defaults?: readonly CsharpArgument[];
       readonly argumentNames?: readonly string[] }
   | { readonly kind: "construct"; readonly type: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
-  | { readonly kind: "base-invoke"; readonly name: string }
+  | { readonly kind: "base-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[] }
   | { readonly kind: "pre-base-default"; readonly member: CsharpExpression }
   | { readonly kind: "receiver-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[];
       readonly declaringReceiver?: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
@@ -776,7 +776,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
             kind: "SimpleMemberAccessExpression", name: target.name,
             receiver: target.kind === "base-invoke" || target.declaringReceiver === undefined ? receiver
               : { kind: "ParenthesizedExpression", expression: { kind: "CastExpression", type: target.declaringReceiver, expression: receiver } },
-            ...(target.kind === "base-invoke" || target.typeArguments.length === 0 ? {} : { typeArguments: target.typeArguments }),
+            ...(target.typeArguments.length === 0 ? {} : { typeArguments: target.typeArguments }),
           } };
         } else if (target.kind === "member") {
           if ((end.receiver === null) !== (target.receiver !== null)) return refuse(end.origin, "native member receiver");
@@ -1147,8 +1147,7 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
   if (initializerField !== null && (names.receiver === null || asynchronous || constructor || entry.provided !== 0
     || signature.parameters.length !== 0 || body.tryRegions.length !== 0))
     return refuse(header.origin, "authored field initializer entry");
-  if (entry.provided > fixed ||
-    !constructor && (signature.typeParameters.length !== 0 || signature.kind !== "call") || signature.receiver !== null)
+  if (entry.provided > fixed || !constructor && signature.kind !== "call" || signature.receiver !== null)
     return refuse(header.origin, "scalar call signature");
   const declaredResult = constructor ? body.result : signature.result;
   const result = names.type(declaredResult);

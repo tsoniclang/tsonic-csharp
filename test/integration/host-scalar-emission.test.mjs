@@ -2625,6 +2625,50 @@ Base<long> supplied = new Box<long>(long.MaxValue,long.MinValue);
 System.Console.Write($"{omitted.cell}:{supplied.cell}");`), "9223372036854775807:-9223372036854775808");
 });
 
+test("an open method preserves its own type argument independently of the enclosing class", async () => {
+  const result = await compileReflectedSource(`
+    export class Box<T>{
+      value<U>(first:T,second:U):U{return second;}
+      through<V>(first:T,second:V):V{return this.value<V>(first,second);}
+    }
+    export function expose(box:Box<boolean>):Box<boolean>{return box;}
+    export function run():boolean{const box=new Box<boolean>();return box.value<boolean>(false,true);}
+  `, ["expose", "run"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var box=new Box<string>();
+long integer=box.through<long>("first",long.MaxValue);
+string reference=box.value<string>("left","right");
+System.Console.Write($"{integer}:{reference}:{Module.run()}");`), "9223372036854775807:right:True");
+});
+
+test("a virtual generic method and its lexical base use the same object and different implementations", async () => {
+  const result = await compileReflectedSource(`
+    export class Base<T>{value<U>(first:T,second:U,other:U):U{return second;}}
+    export class Box<T> extends Base<T>{
+      value<U>(first:T,second:U,other:U):U{return other;}
+      original<U>(first:T,second:U,other:U):U{return super.value<U>(first,second,other);}
+    }
+    export function expose(value:Box<boolean>):Box<boolean>{return value;}
+  `, ["expose"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.equal(runNative(result.value.artifacts.find(row => row.path === "Module.cs"), `
+var box=new Box<string>();
+Base<string> parent=box;
+System.Console.Write($"{parent.value<long>("x",1,2)}:{box.original<long>("x",1,2)}");`), "2:1");
+});
+
+test("a non-generic class publishes its uncalled generic method for the native caller", async () => {
+  const result = await compileReflectedSource(`
+    export class Box{value<U>(item:U):U{return item;}}
+    export function expose(value:Box):Box{return value;}
+  `, ["expose"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.equal(runNative(result.value.artifacts.find(row => row.path === "Module.cs"),
+    "System.Console.Write(new Box().value<long>(long.MaxValue));"), "9223372036854775807");
+});
+
 test("an exposed generic class retains its uncalled members and distinct equal-applied binders", async () => {
   const result = await compileReflectedSource(`
     export class Pair<Left,Right> {

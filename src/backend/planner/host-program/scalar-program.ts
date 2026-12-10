@@ -33,6 +33,18 @@ type Term = HostProgram["index"]["types"]["terms"][number];
 type Nominal = Extract<Term, { readonly kind: "declared" }>;
 type LocalPlan = Extract<ScalarBodyPlan, { readonly kind: "complete" }>;
 type Rejected = Extract<ScalarBodyPlan, { readonly kind: "unsupported" }>;
+function matchesMethodParameters(body: Body, signature: HostProgram["index"]["types"]["signatures"][number],
+  parameters: ReadonlyMap<Definition, CsharpTypeNode>): boolean {
+  if (parameters.size !== signature.typeParameters.length) return false;
+  let position = 0;
+  for (const parameter of parameters.keys()) {
+    const binding = body.tir.lexicalBindings.methodBindings[position];
+    if (body.kind !== "declaration" || binding?.kind !== "rigid" || binding.parameter !== parameter
+      || signature.typeParameters[position]?.declaration !== parameter) return false;
+    ++position;
+  }
+  return true;
+}
 interface ClassRender {
   readonly members: CsharpTypeMember[];
   continuations: CsharpConstructorDeclaration[] | null;
@@ -330,11 +342,26 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   function bodyOf({ body, entry, placement }: Candidate): ScalarBodyPlan | NativeFieldInitializer {
     const owner = body.kind === "declaration" ? placement?.owner : undefined;
     const openReceiver = owner === undefined ? null : applyNominal(owner, parameter => owner.parameters.get(parameter) ?? null);
+    const methodParameters = placement?.member.kind === "method" ? placement.member.parameters : closed;
+    const scope = methodParameters.size === 0 ? openReceiver?.arguments : new Map([...(openReceiver?.arguments ?? []), ...methodParameters]);
     const lexicalReceiver = (storage: Storage) => {
       const term = index.types.terms[storage];
       return openReceiver !== null && term?.kind === "self" && classes.get(term.owner) === openReceiver.owner ? openReceiver : null;
     };
-    const locationType = (storage: Storage) => lexicalReceiver(storage)?.type ?? scopedType(storage, openReceiver?.arguments);
+    const locationType = (storage: Storage) => lexicalReceiver(storage)?.type ?? scopedType(storage, scope);
+    const callTypeArguments = (member: Extract<ClassEntry["member"], { kind: "method" }>,
+      bindings: Extract<Body["instance"]["bindings"], { kind: "instantiated" }>["bindings"]) => {
+      if (member.parameters.size !== bindings.methodBindings.length) return null;
+      const arguments_: CsharpTypeNode[] = [];
+      for (const parameter of member.parameters.keys()) {
+        const binding = bindings.methodBindings[arguments_.length];
+        if (binding?.parameter !== parameter) return null;
+        const type = binding.kind === "bound" ? locationType(binding.type) : scope?.get(parameter);
+        if (type == null) return null;
+        arguments_.push(type);
+      }
+      return arguments_;
+    };
     const receiverOwner = (storage: Storage) => lexicalReceiver(storage)?.owner ?? declaredNominal(index.types.terms[storage]);
     const signature = index.types.signatures[body.tir.signature];
     const header = body.mir.blocks[0];
@@ -343,7 +370,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     if (constructor) {
       const failure = constructorSignatureFailure(body, signature, index.types, openReceiver);
       if (failure !== null) return { kind: "unsupported", operation: failure, origin: header.origin };
-    }
+    } else if (!matchesMethodParameters(body, signature, methodParameters))
+      return { kind: "unsupported", operation: "the declaring method type parameters", origin: header.origin };
     const derived = placement?.member.kind === "constructor" && placement.owner.base !== null;
     const omission = derived && entry.provided < fixedFormalCount(signature);
     const base = derived && !omission ? construction.base(placement.owner, body, entry) : null;
@@ -409,7 +437,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           }
           const declaring = owner === null ? null : declaringClass(owner, candidate => candidate.callables.has(declaration));
           const selected = declaring?.callables.get(declaration);
-          return selected?.kind === "method" ? { kind: "receiver-invoke", name: selected.name, typeArguments: [] } : null;
+          if (selected?.kind !== "method") return null;
+          const typeArguments = callTypeArguments(selected, actual.slot.decision.bindings);
+          return typeArguments === null ? null : { kind: "receiver-invoke", name: selected.name, typeArguments };
         }
         if (actual.kind === "accessor") {
           const place = call.receiver?.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
@@ -460,7 +490,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           if (target?.member.kind !== "method" || owner == null || receiver?.base.kind !== "local"
             || body.mir.locals[receiver.base.local]?.role.kind !== "receiver" || receiver.storage !== body.tir.classReceiver?.storage
             || declaringClass(owner, candidate => candidate.callables.get(endpoint.declaration)?.body === instance.body) !== target.owner) return null;
-          return { kind: "base-invoke", name: target.member.name };
+          const typeArguments = callTypeArguments(target.member, actual.resolution.decision.implementationBindings);
+          return typeArguments === null ? null : { kind: "base-invoke", name: target.member.name, typeArguments };
         }
         const selected = entryOf(instance, provided);
         return selected === null ? null : { kind: "invoke", member: selected };
@@ -538,7 +569,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     }
     for (const row of renderEntries()) {
       if (row.placement !== null && row.body.kind !== "declaration"
-        && (row.placement.owner.parameters.size !== 0 || openMembers.has(row.body.instance.body))) {
+        && (row.placement.owner.parameters.size !== 0 || row.placement.member.kind === "method" && row.placement.member.parameters.size !== 0
+          || openMembers.has(row.body.instance.body))) {
         const open = openMembers.get(row.body.instance.body);
         if (open === undefined || open.tir.owner !== row.body.tir.owner || candidateOf(open.instance, row.entry.provided)?.placement?.owner !== row.placement.owner)
           return declined("an open implementation for the selected generic member", row.body.mir.blocks[0]?.origin);
@@ -659,7 +691,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const base = owner.base === null ? null : classes.get(owner.base.definition);
     const baseApplication = base == null || owner.base === null ? null : appliedTerm(base, owner.base, scope, nominal);
     if (owner.base !== null && baseApplication === null) return declined("authored native base declaration");
-    if (owner.parameters.size !== 0) for (const [definition, callable] of owner.callables) {
+    for (const [definition, callable] of owner.callables) {
+      if (owner.parameters.size === 0 && (callable.kind !== "method" || callable.parameters.size === 0)) continue;
       if (callable.body === null || openMembers.get(callable.body)?.tir.owner !== definition)
         return declined("an open implementation for the declared generic member", owner.origin);
     }
@@ -816,6 +849,8 @@ function method(candidate: Candidate, plan: LocalPlan, access: "public" | "inter
   if (plan.async !== "none") modifiers.push("async");
   return { kind: "MethodDeclaration", name: candidate.name,
     modifiers,
+    ...(candidate.placement?.member.kind === "method" && candidate.placement.member.parameters.size !== 0
+      ? { typeParameters: Array.from(candidate.placement.member.parameters.values(), ({ name }) => ({ name })) } : {}),
     ...(plan.async === "without-await" ? { asyncWithoutAwait: true } : {}),
     returnType: plan.returnType, parameters: plan.parameters, body: plan.block };
 }

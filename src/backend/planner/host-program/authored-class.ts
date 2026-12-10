@@ -30,7 +30,8 @@ export interface AuthoredClassField {
 
 export type AuthoredClassCallable = { readonly body: NonNullable<Method["tsonic"]["template"]>["body"] | null } & (
   | { readonly kind: "constructor"; readonly access: Access }
-  | { readonly kind: "method" | "getter" | "setter"; readonly name: string; readonly access: Access });
+  | { readonly kind: "method"; readonly name: string; readonly access: Access; readonly parameters: ParameterScope }
+  | { readonly kind: "getter" | "setter"; readonly name: string; readonly access: Access });
 
 export type ClassEntry = { readonly owner: AuthoredClass; readonly member: AuthoredClassCallable |
   { readonly kind: "initializer"; readonly field: AuthoredClassField } |
@@ -145,14 +146,19 @@ function selectedClass(declaration: Class, originalName: string, parameters: Par
       }
       continue;
     }
-    if (member.kind !== "MethodDeclaration" && member.kind !== "GetAccessor" && member.kind !== "SetAccessor"
-      || member.typeParameters !== null || member.name.kind !== "Identifier") return null;
+    if (member.kind !== "MethodDeclaration" && member.kind !== "GetAccessor" && member.kind !== "SetAccessor" || member.name.kind !== "Identifier") return null;
     if (member.body === null) continue;
     const method = tryCsharpIdentifier(member.name.text);
     if (method === undefined) return null;
-    callables.set(member.tsonic.definition, { kind: member.kind === "MethodDeclaration" ? "method" : member.kind === "GetAccessor" ? "getter" : "setter",
-      body: member.tsonic.template?.body ?? null,
-      name: method, access: access(member) });
+    const common = { body: member.tsonic.template?.body ?? null, name: method, access: access(member) };
+    if (member.kind === "MethodDeclaration") {
+      const binders = declarationParameters(member);
+      if (binders === null) return null;
+      callables.set(member.tsonic.definition, { ...common, kind: "method", parameters: binders });
+    } else {
+      if (member.typeParameters !== null) return null;
+      callables.set(member.tsonic.definition, { ...common, kind: member.kind === "GetAccessor" ? "getter" : "setter" });
+    }
     memberNames.set(method, member.tsonic.definition);
   }
   const name = allocate(originalName, memberNames);
@@ -160,9 +166,12 @@ function selectedClass(declaration: Class, originalName: string, parameters: Par
   return { kind: "class", name, memberNames, originalName, origin: declaration.origin, type: qualify(name), parameters, base, interfaces, fields, callables, explicitConstructor, constructorFormals, parameterDefaults };
 }
 
-function nominalParameters(declaration: Class | Interface): ParameterScope | null {
+const noParameters: ParameterScope = new Map();
+
+function declarationParameters(declaration: Class | Interface | Method): ParameterScope | null {
+  if (declaration.typeParameters === null) return declaration.tsonic.parameters.length === 0 ? noParameters : null;
   const parameters = new Map<Definition, ParameterName>();
-  for (const parameter of declaration.typeParameters?.nodes ?? []) {
+  for (const parameter of declaration.typeParameters.nodes) {
     const selected = parameter.tsonic.parameter;
     const spelling = tryCsharpIdentifier(parameter.name.text);
     if (spelling === undefined || selected.constraint !== null || parameter.modifiers !== null
@@ -212,7 +221,7 @@ export function prepareAuthoredNominals(program: HostProgram, allocate: Allocate
       const declaration = slot.node;
       if (native.has(declaration.tsonic.definition)) continue;
       const original = declaration.name === null ? undefined : tryCsharpIdentifier(declaration.name.text);
-      const parameters = nominalParameters(declaration);
+      const parameters = declarationParameters(declaration);
       if (declaration.kind === "InterfaceDeclaration") {
         interfaces.set(declaration.tsonic.definition, original === undefined || parameters === null
           || interfaces.has(declaration.tsonic.definition) ? null : selectedInterface(program, declaration, original, parameters, allocate, qualify));
