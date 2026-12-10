@@ -2316,6 +2316,36 @@ var d=Module.inherited(false); System.Console.Write($"{Module.take()}:{d.value}:
     "FAB:False:True|FB:True:True|FABD:True:True|FB:False:True");
 });
 
+test("a derived constructor resolves its own omitted entries before fields without exposing unselected overloads", async () => {
+  const source = `
+import { InvalidOperationException } from "@tsonic/dotnet/System.js";
+let trace="";
+function first(value:boolean):boolean {trace=trace+"A"; if (!value) throw new InvalidOperationException(); return !value;}
+function second(value:boolean):boolean {trace=trace+"B"; return !value;}
+function field():boolean {trace=trace+"F"; return false;}
+class Base {constructor(readonly value:boolean){trace=trace+"C";}}
+class Derived extends Base {
+  readonly ready=field();
+  constructor(flag:boolean, readonly a:boolean=first(flag), readonly b:boolean=second(a), readonly extra?:boolean){
+    super(b); trace=trace+"D";
+  }
+}
+class Forward extends Derived {}
+export function short(flag:boolean):Forward {return new Forward(flag);}
+export function supplied(flag:boolean):Derived {return new Derived(flag, flag);}
+export function take():string {const saved=trace; trace=""; return saved;}`;
+  const result = await compileReflectedSource(source, ["short","supplied","take"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var a=Module.short(true);
+System.Console.Write($"{Module.take()}:{a.a}:{a.b}:{a.value}:{a.extra is null}|");
+try { _=Module.short(false); } catch(System.InvalidOperationException) { System.Console.Write(Module.take()+"|"); }
+var b=Module.supplied(false);
+System.Console.Write($"{Module.take()}:{b.a}:{b.value}|{typeof(Derived).GetConstructors().Length}:{typeof(Forward).GetConstructors().Length}");`),
+    "ABFCD:False:True:True:True|A|BFCD:False:True|2:2");
+});
+
 test("an authored native interface dispatches the advertised slot on the supplied reference", async () => {
   const result = await compileReflectedSource(`
 interface Reader { read(flag:boolean):boolean; spare():boolean; }
