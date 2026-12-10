@@ -2551,6 +2551,29 @@ sealed class Native<Value>(Value value) : Box<Value> {public Value get()=>value;
 sealed class Ready : Item {public bool ready()=>true;}`), "True:True:False");
 });
 
+test("generic class heritage keeps open base arguments and closed native allocation types", async () => {
+  const result = await compileReflectedSource(`
+    export interface Named<Item> {value:Item[]|undefined;}
+    export class Base<Element> {value:Element[]|undefined;}
+    export class Middle<T> extends Base<T> implements Named<T> {}
+    export class StringBox extends Middle<string> {}
+    export function words(text:string[]|undefined):Base<string> {const box=new StringBox(); box.value=text; return box;}
+    export function flags(input:boolean[]|undefined):Middle<boolean> {const box=new Middle<boolean>(); box.value=input; return box;}
+    export function nameOf(value:Middle<boolean>):Named<boolean> {return value;}
+  `, ["words", "flags", "nameOf"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+string[] input={"hello"};
+Base<string> words=Module.words(input);
+Middle<bool> flags=Module.flags(new bool[]{true});
+ref bool[]? field=ref flags.value;
+Named<bool> selected=Module.nameOf(flags);
+System.Console.Write($"{words is StringBox}:{object.ReferenceEquals(input,((Named<string>)words).value)}:{object.ReferenceEquals(flags,selected)}:{field?[0]}");
+selected.value=null;
+System.Console.Write($":{field is null}:{Module.flags(null).value is null}");`, { nullable: true }), "True:True:True:True:True:True");
+});
+
 test("a class implements an applied interface property with its original native field", async () => {
   const result = await compileReflectedSource(`
     interface Slot<T> {value:T;}

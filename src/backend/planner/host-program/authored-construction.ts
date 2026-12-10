@@ -1,5 +1,5 @@
 import type { HostProgram, MirOperand } from "@tsonic/host";
-import type { AuthoredClass, ClassEntry } from "./authored-class.js";
+import type { AuthoredClass, ClassEntry, NominalApplication } from "./authored-class.js";
 import { isBaseArgumentStep } from "./scalar-body.js";
 import type { BaseArgumentStep, NativeBasePlacement, ScalarBodyPlan, ScalarClassAllocation } from "./scalar-body.js";
 
@@ -20,7 +20,7 @@ function providedOperands(call: ConstructionCall, provided: number): readonly Mi
 }
 
 export function authoredConstruction(classes: ReadonlyMap<Body["tir"]["owner"], AuthoredClass | null>,
-  classOf: (storage: Body["mir"]["result"]) => AuthoredClass | null,
+  classOf: (storage: Body["mir"]["result"]) => NominalApplication<AuthoredClass> | null,
   placementOf: (instance: Body["instance"], provided: number) => ClassEntry | null | undefined) {
   function fieldPlacements(body: Body, owner: AuthoredClass, cursor: { block: MirBlock["id"]; position: number }, site: MirBlock["terminator"]["tir"],
     receiver: Body["mir"]["places"][number]["id"] | null, prefix: MirBlock["id"] | null): boolean {
@@ -53,14 +53,14 @@ export function authoredConstruction(classes: ReadonlyMap<Body["tir"]["owner"], 
     while (current !== null && remaining-- > 0) {
       if ((current.base === null || !current.explicitConstructor) && !fieldPlacements(body, current, cursor, site, receiver, prefix)) return null;
       if (current.explicitConstructor || current.base === null) return current;
-      current = classes.get(current.base) ?? null;
+      current = classes.get(current.base.definition) ?? null;
     }
     return null;
   };
 
   function base(owner: AuthoredClass, body: Body, entry: Body["mir"]["entries"][number]): NativeBasePlacement | Refused {
     let prefix = body.mir.blocks[entry.block];
-    const expected = owner.base === null ? null : classes.get(owner.base);
+    const expected = owner.base === null ? null : classes.get(owner.base.definition);
     if (expected == null || prefix === undefined)
       return { kind: "unsupported", operation: "authored base constructor placement", origin: owner.origin };
     const argumentSteps: BaseArgumentStep[] = [];
@@ -69,7 +69,7 @@ export function authoredConstruction(classes: ReadonlyMap<Body["tir"]["owner"], 
       if (depth > classes.size) return { kind: "unsupported", operation: "acyclic base placement", origin: owner.origin };
       if (current !== owner && current.explicitConstructor || [...current.fields.values()].some(field => field.initializer !== null)) break;
       if (current.base === null) return { operands: null, next: entry.block, argumentSteps, argumentTail: entry.block, beforeFields: false };
-      current = classes.get(current.base);
+      current = classes.get(current.base.definition);
     }
     while (isBaseArgumentStep(prefix)) {
       const next: MirBlock | undefined = body.mir.blocks[prefix.terminator.next];
@@ -113,8 +113,9 @@ export function authoredConstruction(classes: ReadonlyMap<Body["tir"]["owner"], 
     const allocation = block.terminator;
     if (allocation.kind !== "class-allocate" || allocation.unwind.kind !== "escape" || block.tryPart !== null) return null;
     const location = body.mir.places[allocation.destination];
-    const owner = location === undefined ? null : classOf(location.storage);
-    if (owner === null || location?.base.kind !== "local") return null;
+    const selectedClass = location === undefined ? null : classOf(location.storage);
+    if (selectedClass === null || location?.base.kind !== "local") return null;
+    const owner = selectedClass.owner;
     const cursor = { block: allocation.next, position: 0 };
     const implementation = placedConstructor(owner, body, cursor, allocation.tir, allocation.destination, null);
     if (implementation === null) return null;
@@ -130,14 +131,14 @@ export function authoredConstruction(classes: ReadonlyMap<Body["tir"]["owner"], 
     };
     const written = placement();
     if (!implementation.explicitConstructor)
-      return written === undefined && body.mir.blocks[next] !== undefined ? { type: owner.type, arguments: [], next } : null;
+      return written === undefined && body.mir.blocks[next] !== undefined ? { type: selectedClass.type, arguments: [], next } : null;
     if (written == null || written.call.destination !== null) return null;
     const { call: place, execution } = written;
     const selected = placementOf(execution.instance, execution.provided);
     if (selected?.owner !== implementation || selected.member.kind !== "constructor") return null;
     const operands = providedOperands(place, execution.provided);
     return operands === null || operands.some(operand => operand.kind === "place" && body.mir.places[operand.place]?.base.kind !== "local")
-      ? null : { type: owner.type, arguments: operands, next: place.next };
+      ? null : { type: selectedClass.type, arguments: operands, next: place.next };
   }
   return { allocation, base };
 }
