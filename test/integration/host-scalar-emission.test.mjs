@@ -709,6 +709,59 @@ Console.Write($"{Module.remainder(-5.5, 2)}:{double.IsNaN(Module.remainder(1, 0)
   assert.match(crossed.diagnostics[0].message, /binary operation/u);
 });
 
+test("native interpolation formats before the next call and preserves a lone string", async () => {
+  const source = [
+    'export function text(value:string):string {return `${value}`;}',
+    'export function joined(first:string,next:()=>string):string {return `${first}${next()}`;}',
+    'export function changed(first:string):string {return `${first}:${(first = "new")}`;}',
+    'export function label(value:string, flag:boolean):string {return `λ${value}:{${flag}}`;}',
+    'export function format(first:number, next:()=>string):string {return `${first}:${next()}`;}',
+  ].join("\n");
+  const result = await compileReflectedSource(source, ["text", "joined", "changed", "label", "format"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+using System;
+using System.Globalization;
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+int calls = 0;
+string Change() {
+    ++calls;
+    var changed = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+    changed.NumberFormat.NumberDecimalSeparator = "#";
+    CultureInfo.CurrentCulture = changed;
+    return "end";
+}
+string original = new string('a', 2);
+Console.Write($"{Module.format(1.5, Change)}|{calls}|{Module.label(original, false)}|{object.ReferenceEquals(original, Module.text(original))}|{object.ReferenceEquals(original, Module.joined("", () => original))}|{Module.changed("old")}");`),
+    "1.5:end|1|λaa:{False}|True|True|old:new");
+});
+
+test("native interpolation retains formatting across a real suspension and preserves an operand failure", async () => {
+  const source = [
+    'export async function suspended(first:number, pending:Promise<boolean>):Promise<string> {return `${first}:${await pending}!`;}',
+    'export function lone(read:()=>string):string {return `${read()}`;}',
+    'export function attempt(read:()=>string, later:()=>string):string {try {return `${read()}:${later()}`;} catch {return "caught";}}',
+  ].join("\n");
+  const result = await compileReflectedSource(source, ["suspended", "lone", "attempt"], emitScalarTarget, [], { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+using System;
+using System.Globalization;
+using System.Threading.Tasks;
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+var wait = new TaskCompletionSource<bool>();
+var result = Module.suspended(1.5, wait.Task);
+Console.Write(result.IsCompleted + "|");
+wait.SetResult(false);
+string original = new string('a', 2);
+int calls = 0;
+string Later() { ++calls; return "late"; }
+Console.Write($"{await result}|{object.ReferenceEquals(original, Module.lone(() => original))}|{Module.attempt(() => throw new Exception(), Later)}|{calls}");`),
+    "False|1.5:False!|True|caught|0");
+});
+
 test("selected native string concatenation preserves operand order and the actual unwind", async () => {
   const source = `let reached:boolean = false;
 function first():string { reached = true; return "before"; }

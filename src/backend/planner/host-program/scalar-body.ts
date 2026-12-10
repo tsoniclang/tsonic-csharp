@@ -11,6 +11,8 @@ import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { selectedMemberExpression } from "../types/native-forwarding.js";
 import { assembleNativeBlocks, blockLabel, cleanupLabel, jumpTo, nativeProtectionOf } from "./protected-control.js";
 import type { LocalAccess, NativeProtection } from "./protected-control.js";
+import { emitInterpolation } from "./interpolation.js";
+import type { NativeInterpolation } from "./interpolation.js";
 import type {
   CsharpArgument, CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode, CsharpTypeParameter,
 } from "../../target-ast/roslyn/index.js";
@@ -658,6 +660,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
   const unwinds = (unwind: Call["unwind"]): boolean => protection?.unwinds(block, unwind) ?? unwind.kind === "escape";
   switch (end.kind) {
     case "goto": return transfer(end.target);
+    case "interpolate": return unwinds(end.unwind) ? transfer(end.next) : refuse(end.origin, "native interpolation failure route");
     case "class-allocate": {
       const selected = names.classAllocation(block);
       if (selected === null || !unwinds(end.unwind)) return refuse(end.origin, "authored class allocation and placements");
@@ -1272,7 +1275,9 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
       : { kind: "complete", parameters, typeParameters: names.methodParameters, returnType: result, block: content([]), unsafe, async: "none", initializer };
   }
   let awaiting = false;
-  const statements = new Map<MirBlock["id"], { readonly incomingIndex: MirPlace["id"] | null; readonly emitted: readonly CsharpStatement[] }>();
+  let interpolations: Map<MirBlock["id"], NativeInterpolation<MirBlock["id"]>> | null = null;
+  const statements = new Map<MirBlock["id"], { readonly incomingIndex: MirPlace["id"] | null; readonly emitted: readonly CsharpStatement[];
+    readonly successors: ScalarTransfer["successors"] }>();
   const pending: { readonly id: MirBlock["id"]; readonly indexed: IndexedAccess | null }[] = [{ id: first, indexed: null }];
   for (let work = pending.pop(); work !== undefined; work = pending.pop()) {
     const { id } = work;
@@ -1298,6 +1303,23 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
     const next = protection === null ? body.blocks[id + 1]?.id : protection.next(id);
     const end = scalarEnd(block, body, types, access, protection, next, indexed, initializerField);
     if ("kind" in end) return end;
+    const stage = block.terminator;
+    if (stage.kind === "interpolate") {
+      const fragment = body.constants[stage.stage === "start" ? stage.head : stage.tail]?.value;
+      if (fragment?.kind !== "literal" || fragment.value.kind !== "string") return refuse(stage.origin, "native interpolation text");
+      const position = { next: stage.next, emitted, position: emitted.length, literal: fragment.value.value };
+      if (stage.stage === "start") (interpolations ??= new Map()).set(id, { start: position, parts: new Map() });
+      else {
+        const group = interpolations?.get(stage.start);
+        const value = operandOf(body, types, access, stage.operand);
+        const destination = stage.destination === null ? null : placeOf(body, types, access, stage.destination, "write");
+        if (group === undefined || value === null || stage.destination !== null && destination === null)
+          return refuse(stage.origin, "native interpolation operand or destination");
+        const storage = stage.operand.kind === "place" ? body.places[stage.operand.place]?.storage : body.constants[stage.operand.constant]?.type;
+        const textType = storage !== undefined && scalarTypeSpelling(types, optionalScalar(types, storage) ?? storage) === "string" ? names.type(storage) : null;
+        group.parts.set(id, { ...position, value, destination, textType });
+      }
+    }
     if (block.terminator.kind === "await") awaiting = true;
     if (block.terminator.kind === "invoke") {
       const { kind } = block.terminator.operation.decision.operation;
@@ -1315,13 +1337,27 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
         if (branch.kind === "GotoStatement") targets.add(branch.label);
       }
     }
-    statements.set(id, { incomingIndex, emitted });
+    statements.set(id, { incomingIndex, emitted, successors: end.successors });
     for (const successor of end.successors) pending.push({ id: successor, indexed: end.indexed?.target === successor ? end.indexed.access : null });
     const region = protection?.regionAt(block.id);
     if (region?.handler != null) pending.push({ id: region.handler, indexed: null });
     if (region?.cleanup != null) pending.push({ id: region.cleanup, indexed: null });
   }
   if (awaiting && !asynchronous) return refuse(header.origin, "native await in a synchronous body");
+  if (interpolations !== null) for (const [id, group] of interpolations) {
+    emitInterpolation(group, suffix => generated(`interpolation${id}${suffix}`), variables, () => {
+      if (!awaiting) return false;
+      const pending = [group.start.next];
+      const seen = new Set<MirBlock["id"]>();
+      for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+        if (seen.has(current) || group.parts.get(current)?.destination != null) continue;
+        if (body.blocks[current]?.terminator.kind === "await") return true;
+        seen.add(current);
+        for (const successor of statements.get(current)?.successors ?? []) pending.push(successor);
+      }
+      return false;
+    });
+  }
   const discarded = storage?.discardedNames();
   const statementAt = (block: MirBlock["id"]) => {
     const rows = statements.get(block)?.emitted;
