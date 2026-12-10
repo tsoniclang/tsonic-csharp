@@ -15,7 +15,7 @@ import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../type
 import { planNativeFieldInitializer, planScalarBody, scalarType } from "./scalar-body.js";
 import type { NativeFieldInitializer, ScalarBodyNames, ScalarBodyPlan } from "./scalar-body.js";
 import { authoredConstruction } from "./authored-construction.js";
-import { authoredProperty, exposedNominals, interfaceDeclaration, prepareAuthoredNominals } from "./authored-class.js";
+import { authoredProperty, exposedNominals, implementInterfaceFields, interfaceDeclaration, prepareAuthoredNominals } from "./authored-class.js";
 import { sourceFileModuleClassName } from "../names/module-holder.js";
 import type { AuthoredClass, AuthoredClassField, ClassEntry, AuthoredNominal, AuthoredPropertyArm, NativeDeclaration } from "./authored-class.js";
 import { selectedNativeMembers } from "./native-call.js";
@@ -51,7 +51,7 @@ export type ScalarProgramPlan =
 const identifier = (name: string): CsharpTypeNode => ({ kind: "IdentifierName", name });
 const declined = (operation: string, origin: Origin | null = null): ScalarProgramPlan => ({ kind: "unsupported", operation, origin });
 
-function available(stem: string, used: Set<string>, members: ReadonlySet<string> | null = null): string {
+function available(stem: string, used: Set<string>, members: Pick<ReadonlySet<string>, "has"> | null = null): string {
   let suffix = 0;
   let candidate = stem;
   while (used.has(candidate) || members?.has(candidate) === true) candidate = `${stem}_${++suffix}`;
@@ -324,8 +324,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           const owner = declaredNominal(index.types.terms[actual.slot.carrier]);
           const declaration = actual.slot.decision.advertised.declaration;
           if (owner?.kind === "interface") {
-            const selected = owner.methods.get(declaration);
-            return selected === undefined ? null : { kind: "receiver-invoke", name: selected.name, typeArguments: [] };
+            const selected = owner.members.get(declaration);
+            return selected?.declaration.kind !== "MethodSignature" ? null : { kind: "receiver-invoke", name: selected.name, typeArguments: [] };
           }
           const declaring = owner === null ? null : declaringClass(owner, candidate => candidate.callables.has(declaration));
           const selected = declaring?.callables.get(declaration);
@@ -606,6 +606,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     for (const definition of owner.interfaces) {
       const implementedType = interfaces.get(definition);
       if (implementedType == null) return declined("the selected implemented interface", owner.origin);
+      if (!implementInterfaceFields(implementedType, name => declaringClass(owner, candidate => candidate.name !== name && candidate.memberNames.has(name)),
+        tasks.type, placed)) return declined("the implemented interface property's native storage", owner.origin);
       requiredTypes.add(implementedType);
       implemented.push(implementedType.type);
     }

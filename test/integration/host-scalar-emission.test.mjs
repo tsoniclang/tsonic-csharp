@@ -2388,6 +2388,34 @@ System.Console.Write($"{Module.run(true)}:{Module.run(false)}:{object.ReferenceE
 sealed class Caller : Reader { public bool read(bool flag) => !flag; public bool spare() => false; }`), "True:False:True:False:True");
 });
 
+test("an uncalled interface property is declared without replacing an implementing native field", async () => {
+  const compiled = await compileReflectedSource(`
+interface Slot { value:boolean; readonly tag:string; }
+class Base { constructor(public value:boolean, public readonly tag:string) {} }
+class Cell extends Base implements Slot {}
+class Lens implements Slot {
+  constructor(public held:boolean, public readonly tag:string) {}
+  get value():boolean {return !this.held;}
+  set value(next:boolean) {this.held=!next;}
+}
+export function cell(value:boolean):Cell {return new Cell(value,"cell");}
+export function lens(value:boolean):Lens {return new Lens(value,"lens");}
+export function same(slot:Slot):Slot {return slot;}
+`, ["cell", "lens", "same"], emitScalarTarget);
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const artifact = compiled.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var cell=Module.cell(false);
+ref bool field=ref cell.value;
+Slot first=Module.same(cell);
+first.value=true;
+var lens=Module.lens(true);
+Slot second=Module.same(lens);
+second.value=true;
+System.Console.Write($"{object.ReferenceEquals(first,cell)}:{field}:{first.tag}|{second.value}:{lens.held}:{second.tag}|{typeof(Slot).GetProperty("tag")!.CanWrite}");`),
+    "True:True:cell|True:False:lens|False");
+});
+
 test("a nominal result returns the original object through its native interface", async () => {
   const result = await compileReflectedSource(`
 interface Reader { read():boolean; }

@@ -1,13 +1,13 @@
 import type { HostProgram } from "@tsonic/host";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
-import type { CsharpBlock, CsharpClassDeclaration, CsharpInterfaceDeclaration, CsharpInterfaceMethodDeclaration, CsharpModifier, CsharpParameter, CsharpPropertyDeclaration, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import type { CsharpBlock, CsharpClassDeclaration, CsharpExpression, CsharpInterfaceDeclaration, CsharpInterfaceMember, CsharpModifier, CsharpParameter, CsharpPropertyDeclaration, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 
 type Chapter = Extract<HostProgram["modules"][number]["tree"], { readonly kind: "ready-root" }>;
 type Statement = Extract<Chapter["root"]["statements"]["nodes"][number], { readonly kind: "ready-statement" }>["node"];
 type Class = Extract<Statement, { readonly kind: "ClassDeclaration" }>;
 type Interface = Extract<Statement, { readonly kind: "InterfaceDeclaration" }>;
-type MethodSignature = Extract<Interface["members"]["nodes"][number], { readonly kind: "MethodSignature" }>;
+type InterfaceMember = Extract<Interface["members"]["nodes"][number], { readonly kind: "MethodSignature" | "PropertySignature" }>;
 type Field = Extract<Class["members"]["nodes"][number], { readonly kind: "PropertyDeclaration" }>;
 type Method = Extract<Class["members"]["nodes"][number], { readonly kind: "MethodDeclaration" }>;
 type Nominal = Extract<HostProgram["index"]["types"]["terms"][number], { readonly kind: "declared" }>;
@@ -57,7 +57,7 @@ export function authoredProperty(name: string, getter: AuthoredPropertyArm | und
     ...(setter === undefined ? {} : { setter: setter.body, ...(setter.access === "public" || setter.access === access ? {} : { setterModifiers: [setter.access] }) }) };
 }
 
-type AllocateClassName = (stem: string, memberNames: ReadonlySet<string>) => string;
+type AllocateClassName = (stem: string, memberNames: Pick<ReadonlySet<string>, "has">) => string;
 
 export interface AuthoredClass {
   readonly kind: "class";
@@ -65,7 +65,7 @@ export interface AuthoredClass {
   readonly origin: Class["origin"];
   readonly constructorFormals: ReadonlySet<string>;
   readonly parameterDefaults: ReadonlyMap<Definition, { readonly body: NonNullable<Field["tsonic"]["initializer"]>; readonly beforeBase: boolean }>;
-  readonly memberNames: ReadonlySet<string>;
+  readonly memberNames: ReadonlyMap<string, Definition | null>;
   readonly name: string;
   readonly type: CsharpTypeNode;
   readonly base: Definition | null;
@@ -81,7 +81,7 @@ export interface AuthoredInterface {
   readonly name: string;
   readonly type: CsharpTypeNode;
   readonly origin: Interface["origin"];
-  readonly methods: ReadonlyMap<Definition, { readonly name: string; readonly declaration: MethodSignature }>;
+  readonly members: ReadonlyMap<Definition, { readonly name: string; readonly declaration: InterfaceMember }>;
 }
 
 export type AuthoredNominal = AuthoredClass | AuthoredInterface;
@@ -99,7 +99,7 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
   qualify: (name: string) => CsharpTypeNode): AuthoredClass | null {
   const fields = new Map<Definition, AuthoredClassField>();
   const callables = new Map<Definition, AuthoredClassCallable>();
-  const memberNames = new Set<string>();
+  const memberNames = new Map<string, Definition | null>();
   const constructorFormals = new Set<string>();
   const parameterDefaults = new Map<Definition, { readonly body: NonNullable<Field["tsonic"]["initializer"]>; readonly beforeBase: boolean }>();
   let explicitConstructor = false;
@@ -114,7 +114,7 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
       if (member.modifiers?.nodes.some(modifier => modifier.kind === "ReadonlyKeyword") === true) modifiers.push("readonly");
       fields.set(member.tsonic.definition, { name: field, inherited: member.tsonic.inheritedField, origin: member.origin, node: member.id, storage: member.tsonic.storage, modifiers,
         initializer: member.tsonic.initializer });
-      memberNames.add(field);
+      memberNames.set(field, member.tsonic.definition);
       continue;
     }
     if ("parameters" in member && "body" in member && member.body !== null) for (const parameter of member.parameters.nodes) {
@@ -134,7 +134,7 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
         if (parameter.modifiers?.nodes.some(modifier => modifier.kind === "ReadonlyKeyword") === true) modifiers.push("readonly");
         fields.set(parameter.tsonic.declaration, { name: field, inherited: parameter.tsonic.inheritedField, origin: parameter.origin,
           node: parameter.id, storage: parameter.tsonic.storage, modifiers, initializer: null });
-        memberNames.add(field);
+        memberNames.set(field, parameter.tsonic.declaration);
       }
       continue;
     }
@@ -145,28 +145,29 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
     if (method === undefined) return null;
     callables.set(member.tsonic.definition, { kind: member.kind === "MethodDeclaration" ? "method" : member.kind === "GetAccessor" ? "getter" : "setter",
       name: method, access: access(member) });
-    memberNames.add(method);
+    memberNames.set(method, member.tsonic.definition);
   }
   const name = allocate(originalName, memberNames);
-  memberNames.add(name);
+  memberNames.set(name, null);
   return { kind: "class", name, memberNames, originalName, origin: declaration.origin, type: qualify(name), base, interfaces, fields, callables, explicitConstructor, constructorFormals, parameterDefaults };
 }
 
 function selectedInterface(declaration: Interface, originalName: string, allocate: AllocateClassName,
   qualify: (name: string) => CsharpTypeNode): AuthoredInterface | null {
   if (declaration.heritageClauses !== null) return null;
-  const methods = new Map<Definition, { readonly name: string; readonly declaration: MethodSignature }>();
+  const members = new Map<Definition, { readonly name: string; readonly declaration: InterfaceMember }>();
   const names = new Set<string>();
   for (const member of declaration.members.nodes) {
-    if (member.kind !== "MethodSignature" || member.name.kind !== "Identifier" || member.typeParameters !== null
+    if (member.kind !== "MethodSignature" && member.kind !== "PropertySignature"
+      || member.kind === "MethodSignature" && member.typeParameters !== null || member.name.kind !== "Identifier"
       || member.postfixToken !== null || member.tsonic.attributes.length !== 0) return null;
     const name = tryCsharpIdentifier(member.name.text);
-    if (name === undefined || methods.has(member.tsonic.definition)) return null;
+    if (name === undefined || members.has(member.tsonic.definition)) return null;
     names.add(name);
-    methods.set(member.tsonic.definition, { name, declaration: member });
+    members.set(member.tsonic.definition, { name, declaration: member });
   }
   const name = allocate(originalName, names);
-  return { kind: "interface", originalName, name, type: qualify(name), origin: declaration.origin, methods };
+  return { kind: "interface", originalName, name, type: qualify(name), origin: declaration.origin, members };
 }
 
 export function prepareAuthoredNominals(program: HostProgram, allocate: AllocateClassName,
@@ -213,8 +214,15 @@ export function prepareAuthoredNominals(program: HostProgram, allocate: Allocate
 
 export function interfaceDeclaration(owner: AuthoredInterface, program: HostProgram,
   typeOf: (storage: Nominal["arguments"][number]) => CsharpTypeNode | null): CsharpInterfaceDeclaration | null {
-  const members: CsharpInterfaceMethodDeclaration[] = [];
-  for (const { name, declaration } of owner.methods.values()) {
+  const members: CsharpInterfaceMember[] = [];
+  for (const { name, declaration } of owner.members.values()) {
+    if (declaration.kind === "PropertySignature") {
+      const type = typeOf(declaration.tsonic.storage);
+      if (type === null) return null;
+      members.push({ kind: "PropertyDeclaration", name, type, writable: writableProperty(declaration),
+        ...(csharpTypeRequiresUnsafe(type) ? { modifiers: ["unsafe"] } : {}) });
+      continue;
+    }
     const [endpoint] = declaration.tsonic.signatures;
     if (endpoint === undefined || declaration.tsonic.signatures.length !== 1 || endpoint.role !== "api-signature") return null;
     const signature = program.index.types.signatures[endpoint.signature];
@@ -234,6 +242,33 @@ export function interfaceDeclaration(owner: AuthoredInterface, program: HostProg
     members.push({ kind: "MethodDeclaration", name, returnType, parameters, ...(unsafe ? { modifiers: ["unsafe"] } : {}) });
   }
   return { kind: "InterfaceDeclaration", name: owner.name, modifiers: ["internal"], members };
+}
+
+function writableProperty(declaration: Extract<InterfaceMember, { readonly kind: "PropertySignature" }>): boolean {
+  return declaration.modifiers?.nodes.some(modifier => modifier.kind === "ReadonlyKeyword") !== true;
+}
+
+export function implementInterfaceFields(owner: AuthoredInterface, declaring: (name: string) => AuthoredClass | null,
+  typeOf: (storage: Nominal["arguments"][number]) => CsharpTypeNode | null, members: CsharpTypeMember[]): boolean {
+  for (const { name, declaration } of owner.members.values()) {
+    if (declaration.kind !== "PropertySignature") continue;
+    const source = declaring(name);
+    const definition = source?.memberNames.get(name);
+    const field = definition == null ? undefined : source?.fields.get(definition);
+    if (field === undefined) continue;
+    const writable = writableProperty(declaration);
+    if (field.storage !== declaration.tsonic.storage || !field.modifiers.includes("public")
+      || writable && field.modifiers.includes("readonly")) return false;
+    const type = typeOf(field.storage);
+    if (type === null) return false;
+    const cell: CsharpExpression = { kind: "SimpleMemberAccessExpression", receiver: { kind: "IdentifierName", name: "this" }, name };
+    members.push({ kind: "PropertyDeclaration", explicitInterface: owner.type, name, type,
+      modifiers: csharpTypeRequiresUnsafe(type) ? ["unsafe"] : [],
+      getter: { kind: "Block", statements: [{ kind: "ReturnStatement", expression: cell }] },
+      ...(writable ? { setter: { kind: "Block", statements: [{ kind: "ExpressionStatement", expression: { kind: "AssignmentExpression",
+        operatorToken: { kind: "EqualsToken" }, left: cell, right: { kind: "IdentifierName", name: "value" } } }] } } : {}) });
+  }
+  return true;
 }
 
 export function exposedNominals(holders: readonly CsharpClassDeclaration[], declarations: ReadonlyMap<AuthoredNominal, NativeDeclaration>) {
