@@ -35,6 +35,30 @@ function writeReturnedArtifacts(directory, artifacts) {
   }
 }
 
+test("numeric assertions retain the selected native carrier without narrowing an evaluated value", async () => {
+  const source = `import type { int as Small, long as Wide } from "@tsonic/csharp/types.js";
+    export function literal():Wide { return (9_007_199_254_740_993) as Wide; }
+    export function stored(value:Small):Small { return <Small>value; }
+    export function unchanged(value:number):number { return value as Small; }
+    export function calculated(value:Small):Small { const last:Small = ((value = <Small>7), 11) as Small; return last + value; }`;
+  const result = await compileReflectedSource(source, ["literal", "stored", "unchanged", "calculated"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+System.Func<int,int> stored = Module.stored;
+System.Console.Write($"{Module.literal()}:{stored(-19)}:{Module.unchanged(1.5) == 1.5}:{Module.calculated(0)}");`), "9007199254740993:-19:True:18");
+  const invalid = 'import type { int as Small } from "@tsonic/csharp/types.js"; export function outside():Small {return 2147483648 as Small;}';
+  const refused = await compileReflectedSource(invalid, ["outside"], () => assert.fail("An out-of-range literal reached target emission."));
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(refused.diagnostics.map(row => [row.code.rendered, row.site.origin.start]),
+    [["TSONIC_INCOMPATIBLE_NATIVE_FLOW", invalid.indexOf("2147483648")]]);
+  const incompatible = 'import type { int as Small } from "@tsonic/csharp/types.js"; export function required(value:number):Small { return value as Small; }';
+  const mismatch = await compileReflectedSource(incompatible, ["required"], () => assert.fail("An unconverted double reached an Int32 result."));
+  assert.equal(mismatch.kind, "refused");
+  assert.deepEqual(mismatch.diagnostics.map(row => [row.code.rendered, row.site.origin.start]),
+    [["TSONIC_INCOMPATIBLE_NATIVE_FLOW", incompatible.indexOf("value as Small")]]);
+});
+
 test("compound assignment materializes an exact literal in the actual binary64 field", async () => {
   const source = `class Counter {
     constructor(public value:number) {}
