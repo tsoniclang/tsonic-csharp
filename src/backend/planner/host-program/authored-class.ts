@@ -30,7 +30,7 @@ export type AuthoredClassCallable =
 
 export type ClassEntry = { readonly owner: AuthoredClass; readonly member: AuthoredClassCallable |
   { readonly kind: "initializer"; readonly field: AuthoredClassField } |
-  { readonly kind: "parameter-default"; readonly name: string; readonly access: "private" } |
+  { readonly kind: "parameter-default"; readonly name: string; readonly access: "private"; readonly beforeBase: boolean } |
   { readonly kind: "bound-closure"; readonly name: string; readonly access: "private" } };
 
 export interface AuthoredPropertyArm {
@@ -64,7 +64,7 @@ export interface AuthoredClass {
   readonly originalName: string;
   readonly origin: Class["origin"];
   readonly constructorFormals: ReadonlySet<string>;
-  readonly parameterDefaults: ReadonlyMap<Definition, NonNullable<Field["tsonic"]["initializer"]>>;
+  readonly parameterDefaults: ReadonlyMap<Definition, { readonly body: NonNullable<Field["tsonic"]["initializer"]>; readonly beforeBase: boolean }>;
   readonly memberNames: ReadonlySet<string>;
   readonly name: string;
   readonly type: CsharpTypeNode;
@@ -101,7 +101,7 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
   const callables = new Map<Definition, AuthoredClassCallable>();
   const memberNames = new Set<string>();
   const constructorFormals = new Set<string>();
-  const parameterDefaults = new Map<Definition, NonNullable<Field["tsonic"]["initializer"]>>();
+  const parameterDefaults = new Map<Definition, { readonly body: NonNullable<Field["tsonic"]["initializer"]>; readonly beforeBase: boolean }>();
   let explicitConstructor = false;
   for (const member of declaration.members.nodes) {
     if (member.kind === "SemicolonClassElement") continue;
@@ -118,7 +118,8 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
       continue;
     }
     if ("parameters" in member && "body" in member && member.body !== null) for (const parameter of member.parameters.nodes) {
-      if (parameter.tsonic.initializer !== null) parameterDefaults.set(parameter.tsonic.declaration, parameter.tsonic.initializer);
+      if (parameter.tsonic.initializer !== null) parameterDefaults.set(parameter.tsonic.declaration,
+        { body: parameter.tsonic.initializer, beforeBase: member.kind === "Constructor" && base !== null });
     }
     if (member.kind === "Constructor") {
       if (member.body === null) continue;

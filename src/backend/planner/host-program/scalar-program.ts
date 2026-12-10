@@ -1,6 +1,6 @@
 import type { HostProgram } from "@tsonic/host";
 import type { ReflectionOf } from "../../../compilation/reflection-inputs.js";
-import { decodeModuleId, instanceKey } from "@tsonic/host";
+import { decodeModuleId, fixedFormalCount, instanceKey } from "@tsonic/host";
 import type { ExtensionDiagnostic } from "@tsonic/tsts";
 import type { CsharpArgument, CsharpClassDeclaration, CsharpCompilationUnit, CsharpConstructorDeclaration, CsharpExpression, CsharpModifier, CsharpParameter, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
@@ -33,6 +33,7 @@ type LocalPlan = Extract<ScalarBodyPlan, { readonly kind: "complete" }>;
 type Rejected = Extract<ScalarBodyPlan, { readonly kind: "unsupported" }>;
 interface ClassRender {
   readonly members: CsharpTypeMember[];
+  continuations: CsharpConstructorDeclaration[] | null;
   beforeFields: Map<CsharpConstructorDeclaration, readonly CsharpTypeNode[]> | null;
   properties: Map<string, { getter?: AuthoredPropertyArm; setter?: AuthoredPropertyArm }> | null;
   initializers: Map<AuthoredClassField, LocalPlan | NativeFieldInitializer> | null;
@@ -157,7 +158,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const emitClass = (owner: AuthoredClass): ClassRender => {
     const existing = emittedClasses.get(owner);
     if (existing !== undefined) return existing;
-    const rows: ClassRender = { members: [], beforeFields: null, initializers: null, properties: null };
+    const rows: ClassRender = { members: [], continuations: null, beforeFields: null, initializers: null, properties: null };
     emittedClasses.set(owner, rows);
     requiredTypes.add(owner);
     return rows;
@@ -188,10 +189,12 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       const member = owner?.callables.get(body.tir.owner);
       if (owner == null || exterior !== undefined)
         return declined("authored class entry placement", body.mir.blocks[0]?.origin);
+      const parameter = owner.parameterDefaults.get(body.tir.owner);
       if (body.tir.classReceiver.role === "bound-closure") {
         placement = { owner, member: { kind: "bound-closure", name: available("closure", used, owner.memberNames), access: "private" } };
-      } else if (owner.parameterDefaults.get(body.tir.owner) === body.instance.body) {
-        placement = { owner, member: { kind: "parameter-default", name: available("defaultArgument", used, owner.memberNames), access: "private" } };
+      } else if (parameter?.body === body.instance.body) {
+        placement = { owner, member: { kind: "parameter-default", name: available("defaultArgument", used, owner.memberNames),
+          access: "private", beforeBase: parameter.beforeBase } };
       } else if (member !== undefined) {
         if (member.kind !== "constructor" && owner.base !== null) {
           if (body.inheritedMember === undefined) return declined("authored derived member slot", body.mir.blocks[0]?.origin);
@@ -267,7 +270,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const signature = index.types.signatures[body.tir.signature];
     const header = body.mir.blocks[0];
     if (signature === undefined || header === undefined) throw new Error("A selected body must carry its signature and entry.");
-    const base = placement?.member.kind === "constructor" && placement.owner.base !== null ? construction.base(placement.owner, body, entry) : null;
+    const derived = placement?.member.kind === "constructor" && placement.owner.base !== null;
+    const omission = derived && entry.provided < fixedFormalCount(signature);
+    const base = derived && !omission ? construction.base(placement.owner, body, entry) : null;
     if (base !== null && "kind" in base) return base;
     const entryOf = (instance: Body["instance"], provided: number): CsharpExpression | null => {
       const target = candidateOf(instance, provided);
@@ -350,6 +355,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           const receiver = call.receiver.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
           if (target?.member.kind !== "parameter-default" || target.owner !== placement?.owner || receiver?.base.kind !== "local"
             || body.mir.locals[receiver.base.local]?.role.kind !== "receiver") return null;
+          if (target.member.beforeBase) return { kind: "pre-base-default", member: { kind: "SimpleMemberAccessExpression",
+            receiver: target.owner.type, name: target.member.name } };
           return { kind: "receiver-invoke", name: target.member.name, typeArguments: [] };
         }
         if (actual.kind === "direct" && call.receiver !== null) {
@@ -376,7 +383,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       return planNativeFieldInitializer(body.mir, entry, signature, index.types, names);
     return planScalarBody(body, entry, signature, index.types, names, base,
       placement?.member.kind === "initializer" ? { kind: "initializer", field: placement.member.field.name, enclosingFormals: placement.owner.constructorFormals }
-      : placement?.member.kind === "setter" ? { kind: "setter" } : null);
+      : placement?.member.kind === "setter" ? { kind: "setter" }
+      : omission ? { kind: "constructor-omission" }
+      : placement?.member.kind === "parameter-default" && placement.member.beforeBase ? { kind: "pre-base-default" } : null);
   }
 
   const initializers = new Map<Candidate, boolean>();
@@ -427,49 +436,68 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       });
     }
   }
-  for (const entries of candidates.values()) for (const row of entries.values()) {
-    const plan = bodyOf(row);
-    if (plan.kind === "unsupported") return rejected(plan);
-    if (row.placement?.member.kind === "initializer") {
-      const rendered = emitClass(row.placement.owner);
-      const initializers = rendered.initializers ??= new Map();
-      if (initializers.has(row.placement.member.field) || plan.kind === "complete" && (plan.parameters.length !== 0 || plan.async !== "none"))
-        return declined("one selected execution for an authored field initializer", row.body.mir.blocks[0]?.origin);
-      initializers.set(row.placement.member.field, plan);
-      continue;
+  for (const entries of candidates.values()) {
+    let continuations: Map<number, Candidate> | undefined;
+    function* renderEntries(): Iterable<Candidate> {
+      yield* entries.values();
+      if (continuations !== undefined) yield* continuations.values();
     }
-    if (plan.kind === "field-initializer") return declined("authored field initializer placement", row.body.mir.blocks[0]?.origin);
-    const initializer = initializers.has(row);
-    if (initializer) {
-      if (plan.returnType.kind !== "PredefinedType" || plan.returnType.name !== "void" || plan.parameters.length !== 0)
-        return declined("scalar module completion", row.body.mir.blocks[0]?.origin);
-      const [statement] = plan.block.statements;
-      if (plan.block.statements.length === 1 && statement?.kind === "ReturnStatement" && statement.expression === undefined) continue;
-      initializers.set(row, true);
-    }
-    if (row.placement === null)
-      holderOf(row.exterior ?? home).members.push(method(row, plan, row.exterior === null ? "internal" : "public"));
-    else {
-      const rendered = emitClass(row.placement.owner);
-      const member = row.placement.member;
-      if (member.kind === "getter" || member.kind === "setter") {
-        const signature = index.types.signatures[row.body.tir.signature];
-        const writing = member.kind === "setter";
-        const storage = writing ? signature?.parameters[0]?.type : signature?.result;
-        const type = writing ? plan.parameters[0]?.type : plan.returnType;
-        if (storage === undefined || type === undefined || plan.async !== "none" || plan.parameters.length !== Number(writing))
-          return declined("authored property access signature", row.body.mir.blocks[0]?.origin);
-        const properties = rendered.properties ??= new Map();
-        const property = properties.get(member.name) ?? {};
-        if (property[member.kind] !== undefined) return declined("one native property body per accessor", row.body.mir.blocks[0]?.origin);
-        property[member.kind] = { storage, type, access: member.access, override: row.body.inheritedMember != null,
-          unsafe: plan.unsafe, body: plan.block };
-        properties.set(member.name, property);
-      } else {
-        const declaration = method(row, plan, member.access);
-        rendered.members.push(declaration);
-        if (declaration.kind === "ConstructorDeclaration" && plan.baseInitializer?.beforeFields != null)
-          (rendered.beforeFields ??= new Map()).set(declaration, plan.baseInitializer.beforeFields);
+    for (const row of renderEntries()) {
+      const plan = bodyOf(row);
+      if (plan.kind === "unsupported") return rejected(plan);
+      if (row.placement?.member.kind === "initializer") {
+        const rendered = emitClass(row.placement.owner);
+        const initializers = rendered.initializers ??= new Map();
+        if (initializers.has(row.placement.member.field) || plan.kind === "complete" && (plan.parameters.length !== 0 || plan.async !== "none"))
+          return declined("one selected execution for an authored field initializer", row.body.mir.blocks[0]?.origin);
+        initializers.set(row.placement.member.field, plan);
+        continue;
+      }
+      if (plan.kind === "field-initializer") return declined("authored field initializer placement", row.body.mir.blocks[0]?.origin);
+      const initializer = initializers.has(row);
+      if (initializer) {
+        if (plan.returnType.kind !== "PredefinedType" || plan.returnType.name !== "void" || plan.parameters.length !== 0)
+          return declined("scalar module completion", row.body.mir.blocks[0]?.origin);
+        const [statement] = plan.block.statements;
+        if (plan.block.statements.length === 1 && statement?.kind === "ReturnStatement" && statement.expression === undefined) continue;
+        initializers.set(row, true);
+      }
+      if (row.placement === null)
+        holderOf(row.exterior ?? home).members.push(method(row, plan, row.exterior === null ? "internal" : "public"));
+      else {
+        const rendered = emitClass(row.placement.owner);
+        const member = row.placement.member;
+        if (member.kind === "getter" || member.kind === "setter") {
+          const signature = index.types.signatures[row.body.tir.signature];
+          const writing = member.kind === "setter";
+          const storage = writing ? signature?.parameters[0]?.type : signature?.result;
+          const type = writing ? plan.parameters[0]?.type : plan.returnType;
+          if (storage === undefined || type === undefined || plan.async !== "none" || plan.parameters.length !== Number(writing))
+            return declined("authored property access signature", row.body.mir.blocks[0]?.origin);
+          const properties = rendered.properties ??= new Map();
+          const property = properties.get(member.name) ?? {};
+          if (property[member.kind] !== undefined) return declined("one native property body per accessor", row.body.mir.blocks[0]?.origin);
+          property[member.kind] = { storage, type, access: member.access, override: row.body.inheritedMember != null,
+            unsafe: plan.unsafe, body: plan.block };
+          properties.set(member.name, property);
+        } else {
+          const internal = !entries.has(row.entry.provided);
+          const declaration = method(row, plan, internal ? "private" : member.access);
+          if (internal && declaration.kind === "ConstructorDeclaration") (rendered.continuations ??= []).push(declaration);
+          else rendered.members.push(declaration);
+          if (declaration.kind === "ConstructorDeclaration" && plan.initializer?.kind === "base" && plan.initializer.beforeFields !== null)
+            (rendered.beforeFields ??= new Map()).set(declaration, plan.initializer.beforeFields);
+          if (plan.initializer?.kind === "this") {
+            const next = plan.initializer.next;
+            const existing = entries.get(next.provided) ?? continuations?.get(next.provided);
+            if (existing !== undefined && existing.entry.block !== next.block)
+              return declined("one continuation per actual constructor entry", row.body.mir.blocks[row.entry.block]?.origin);
+            if (existing === undefined) {
+              const continuation = { ...row, entry: next };
+              (continuations ??= new Map()).set(next.provided, continuation);
+            }
+          }
+        }
       }
     }
   }
@@ -507,7 +535,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     }
     const render = emittedClasses.get(owner);
     if (render === undefined) throw new Error("An emitted class owns its member inventory.");
-    const entries = render.members;
+    const entries = render.continuations === null ? render.members : [...render.members, ...render.continuations];
     if (render.properties !== null) for (const [name, property] of render.properties) {
       const declaration = authoredProperty(name, property.getter, property.setter);
       if (declaration === null) return declined("one native storage type and virtual slot for the property's selected arms", owner.origin);
@@ -567,7 +595,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const placed: CsharpTypeMember[] = [...fields];
     for (const entry of entries) {
       if (entry.kind !== "ConstructorDeclaration") { placed.push(entry); continue; }
-      const implementation: CsharpConstructorDeclaration = initialize.length === 0 || !owner.explicitConstructor ? entry : {
+      const implementation: CsharpConstructorDeclaration = initialize.length === 0 || !owner.explicitConstructor || entry.initializer?.kind === "this" ? entry : {
         ...entry, modifiers: unsafeInitialization && !entry.modifiers.includes("unsafe") ? [...entry.modifiers, "unsafe"] : entry.modifiers,
         body: { kind: "Block", statements: [...initialize, { kind: "Block", body: entry.body }] } };
       const saved = render.beforeFields?.get(entry);
@@ -651,11 +679,12 @@ function orderedConstructor(entry: CsharpConstructorDeclaration, saved: readonly
 
 function method(candidate: Candidate, plan: LocalPlan, access: "public" | "internal" | "protected" | "private"): CsharpTypeMember {
   const modifiers: CsharpModifier[] = [access];
-  if (candidate.placement === null) modifiers.push("static");
+  if (candidate.placement === null || candidate.placement.member.kind === "parameter-default" && candidate.placement.member.beforeBase)
+    modifiers.push("static");
   if (plan.unsafe) modifiers.push("unsafe");
   if (candidate.placement?.member.kind === "constructor") return {
     kind: "ConstructorDeclaration", name: candidate.name, modifiers, parameters: plan.parameters, body: plan.block,
-    ...(plan.baseInitializer === null ? null : { initializer: { kind: "base", arguments: plan.baseInitializer.arguments } }),
+    ...(plan.initializer === null ? null : { initializer: { kind: plan.initializer.kind, arguments: plan.initializer.arguments } }),
   };
   if (candidate.placement?.member.kind === "method" && access !== "private")
     modifiers.push(candidate.body.inheritedMember == null ? "virtual" : "override");

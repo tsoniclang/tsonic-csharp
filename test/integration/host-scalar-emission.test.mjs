@@ -2338,12 +2338,30 @@ export function take():string {const saved=trace; trace=""; return saved;}`;
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
   assert.equal(runNative(artifact, `
-var a=Module.short(true);
+var a=Module.@short(true);
 System.Console.Write($"{Module.take()}:{a.a}:{a.b}:{a.value}:{a.extra is null}|");
-try { _=Module.short(false); } catch(System.InvalidOperationException) { System.Console.Write(Module.take()+"|"); }
+try { _=Module.@short(false); } catch(System.InvalidOperationException) { System.Console.Write(Module.take()+"|"); }
 var b=Module.supplied(false);
 System.Console.Write($"{Module.take()}:{b.a}:{b.value}|{typeof(Derived).GetConstructors().Length}:{typeof(Forward).GetConstructors().Length}");`),
     "ABFCD:False:True:True:True|A|BFCD:False:True|2:2");
+});
+
+test("a derived constructor forwards the updated earlier formal after evaluating its default", async () => {
+  const compiled = await compileReflectedSource(`
+class Base {constructor(readonly seen:boolean){}}
+class Derived extends Base {
+  constructor(public flag:boolean, public saved:boolean=(flag=!flag)){super(flag);}
+}
+export function omitted(flag:boolean):Derived{return new Derived(flag);}
+export function provided(flag:boolean):Derived{return new Derived(flag, false);}
+`, ["omitted", "provided"], emitScalarTarget);
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const artifact = compiled.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var first=Module.omitted(false);
+var second=Module.provided(false);
+System.Console.Write($"{first.flag}:{first.saved}:{first.seen}|{second.flag}:{second.saved}:{second.seen}");`),
+    "True:True:True|False:False:False");
 });
 
 test("an authored native interface dispatches the advertised slot on the supplied reference", async () => {

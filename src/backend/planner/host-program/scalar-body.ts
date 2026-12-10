@@ -67,6 +67,7 @@ export type ScalarCallTarget =
       readonly argumentNames?: readonly string[] }
   | { readonly kind: "construct"; readonly type: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
   | { readonly kind: "base-invoke"; readonly name: string }
+  | { readonly kind: "pre-base-default"; readonly member: CsharpExpression }
   | { readonly kind: "receiver-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[];
       readonly declaringReceiver?: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
   | { readonly kind: "member"; readonly receiver: CsharpTypeNode | null; readonly name: string;
@@ -85,7 +86,8 @@ interface IndexedAccess {
 export type ScalarBodyPlan =
   | { readonly kind: "complete"; readonly parameters: readonly CsharpParameter[]; readonly returnType: CsharpTypeNode;
       readonly block: CsharpBlock; readonly unsafe: boolean; readonly async: "none" | "with-await" | "without-await";
-      readonly baseInitializer: { readonly arguments: readonly CsharpArgument[]; readonly beforeFields: readonly CsharpTypeNode[] | null } | null }
+      readonly initializer: { readonly kind: "base"; readonly arguments: readonly CsharpArgument[]; readonly beforeFields: readonly CsharpTypeNode[] | null }
+        | { readonly kind: "this"; readonly arguments: readonly CsharpArgument[]; readonly next: Entry } | null }
   | Refused;
 
 const name = (value: string): CsharpExpression => ({ kind: "IdentifierName", name: value });
@@ -763,6 +765,10 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
           if (target.discarded !== null) return transfer(end.next, [{ kind: "LocalDeclarationStatement",
             name: names.generated(`ignoredNative${block.id}`), type: target.discarded, initializer: selected }]);
           expression = selected;
+        } else if (target.kind === "pre-base-default") {
+          if (end.callee.kind !== "body" || end.receiver === null || end.arguments.length !== 0)
+            return refuse(end.origin, "derived constructor default call");
+          expression = { kind: "InvocationExpression", callee: target.member, arguments: arguments_ };
         } else if (end.receiver !== null) return refuse(end.origin, "scalar direct call transfer");
         else if (target.kind === "construct") expression = { kind: "ObjectCreationExpression", type: target.type, arguments: arguments_ };
         else expression = { kind: "InvocationExpression", callee: target.member, arguments: arguments_ };
@@ -1026,9 +1032,49 @@ export interface NativeBasePlacement {
   readonly beforeFields: boolean;
 }
 
+function omissionInitializer(body: MirBody, entry: Entry, signature: Signature, types: Types, access: ScalarAccess,
+  parameters: readonly CsharpParameter[]): Extract<NonNullable<Extract<ScalarBodyPlan, { kind: "complete" }>["initializer"]>, { kind: "this" }> | null {
+  const block = body.blocks[entry.block];
+  const formal = signature.parameters[entry.provided];
+  if (block === undefined || block.tryPart !== null || !formal?.acceptsOmission) return null;
+  const end = block.terminator;
+  let expression: CsharpExpression;
+  let destination: MirPlace["id"];
+  let next: Entry["block"];
+  if (end.kind === "goto") {
+    const write = block.statements[0];
+    if (formal.initializer !== null || block.statements.length !== 1 || write?.kind !== "assign"
+      || write.value.kind !== "use" || write.value.operand.kind !== "constant") return null;
+    const constant = body.constants[write.value.operand.constant];
+    if (constant?.value.kind !== "literal" || constant.value.value.kind !== "absence" || constant.type !== formal.type) return null;
+    expression = { kind: "LiteralExpression", value: null };
+    destination = write.place;
+    next = end.target;
+  } else {
+    if (end.kind !== "call" || end.callee.kind !== "body" || end.callee.instance.body !== formal.initializer
+      || end.destination === null || block.statements.length !== 0 || end.unwind.kind !== "escape") return null;
+    const tail = body.blocks[end.next];
+    if (tail?.terminator.kind !== "goto" || tail.tryPart !== null || tail.statements.length !== 0) return null;
+    const transfer = scalarEnd(block, body, types, access, null, end.next, null, null);
+    if ("kind" in transfer || transfer.statements.length !== 1) return null;
+    const write = transfer.statements[0];
+    if (write?.kind !== "ExpressionStatement" || write.expression.kind !== "AssignmentExpression") return null;
+    expression = write.expression.right;
+    destination = end.destination;
+    next = tail.terminator.target;
+  }
+  const place = body.places[destination];
+  const local = place?.base.kind === "local" ? body.locals[place.base.local] : undefined;
+  if (local?.role.kind !== "parameter" || local.role.index !== entry.provided || local.storage !== formal.type) return null;
+  const arguments_: CsharpArgument[] = [{ kind: "Argument", name: access.localName(local.id), expression }];
+  for (const parameter of parameters)
+    arguments_.push({ kind: "Argument", name: parameter.name, expression: name(parameter.name) });
+  return { kind: "this", arguments: arguments_, next: { block: next, provided: entry.provided + 1 } };
+}
+
 export function planScalarBody(selected: Extract<PublishedBody, { readonly kind: "selected" }>, entry: Entry, signature: Signature, types: Types,
   names: ScalarBodyNames, base: NativeBasePlacement | null, scope: { readonly kind: "initializer"; readonly field: string;
-    readonly enclosingFormals: ReadonlySet<string> } | { readonly kind: "setter" } | null): ScalarBodyPlan {
+    readonly enclosingFormals: ReadonlySet<string> } | { readonly kind: "setter" | "pre-base-default" | "constructor-omission" } | null): ScalarBodyPlan {
   const { mir: body, tir } = selected;
   const { asynchronous } = tir;
   const header = body.blocks[0];
@@ -1135,12 +1181,17 @@ export function planScalarBody(selected: Extract<PublishedBody, { readonly kind:
   const storage = protection?.storage ?? null;
   let emitting = header;
   const access: ScalarAccess = { ...names, generated, localName: selectedLocalName, local: (local, role) => {
-    if (local === receiver) return name("this");
+    if (local === receiver) return scope?.kind === "pre-base-default" || scope?.kind === "constructor-omission" ? null : name("this");
     if (prefix?.temporaries.has(local) === true) return null;
     if (body.locals[local]?.role.kind === "exception") usedExceptions?.add(local);
     storage?.note(emitting, local, role);
     return name(selectedLocalName(local));
   } };
+  if (scope?.kind === "constructor-omission") {
+    const initializer = omissionInitializer(body, entry, signature, types, access, parameters);
+    return initializer === null ? refuse(header.origin, "ordered derived constructor formal initialization")
+      : { kind: "complete", parameters, returnType: result, block: content([]), unsafe, async: "none", initializer };
+  }
   let awaiting = false;
   const statements = new Map<MirBlock["id"], { readonly incomingIndex: MirPlace["id"] | null; readonly emitted: readonly CsharpStatement[] }>();
   const pending: { readonly id: MirBlock["id"]; readonly indexed: IndexedAccess | null }[] = [{ id: first, indexed: null }];
@@ -1220,6 +1271,6 @@ export function planScalarBody(selected: Extract<PublishedBody, { readonly kind:
   for (const statement of assembleNativeBlocks(roots, entryLabel, statementAt, targets, regions)) variables.push(statement);
   if (targets.has("initializerDone"))
     variables.push({ kind: "LabeledStatement", name: "initializerDone", statement: { kind: "EmptyStatement" } });
-  return { kind: "complete", parameters, returnType: result, block: content(variables), unsafe, baseInitializer: prefix?.initializer ?? null,
+  return { kind: "complete", parameters, returnType: result, block: content(variables), unsafe, initializer: prefix === null ? null : { kind: "base", ...prefix.initializer },
     async: !asynchronous ? "none" : awaiting ? "with-await" : "without-await" };
 }
