@@ -2611,6 +2611,20 @@ System.Console.Write($"{parent.read(long.MinValue,long.MaxValue)}:{instance.orig
     "9223372036854775807:-9223372036854775808:False:True");
 });
 
+test("an open derived constructor forwards its own default before invoking the applied generic base", async () => {
+  const result = await compileReflectedSource(`
+    export class Base<T>{constructor(public cell:T){}}
+    export class Box<T> extends Base<T>{constructor(first:T,second:T=first){super(second);}}
+    export function expose(value:Box<boolean>):Box<boolean>{return value;}
+  `, ["expose"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+Base<long> omitted = new Box<long>(long.MaxValue);
+Base<long> supplied = new Box<long>(long.MaxValue,long.MinValue);
+System.Console.Write($"{omitted.cell}:{supplied.cell}");`), "9223372036854775807:-9223372036854775808");
+});
+
 test("an exposed generic class retains its uncalled members and distinct equal-applied binders", async () => {
   const result = await compileReflectedSource(`
     export class Pair<Left,Right> {

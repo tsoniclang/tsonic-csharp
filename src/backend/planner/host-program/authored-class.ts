@@ -28,9 +28,9 @@ export interface AuthoredClassField {
   readonly initializer: Field["tsonic"]["initializer"];
 }
 
-export type AuthoredClassCallable =
+export type AuthoredClassCallable = { readonly body: NonNullable<Method["tsonic"]["template"]>["body"] | null } & (
   | { readonly kind: "constructor"; readonly access: Access }
-  | { readonly kind: "method" | "getter" | "setter"; readonly name: string; readonly access: Access };
+  | { readonly kind: "method" | "getter" | "setter"; readonly name: string; readonly access: Access });
 
 export type ClassEntry = { readonly owner: AuthoredClass; readonly member: AuthoredClassCallable |
   { readonly kind: "initializer"; readonly field: AuthoredClassField } |
@@ -131,7 +131,7 @@ function selectedClass(declaration: Class, originalName: string, parameters: Par
     if (member.kind === "Constructor") {
       if (member.body === null) continue;
       explicitConstructor = true;
-      callables.set(member.tsonic.definition, { kind: "constructor", access: access(member) });
+      callables.set(member.tsonic.definition, { kind: "constructor", access: access(member), body: member.tsonic.template?.body ?? null });
       for (const parameter of member.parameters.nodes) {
         if (parameter.name.kind === "Identifier") constructorFormals.add(parameter.name.text);
         if (parameter.tsonic.receiverField === undefined) continue;
@@ -151,6 +151,7 @@ function selectedClass(declaration: Class, originalName: string, parameters: Par
     const method = tryCsharpIdentifier(member.name.text);
     if (method === undefined) return null;
     callables.set(member.tsonic.definition, { kind: member.kind === "MethodDeclaration" ? "method" : member.kind === "GetAccessor" ? "getter" : "setter",
+      body: member.tsonic.template?.body ?? null,
       name: method, access: access(member) });
     memberNames.set(method, member.tsonic.definition);
   }

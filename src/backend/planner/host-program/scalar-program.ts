@@ -66,15 +66,15 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const { index } = program;
   const selectedModules = new Set<HostProgram["modules"][number]["module"]>();
   const ready = new Map<string, Body>();
-  const openMembers = new Map<Definition, Body>();
+  const openMembers = new Map<Body["instance"]["body"], Body>();
   for (const module of program.modules) for (const body of module.bodies) {
     if (body.kind === "template") continue;
     const identity = instanceKey(body.instance);
     if (body.instance.bindings.kind !== "instantiated" || ready.has(identity)) return declined("scalar selected instance", body.mir.blocks[0]?.origin);
     ready.set(identity, body);
     if (body.kind === "declaration") {
-      if (openMembers.has(body.tir.owner)) return declined("one open implementation per member declaration", body.mir.blocks[0]?.origin);
-      openMembers.set(body.tir.owner, body);
+      if (openMembers.has(body.instance.body)) return declined("one open implementation per member body", body.mir.blocks[0]?.origin);
+      openMembers.set(body.instance.body, body);
     }
     selectedModules.add(module.module);
   }
@@ -247,6 +247,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         placement = { owner, member: { kind: "parameter-default", name: available("defaultArgument", used, owner.memberNames),
           access: "private", beforeBase: parameter.beforeBase } };
       } else if (member !== undefined) {
+        if (body.kind === "declaration" && member.body !== body.instance.body) return declined("the declaring member body", body.mir.blocks[0]?.origin);
         if (member.kind !== "constructor" && owner.base !== null) {
           if (body.inheritedMember === undefined) return declined("authored derived member slot", body.mir.blocks[0]?.origin);
           if (body.inheritedMember !== null) {
@@ -302,6 +303,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   }
 
   const candidateOf = (instance: Body["instance"], provided: number) => candidates.get(instanceKey(instance))?.get(provided);
+  const memberCandidate = (instance: Body["instance"], provided: number) => candidateOf(openMembers.get(instance.body)?.instance ?? instance, provided);
   function declaringClass(owner: AuthoredClass, owns: (candidate: AuthoredClass) => boolean): AuthoredClass | null {
     return declaringStorage(owner, owner.parameters, owns)?.owner ?? null;
   }
@@ -324,7 +326,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     }
     return null;
   }
-  const construction = authoredConstruction(classes, classAt, (instance, provided) => candidateOf(instance, provided)?.placement);
+  const construction = authoredConstruction(classes, classAt, (instance, provided) => memberCandidate(instance, provided)?.placement);
   function bodyOf({ body, entry, placement }: Candidate): ScalarBodyPlan | NativeFieldInitializer {
     const owner = body.kind === "declaration" ? placement?.owner : undefined;
     const openReceiver = owner === undefined ? null : applyNominal(owner, parameter => owner.parameters.get(parameter) ?? null);
@@ -439,25 +441,25 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           ? native.callee(body.mir, call, actual.resolution.decision)
           : null;
         if (actual.kind === "body" && call.receiver !== null) {
-          const target = candidateOf(instance, provided)?.placement;
+          const target = memberCandidate(instance, provided)?.placement;
           const receiver = call.receiver.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
           if (target?.member.kind !== "parameter-default" || target.owner !== placement?.owner || receiver?.base.kind !== "local"
             || body.mir.locals[receiver.base.local]?.role.kind !== "receiver") return null;
-          if (target.member.beforeBase) return { kind: "pre-base-default", member: { kind: "SimpleMemberAccessExpression",
-            receiver: target.owner.type, name: target.member.name } };
+          if (target.member.beforeBase) {
+            const type = locationType(receiver.storage);
+            return type === null ? null : { kind: "pre-base-default", member: { kind: "SimpleMemberAccessExpression", receiver: type, name: target.member.name } };
+          }
           return { kind: "receiver-invoke", name: target.member.name, typeArguments: [] };
         }
         if (actual.kind === "direct" && call.receiver !== null) {
           const base = placement?.owner.base;
           const owner = base == null ? null : classes.get(base.definition);
           const endpoint = actual.resolution.decision.api;
-          const declared = openMembers.get(endpoint.declaration);
-          if (declared !== undefined && declared.instance.body !== instance.body) return null;
-          const target = candidateOf(declared === undefined ? instance : declared.instance, provided)?.placement;
+          const target = memberCandidate(instance, provided)?.placement;
           const receiver = call.receiver.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
           if (target?.member.kind !== "method" || owner == null || receiver?.base.kind !== "local"
             || body.mir.locals[receiver.base.local]?.role.kind !== "receiver" || receiver.storage !== body.tir.classReceiver?.storage
-            || declaringClass(owner, candidate => candidate.callables.has(endpoint.declaration)) !== target.owner) return null;
+            || declaringClass(owner, candidate => candidate.callables.get(endpoint.declaration)?.body === instance.body) !== target.owner) return null;
           return { kind: "base-invoke", name: target.member.name };
         }
         const selected = entryOf(instance, provided);
@@ -536,9 +538,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     }
     for (const row of renderEntries()) {
       if (row.placement !== null && row.body.kind !== "declaration"
-        && (row.placement.owner.parameters.size !== 0 || openMembers.has(row.body.tir.owner))) {
-        const open = openMembers.get(row.body.tir.owner);
-        if (open === undefined || open.instance.body !== row.body.instance.body || candidateOf(open.instance, row.entry.provided)?.placement?.owner !== row.placement.owner)
+        && (row.placement.owner.parameters.size !== 0 || openMembers.has(row.body.instance.body))) {
+        const open = openMembers.get(row.body.instance.body);
+        if (open === undefined || open.tir.owner !== row.body.tir.owner || candidateOf(open.instance, row.entry.provided)?.placement?.owner !== row.placement.owner)
           return declined("an open implementation for the selected generic member", row.body.mir.blocks[0]?.origin);
         continue;
       }
@@ -657,8 +659,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const base = owner.base === null ? null : classes.get(owner.base.definition);
     const baseApplication = base == null || owner.base === null ? null : appliedTerm(base, owner.base, scope, nominal);
     if (owner.base !== null && baseApplication === null) return declined("authored native base declaration");
-    if (owner.parameters.size !== 0) for (const definition of owner.callables.keys()) {
-      if (!openMembers.has(definition)) return declined("an open implementation for the declared generic member", owner.origin);
+    if (owner.parameters.size !== 0) for (const [definition, callable] of owner.callables) {
+      if (callable.body === null || openMembers.get(callable.body)?.tir.owner !== definition)
+        return declined("an open implementation for the declared generic member", owner.origin);
     }
     if (baseApplication !== null && !owner.explicitConstructor) {
       const declaring = declaringStorage(baseApplication.owner, baseApplication.arguments, candidate => candidate.explicitConstructor || candidate.base === null);
