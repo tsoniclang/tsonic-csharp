@@ -4030,6 +4030,30 @@ try { Module.size(null); } catch (System.NullReferenceException) { System.Consol
 `, { nullable: true }), "0:4:4:2:dereference");
 });
 
+test("an asserted managed array can return absence without changing the native ABI", async () => {
+  const source = `export function original(values: readonly number[] | undefined): readonly number[] { return values!; }
+export function absent(): readonly number[] { return undefined!; }
+export function jagged(rows: readonly (readonly number[] | undefined)[] | undefined): readonly (readonly number[] | undefined)[] { return rows!; }`;
+  const result = await compileSource(source, ["original", "absent", "jagged"], emitScalarTarget, defaultOptions, { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.match(artifact.text, /public static double\[\] original\(double\[\]\? values\)/u);
+  assert.match(artifact.text, /public static double\[\]\?\[\] jagged\(double\[\]\?\[\]\? rows\)/u);
+  assert.equal(runNative(artifact, `var values = new double[3];
+double[]?[] rows = {values, null};
+System.Console.Write($"{object.ReferenceEquals(values,Module.original(values))}:{Module.original(null) is null}:{Module.absent() is null}:{object.ReferenceEquals(rows,Module.jagged(rows))}:{Module.jagged(rows)[1] is null}");`,
+    { nullable: true }), "True:True:True:True:True");
+  const denied = await compileSource("export function invalid(values: readonly number[] | undefined): readonly number[] { return values; }",
+    ["invalid"], () => assert.fail("unchecked absence reached C#"), defaultOptions, { library: "es5" });
+  assert.equal(denied.kind, "refused");
+  assert.deepEqual(denied.diagnostics.map(row => row.code.rendered), ["TS2322"]);
+  const inline = await compileSource("export function invalid(values: readonly number[] | undefined): readonly number[] { return values!; }",
+    ["invalid"], () => assert.fail("an absent in-place value reached C#"), defaultOptions, { library: "es5",
+      selectNativeFacts: facts => ({ ...facts, carrierHolding: facts.carrierHolding.map(row => row.carrier === "array" ? { ...row, holding: "in-place" } : row) }) });
+  assert.equal(inline.kind, "refused");
+  assert.deepEqual(inline.diagnostics.map(row => row.code.rendered), ["TSONIC_INCOMPATIBLE_NATIVE_FLOW"]);
+});
+
 test("selected managed-array extents keep the original references and jagged element types", async () => {
   const source = `
 export function numbers(values: readonly number[]) { return values.length; }

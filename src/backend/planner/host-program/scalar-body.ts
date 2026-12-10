@@ -128,6 +128,7 @@ function optionalScalar(types: Types, type: Type): Type | null {
   const term = types.terms[type];
   if (term?.kind !== "optional") return null;
   const value = types.terms[term.value];
+  if (value?.kind === "array") return term.value;
   if (value?.kind === "primitive") return scalarTypeSpelling(types, term.value) === null ? null : term.value;
   const selected = optionalValueDomainOf(term, id => types.terms[id] ?? null);
   return selected.kind === "optional-value" && (selected.payload === "boolean" || selected.payload === "pointer"
@@ -145,15 +146,14 @@ export function scalarType(types: Types, type: Type, nominal: DeclaredSyntaxOf):
 
 function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, delegate: boolean): CsharpTypeNode | null {
   let current = type;
-  let levels: ("pointer" | "array")[] | null = null;
-  let nullable = false;
+  let levels: ("pointer" | "array" | "nullable")[] | null = null;
   for (;;) {
     const present = optionalScalar(types, current);
     if (present !== null && types.terms[present]?.kind !== "pointer") {
-      if (levels?.[levels.length - 1] === "pointer") return null;
+      if (levels?.length === types.terms.length || levels?.[levels.length - 1] === "pointer") return null;
+      (levels ??= []).push("nullable");
       current = present;
-      nullable = true;
-      break;
+      continue;
     }
     const term = types.terms[present ?? current];
     if (term?.kind !== "pointer" && term?.kind !== "array") break;
@@ -169,9 +169,9 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, delega
       : delegate ? managedDelegateType(types, current, nominal) : null
     : { kind: "PredefinedType", name: spelling };
   if (syntax === null) return null;
-  if (nullable) syntax = { kind: "NullableType", inner: syntax };
   for (let level = levels?.pop(); level !== undefined; level = levels?.pop()) {
-    syntax = level === "pointer" ? { kind: "PointerType", pointee: syntax } : { kind: "ArrayType", elementType: syntax };
+    syntax = level === "pointer" ? { kind: "PointerType", pointee: syntax } : level === "array"
+      ? { kind: "ArrayType", elementType: syntax } : { kind: "NullableType", inner: syntax };
   }
   return syntax;
 }
@@ -445,7 +445,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       const type = types.terms[to];
       const optional = source?.kind === "optional" && source.value === to;
       if (operand === null || !(optional || source?.kind === "intrinsic" && source.intrinsic === "absence") ||
-        type?.kind !== "string" && type?.kind !== "pointer" && type?.kind !== "callable"
+        type?.kind !== "string" && type?.kind !== "pointer" && type?.kind !== "callable" && type?.kind !== "array"
         && !(optional && (type?.kind === "shape" || type?.kind === "declared"))) return refuse(statement.origin, value.kind);
       return assignment(destination, type.kind === "pointer" ? operand : nullForgiving(operand));
     }
