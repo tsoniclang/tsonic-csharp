@@ -100,6 +100,17 @@ const lessThan = (left: CsharpExpression, right: CsharpExpression): CsharpExpres
 const localName = (local: MirBody["locals"][number]["id"]): string => `local${local}`;
 const rangeLengthName = (start: MirBlock["id"]): string => `arrayRangeLength${start}`;
 const content = (statements: readonly CsharpStatement[]): CsharpBlock => ({ kind: "Block", statements });
+
+function absenceGuard(operand: CsharpExpression, throws: boolean): CsharpStatement {
+  const failed: CsharpStatement = throws
+    ? { kind: "ThrowStatement", expression: { kind: "ObjectCreationExpression",
+      type: systemType("NullReferenceException"), arguments: [] } }
+    : { kind: "ExpressionStatement", expression: { kind: "InvocationExpression",
+      callee: { kind: "SimpleMemberAccessExpression", receiver: systemType("Environment"), name: "FailFast" },
+      arguments: [{ kind: "Argument", expression: { kind: "LiteralExpression", value: "An absent native value was used." } }] } };
+  return { kind: "IfStatement", condition: { kind: "BinaryExpression", left: operand, operatorToken: { kind: "EqualsEqualsToken" },
+    right: { kind: "LiteralExpression", value: null } }, thenBody: content([failed]) };
+}
 const refuse = (origin: Origin, operation: string): Refused => ({ kind: "unsupported", origin, operation });
 function* physicalBlocks(body: MirBody): Iterable<MirBlock["id"]> {
   for (const block of body.blocks) yield block.id;
@@ -867,11 +878,25 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
           assignment(destination, { kind: "BinaryExpression", left, right: name(runtimeDivisor), operatorToken }),
         ]) }]);
       }
-      if ((operation.kind !== "pointer-read" && operation.kind !== "pointer-write") || end.unwind.kind !== "none")
+      if ((operation.kind !== "pointer-read" && operation.kind !== "pointer-write") || execution.kind !== "invocation"
+        || execution.writesStorage !== (operation.kind === "pointer-write")
+        || (execution.failure === "none" ? end.unwind.kind !== "none" : execution.failure === "abort" ? end.unwind.kind !== "abort" : !unwinds(end.unwind)))
         return refuse(end.origin, "scalar invocation");
       const [address, value] = end.operands;
-      const pointer = address === undefined ? null : operandOf(body, types, names, address);
+      let pointer = address === undefined ? null : operandOf(body, types, names, address);
       if (pointer === null) return refuse(end.origin, "pointer operand");
+      const prefix: CsharpStatement[] = [];
+      if (execution.failure !== "none") {
+        if (pointer.kind !== "IdentifierName") {
+          const storage = end.operation.decision.operands[0];
+          const type = storage === undefined ? null : names.type(storage);
+          if (type?.kind !== "PointerType") return refuse(end.origin, "nullable pointer operand");
+          const saved = names.generated(`memoryAddress${block.id}`);
+          prefix.push({ kind: "LocalDeclarationStatement", name: saved, type, initializer: pointer });
+          pointer = name(saved);
+        }
+        prefix.push(absenceGuard(pointer, execution.failure === "unwind"));
+      }
       const location: CsharpExpression = { kind: "PrefixUnaryExpression", operatorToken: { kind: "AsteriskToken" }, operand: pointer };
       let statement: CsharpStatement;
       if (operation.kind === "pointer-read") {
@@ -883,7 +908,8 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
         if (supplied === null) return refuse(end.origin, "pointer store operand");
         statement = assignment(location, supplied);
       }
-      return transfer(end.next, [statement]);
+      prefix.push(statement);
+      return transfer(end.next, prefix);
     }
     case "check": {
       const place = body.places[end.place]?.base;
@@ -895,14 +921,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       const original = checkedOptionalSource(body, types, names, end.place);
       if (original === null || !throws && end.unwind.kind !== "abort")
         return refuse(end.origin, "scalar presence check");
-      const failed: CsharpStatement = throws
-        ? { kind: "ThrowStatement", expression: { kind: "ObjectCreationExpression",
-          type: systemType("NullReferenceException"), arguments: [] } }
-        : { kind: "ExpressionStatement", expression: { kind: "InvocationExpression",
-          callee: { kind: "SimpleMemberAccessExpression", receiver: systemType("Environment"), name: "FailFast" },
-          arguments: [{ kind: "Argument", expression: { kind: "LiteralExpression", value: "An absent native value was used." } }] } };
-      return transfer(end.next, [{ kind: "IfStatement", condition: { kind: "BinaryExpression", left: original, operatorToken: { kind: "EqualsEqualsToken" },
-        right: { kind: "LiteralExpression", value: null } }, thenBody: content([failed]) }]);
+      return transfer(end.next, [absenceGuard(original, throws)]);
     }
     default: return refuse(end.origin, end.kind);
   }

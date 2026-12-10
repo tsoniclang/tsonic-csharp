@@ -3503,6 +3503,7 @@ test("the C# receiver emits the Host's selected pointer operations with no runti
   assert.match(artifact.text, /\*pointer = value;/u);
   assert.match(artifact.text, /local\d+ = \*pointer;/u);
   assert.doesNotMatch(artifact.text, /\b(?:permit|grant|store|load)\(/u);
+  assert.doesNotMatch(artifact.text, /NullReferenceException|FailFast/u);
   const driver = `using System;
 public class Entry {
     public static unsafe void Main() {
@@ -3599,6 +3600,58 @@ public class Entry {
     assert.equal(runNative(artifact, driver, { allowUnsafe: true }),
       ["False:False", "True:True", "True:True", "True", ...absence === "unwind" ? ["absent unwound"] : [], "False:False"].join("\n"));
   }
+});
+
+test("a nullable pointer store evaluates its value before the addressed write can fail", async () => {
+  const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
+  const { installedUnsafeMarker } = await import(fixtureFiles("front/native-memory.mjs"));
+  const fixture = await loadFrontFixture();
+  const source = `import { grant as permit } from "native:permissions";
+import { type Ptr, store } from "native-memory";
+export function write(pointer:Ptr<boolean>|undefined, value:()=>boolean):void { permit(); store(pointer!, value()); }
+export function saved(pointer:Ptr<boolean>|undefined, replacement:Ptr<boolean>|undefined):void {
+  permit(); store(pointer!, (pointer = replacement) === undefined);
+}
+export function caught(pointer:Ptr<boolean>|undefined, value:boolean):boolean {
+  permit(); try { store(pointer!, value); return true; } catch { return false; }
+}
+export function literal(value:boolean):boolean { permit(); try { store<boolean>(undefined!, value); return true; } catch { return false; } }
+export function erased(pointer:Ptr<boolean>|undefined):Ptr<boolean> { return pointer!; }`;
+  const permission = installedUnsafeMarker(fixture);
+  const input = await csharpMemoryInput(fixture, source, ["write", "saved", "caught", "literal", "erased"], permission);
+  const result = compileCsharpInput(fixture, selectedPaths, input, (program, options, target) => {
+    for (const [entry, failure] of [["write", "escape"], ["caught", "handler"]]) {
+      const exported = program.index.initialization.external.find(row => row.name === entry);
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === exported.definitions[0]);
+      const operations = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "invoke"
+        && end.operation.decision.operation.kind === "pointer-write");
+      assert.equal(operations.length, 1);
+      assert.equal(operations[0].operation.decision.execution.failure, "unwind");
+      assert.equal(operations[0].unwind.kind, failure);
+      assert.equal(body.mir.blocks.some(block => block.terminator.kind === "check"), false);
+    }
+    return emitScalarTarget(program, options, target);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal(runNative(artifact, `using System;
+public class Entry {
+  public static unsafe void Main() {
+    var cell = false; var calls = 0;
+    Func<bool> value = () => { ++calls; return true; };
+    Module.write(&cell, value);
+    try { Module.write(null, value); } catch (NullReferenceException) { Console.Write($"{cell}:{calls}:"); }
+    var original = new InvalidOperationException();
+    try { Module.write(null, () => throw original); } catch (Exception error) { Console.Write(ReferenceEquals(original, error)); }
+    Console.Write($":{Module.caught(null, false)}:{Module.caught(&cell, false)}:{cell}:{Module.erased(null) == null}");
+    Module.saved(&cell, null);
+    Console.Write($":{cell}:{Module.literal(false)}");
+  }
+}`, { allowUnsafe: true }), "True:2:True:False:True:False:True:True:False");
+  const invalid = await csharpMemoryInput(fixture, source.replace("store(pointer!, value())", "store(pointer, value())"), ["write"], permission);
+  const denied = compileCsharpInput(fixture, selectedPaths, invalid, () => assert.fail("an invalid store reached the emitter"));
+  assert.equal(denied.kind, "refused");
+  assert.deepEqual(denied.diagnostics.map(row => row.code.rendered), ["TS2345"]);
 });
 
 test("the scalar C# planner consumes a genuine Host program and preserves integer laws in a checked project", async () => {
