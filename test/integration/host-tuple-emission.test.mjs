@@ -38,3 +38,22 @@ test("a native value tuple is assembled and its destructured elements keep their
 (long, int) pair = Module.pair(9007199254740993L, -17);
 System.Console.Write($"{Module.first(pair)}:{Module.second(pair)}");`), "9007199254740993:-17");
 });
+
+test("an unused tuple formal needs no field origins and forwarding a copy keeps its contained reference", async () => {
+  const source = `import type { int } from "@tsonic/csharp/types.js";
+    type Pair = [id:int, items?:int[]];
+    export function ignores(input:Pair):boolean { return true; }
+    export function forwards(input:Pair):Pair { return input; }`;
+  const result = await compileReflectedSource(source, ["ignores", "forwards"],
+    (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+int[] items = { 7 };
+(int, int[]?) original = (3, items);
+var copy = Module.forwards(original);
+copy.Item1 = 42;
+copy.Item2![0] = 9;
+System.Console.Write($"{Module.ignores((1, null))}:{Module.forwards((1, null)).Item2 is null}:{original.Item1}:{items[0]}");`,
+  { nullable: true }), "True:True:3:9");
+});
