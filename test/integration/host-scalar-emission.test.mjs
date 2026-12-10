@@ -2733,15 +2733,21 @@ test("postfix assertions and present reads preserve the actual delegate referenc
       if (value === undefined) return fallback;
       return value!;
     }
-  `, ["keep", "choose"], (program, options, target) => target.handoff(program, options));
+    export function invoke(value:Callback|undefined, arg:boolean):boolean {
+      if (value === undefined) return false;
+      return (value!)(arg);
+    }
+  `, ["keep", "choose", "invoke"], (program, options, target) => target.handoff(program, options));
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
   assert.doesNotMatch(artifact.text, /GetValueOrDefault|NullReferenceException|DynamicInvoke/u);
   assert.equal(runNative(artifact, `using System;
-    Func<bool,bool> fn = value => !value;
+    int calls = 0;
+    Func<bool,bool> fn = value => { ++calls; return !value; };
     Console.Write($"{Module.keep(null) is null}:{ReferenceEquals(fn, Module.keep(fn))}:");
-    Console.Write($"{ReferenceEquals(fn, Module.choose(null, fn))}:{ReferenceEquals(fn, Module.choose(fn, null!))}");
-  `, { nullable: true }), "True:True:True:True");
+    Console.Write($"{ReferenceEquals(fn, Module.choose(null, fn))}:{ReferenceEquals(fn, Module.choose(fn, null!))}:");
+    Console.Write($"{Module.invoke(null, false)}:{Module.invoke(fn, false)}:{calls}");
+  `, { nullable: true }), "True:True:True:True:False:True:1");
 });
 
 test("singleton-returning delegates call through a boolean formal without an adapter", async () => {
