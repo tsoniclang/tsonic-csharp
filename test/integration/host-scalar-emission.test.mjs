@@ -2730,6 +2730,24 @@ System.Console.Write($"{box.cell.read()}:{object.ReferenceEquals(cell,box.curren
     "True:True:True");
 });
 
+test("an incoming class method dispatches to the native caller's override and preserves its throw", async () => {
+  const result = await compileReflectedSource(`
+    class Box { read(flag:boolean):boolean{return flag;} }
+    class Inverted extends Box { override read(flag:boolean):boolean{return !flag;} }
+    function replace(box:Box):boolean{box=new Box(); return box.read(false);}
+    export function changed():boolean{return replace(new Inverted());}
+    export function run(box:Box,flag:boolean):boolean{return (box.read)(flag);}
+  `, ["run", "changed"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.equal(runNative(result.value.artifacts.find(row => row.path === "Module.cs"), `
+System.Console.Write($"{Module.changed()}:{Module.run(new Box(),false)}:{Module.run(new Other(),false)}:");
+var fault=new System.ArgumentException();
+try { _=Module.run(new Throws(fault),false); } catch(System.ArgumentException caught) { System.Console.Write(object.ReferenceEquals(caught,fault)); }
+sealed class Other : Box { public override bool read(bool flag) => !flag; }
+sealed class Throws(System.ArgumentException fault) : Box { public override bool read(bool flag) => throw fault; }`),
+    "False:False:True:True");
+});
+
 test("a generic method keeps its binder spelling when the same-named source local is not an emitted formal", async () => {
   const result = await compileReflectedSource(`
     class Box{value<U>(arg:U):U{const U=arg;return U;}}
