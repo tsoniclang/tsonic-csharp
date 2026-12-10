@@ -2750,6 +2750,21 @@ test("postfix assertions and present reads preserve the actual delegate referenc
   `, { nullable: true }), "True:True:True:True:False:True:1");
 });
 
+test("asserted direct, saved and forwarded callees execute the selected native code", async () => {
+  const result = await compileReflectedSource(`
+    function named(flag:boolean, flip:boolean=false):boolean { return flip ? !flag : flag; }
+    function through(code:(flag:boolean)=>boolean, flag:boolean):boolean { return ((code!)!)(flag); }
+    export function run(flag:boolean):boolean {
+      const saved=(value:boolean):boolean=>!value;
+      return (named!)((saved!)(flag)) && (through!)(value=>!value, flag);
+    }
+  `, ["run"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.doesNotMatch(artifact.text, /DynamicInvoke|NullReferenceException|FailFast/u);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.run(false)}:{Module.run(true)}");'), "True:False");
+});
+
 test("singleton-returning delegates call through a boolean formal without an adapter", async () => {
   const result = await compileReflectedSource(`
     function through(code: () => boolean): boolean { return code(); }
