@@ -57,3 +57,24 @@ copy.Item2![0] = 9;
 System.Console.Write($"{Module.ignores((1, null))}:{Module.forwards((1, null)).Item2 is null}:{original.Item1}:{items[0]}");`,
   { nullable: true }), "True:True:3:9");
 });
+
+test("a fixed native tuple initializes only its omitted trailing optional slots to absence", async () => {
+  const source = `import type { int } from "@tsonic/csharp/types.js";
+    type Product = Parameters<(first:int, label?:string, enabled?:boolean)=>void>;
+    type Single = Parameters<(value?:int)=>void>;
+    function take(values:Product):Product { return values; }
+    function takeSingle(values:Single):Single { return values; }
+    export function prefix(id:int):Product { return take([id]); }
+    export function supplied(id:int, label:string, enabled:boolean):Product { return take([id,label,enabled]); }
+    export function empty():Single { return takeSingle([]); }`;
+  const result = await compileReflectedSource(source, ["prefix", "supplied", "empty"],
+    (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+(int, string?, bool?) prefix = Module.prefix(7);
+(int, string?, bool?) supplied = Module.supplied(8, "", false);
+System.ValueTuple<int?> empty = Module.empty();
+System.Console.Write($"{prefix.Item1}:{prefix.Item2 is null}:{prefix.Item3 is null}:{supplied.Item2 == ""}:{supplied.Item3 == false}:{empty.Item1 is null}");`,
+  { nullable: true }), "7:True:True:True:True:True");
+});
