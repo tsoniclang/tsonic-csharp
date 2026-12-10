@@ -2567,6 +2567,27 @@ System.Console.Write($"{number}:{box.get()}:{Module.flag(true)}:{Module.text("op
     "9223372036854775807:-9223372036854775808:True:open");
 });
 
+test("open class defaults and initializers preserve the actual field and virtual receiver", async () => {
+  const result = await compileReflectedSource(`
+    export class Cell<T> {
+      ready:boolean=true;
+      constructor(public value:T,public other:T=value){}
+      helper():T{return this.other;}
+      read():T{return this.helper();}
+    }
+    export function expose(value:Cell<boolean>):Cell<boolean>{return value;}
+  `, ["expose"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var omitted=new Cell<long>(long.MaxValue);
+var supplied=new Cell<long>(long.MaxValue,long.MinValue);
+Cell<long> derived=new Changed(31);
+System.Console.Write($"{omitted.ready}:{omitted.read()}:{supplied.read()}:{derived.read()}");
+sealed class Changed(long value):Cell<long>(value){public override long helper()=>other+1;}`),
+    "True:9223372036854775807:-9223372036854775808:32");
+});
+
 test("an exposed generic class retains its uncalled members and distinct equal-applied binders", async () => {
   const result = await compileReflectedSource(`
     export class Pair<Left,Right> {

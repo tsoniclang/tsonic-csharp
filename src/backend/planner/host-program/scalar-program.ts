@@ -328,11 +328,12 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   function bodyOf({ body, entry, placement }: Candidate): ScalarBodyPlan | NativeFieldInitializer {
     const owner = body.kind === "declaration" ? placement?.owner : undefined;
     const openReceiver = owner === undefined ? null : applyNominal(owner, parameter => owner.parameters.get(parameter) ?? null);
-    const locationType = (storage: Storage) => {
+    const lexicalReceiver = (storage: Storage) => {
       const term = index.types.terms[storage];
-      if (openReceiver !== null && term?.kind === "self" && classes.get(term.owner) === openReceiver.owner) return openReceiver.type;
-      return scopedType(storage, openReceiver?.arguments);
+      return openReceiver !== null && term?.kind === "self" && classes.get(term.owner) === openReceiver.owner ? openReceiver : null;
     };
+    const locationType = (storage: Storage) => lexicalReceiver(storage)?.type ?? scopedType(storage, openReceiver?.arguments);
+    const receiverOwner = (storage: Storage) => lexicalReceiver(storage)?.owner ?? declaredNominal(index.types.terms[storage]);
     const signature = index.types.signatures[body.tir.signature];
     const header = body.mir.blocks[0];
     if (signature === undefined || header === undefined) throw new Error("A selected body must carry its signature and entry.");
@@ -370,7 +371,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       },
       taskCompletion: tasks.completion,
       field(projection, receiver, storage) {
-        const applied = openReceiver !== null && receiver === body.tir.classReceiver?.storage ? openReceiver : classAt(receiver);
+        const applied = lexicalReceiver(receiver) ?? classAt(receiver);
         if (applied === null) return native.field(projection, receiver, storage);
         const declaration = projection.member.decision.primary;
         if (declaration === null) return null;
@@ -397,7 +398,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       callee(call, provided) {
         const actual = call.callee;
         if (actual.kind === "virtual") {
-          const owner = declaredNominal(index.types.terms[actual.slot.carrier]);
+          const owner = receiverOwner(actual.slot.carrier);
           const declaration = actual.slot.decision.advertised.declaration;
           if (owner?.kind === "interface") {
             const selected = interfaceMember(owner, declaration, actual.slot.decision.bindings);
@@ -410,7 +411,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         }
         if (actual.kind === "accessor") {
           const place = call.receiver?.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
-          const receiver = place === undefined ? null : declaredNominal(index.types.terms[place.storage]);
+          const receiver = place === undefined ? null : receiverOwner(place.storage);
           let name: string;
           let qualifier: CsharpTypeNode | undefined;
           if (actual.endpoint.body === null) {
