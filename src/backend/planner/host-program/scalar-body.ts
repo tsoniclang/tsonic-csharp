@@ -70,7 +70,7 @@ export type ScalarCallTarget =
   | { readonly kind: "pre-base-default"; readonly member: CsharpExpression }
   | { readonly kind: "receiver-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[];
       readonly declaringReceiver?: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
-  | { readonly kind: "member"; readonly receiver: CsharpTypeNode | null; readonly name: string;
+  | { readonly kind: "member"; readonly receiver: CsharpTypeNode | null; readonly name: string; readonly declaringReceiver?: CsharpTypeNode;
       readonly invocation: { readonly operation: "property-get" } |
         { readonly operation: "property-set" | "event-add" | "event-remove"; readonly valueParameterIndex: 0 };
       readonly discarded: CsharpTypeNode | null };
@@ -780,7 +780,9 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
           if ((end.receiver === null) !== (target.receiver !== null)) return refuse(end.origin, "native member receiver");
           const receiver = end.receiver === null ? target.receiver : operandOf(body, types, names, end.receiver);
           if (receiver === null) return refuse(end.origin, "native member receiver");
-          const selected = selectedMemberExpression(receiver, target.name, [], arguments_, target.invocation);
+          const qualified: CsharpExpression = target.declaringReceiver === undefined ? receiver
+            : { kind: "ParenthesizedExpression", expression: { kind: "CastExpression", type: target.declaringReceiver, expression: receiver } };
+          const selected = selectedMemberExpression(qualified, target.name, [], arguments_, target.invocation);
           if (selected === undefined || target.invocation.operation !== "property-get" && end.destination !== null)
             return refuse(end.origin, "native member transport");
           if (target.discarded !== null) return transfer(end.next, [{ kind: "LocalDeclarationStatement",

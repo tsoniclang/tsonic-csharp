@@ -2490,6 +2490,69 @@ sealed class Container : Holder {
 }`), "True:SG");
 });
 
+test("a derived interface accesses the property declared by its native base interface", async () => {
+  const result = await compileReflectedSource(`
+    interface BaseSlot { value:boolean; }
+    interface Slot extends BaseSlot { tag():boolean; }
+    export function exchange(slot:Slot, next:boolean):boolean {slot.value=next;return slot.value;}
+  `, ["exchange"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var cell=new External();
+Slot selected=cell;
+BaseSlot inherited=selected;
+System.Console.Write($"{Module.exchange(selected,true)}:{inherited.value}:{cell.Trace}");
+sealed class External : Slot {
+  private bool current;
+  public string Trace="";
+  public bool tag()=>false;
+  public bool value {get{Trace+="G";return current;}set{Trace+="S";current=value;}}
+}`), "True:True:SGG");
+});
+
+test("a diamond of base interfaces forwards one shared property to the same addressable field", async () => {
+  const result = await compileReflectedSource(`
+    interface BaseSlot {value:boolean;}
+    interface Left extends BaseSlot {}
+    interface Right extends BaseSlot {}
+    interface Both extends Left,Right {}
+    class Cell implements Both { value:boolean=false; }
+    export function create():Cell {return new Cell();}
+    export function set(slot:Both,next:boolean):void {slot.value=next;}
+  `, ["create", "set"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var cell=Module.create();
+Both both=cell;
+Left left=both;
+Right right=both;
+ref bool field=ref cell.value;
+Module.set(both,true);
+System.Console.Write($"{field}:{left.value}:{right.value}|");
+right.value=false;
+System.Console.Write($"{field}:{left.value}");`), "True:True:True|False:False");
+});
+
+test("an inherited interface method dispatches to the original external implementation", async () => {
+  const result = await compileReflectedSource(`
+    interface Reader {read(flag:boolean):boolean;}
+    interface Child extends Reader {peer():boolean;}
+    export function run(value:Child,flag:boolean):boolean {return value.read(flag);}
+  `, ["run"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var instance=new External();
+System.Console.Write($"{Module.run(instance,true)}:{instance.Count}");
+sealed class External : Child {
+  public int Count;
+  bool Reader.read(bool flag){Count++;return !flag;}
+  public bool peer()=>true;
+}`), "False:1");
+});
+
 test("an interface call on an incoming native object uses its declared slot and real exception", async () => {
   const compiled = await compileReflectedSource(`
 interface Reader { read(flag:boolean):boolean; echo(value:Reader):Reader; }

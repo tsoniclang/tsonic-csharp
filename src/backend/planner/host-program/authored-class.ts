@@ -81,6 +81,7 @@ export interface AuthoredInterface {
   readonly name: string;
   readonly type: CsharpTypeNode;
   readonly origin: Interface["origin"];
+  readonly bases: readonly Definition[];
   readonly members: ReadonlyMap<Definition, { readonly name: string; readonly declaration: InterfaceMember }>;
 }
 
@@ -152,9 +153,18 @@ function selectedClass(declaration: Class, originalName: string, base: Definitio
   return { kind: "class", name, memberNames, originalName, origin: declaration.origin, type: qualify(name), base, interfaces, fields, callables, explicitConstructor, constructorFormals, parameterDefaults };
 }
 
-function selectedInterface(declaration: Interface, originalName: string, allocate: AllocateClassName,
+function selectedInterface(program: HostProgram, declaration: Interface, originalName: string, allocate: AllocateClassName,
   qualify: (name: string) => CsharpTypeNode): AuthoredInterface | null {
-  if (declaration.heritageClauses !== null) return null;
+  const bases: Definition[] = [];
+  for (const clause of declaration.heritageClauses?.nodes ?? []) {
+    if (clause.token !== "ExtendsKeyword") return null;
+    for (const type of clause.tsonic.types) {
+      const selected = program.index.types.terms[type];
+      if (selected?.kind !== "declared" || selected.facet !== "instance" || selected.arguments.length !== 0
+        || selected.extent !== null || selected.definition === declaration.tsonic.definition) return null;
+      bases.push(selected.definition);
+    }
+  }
   const members = new Map<Definition, { readonly name: string; readonly declaration: InterfaceMember }>();
   const names = new Set<string>();
   for (const member of declaration.members.nodes) {
@@ -167,7 +177,7 @@ function selectedInterface(declaration: Interface, originalName: string, allocat
     members.set(member.tsonic.definition, { name, declaration: member });
   }
   const name = allocate(originalName, names);
-  return { kind: "interface", originalName, name, type: qualify(name), origin: declaration.origin, members };
+  return { kind: "interface", originalName, name, type: qualify(name), origin: declaration.origin, members, bases };
 }
 
 export function prepareAuthoredNominals(program: HostProgram, allocate: AllocateClassName,
@@ -185,7 +195,7 @@ export function prepareAuthoredNominals(program: HostProgram, allocate: Allocate
       const original = declaration.name === null ? undefined : tryCsharpIdentifier(declaration.name.text);
       if (declaration.kind === "InterfaceDeclaration") {
         interfaces.set(declaration.tsonic.definition, original === undefined || declaration.tsonic.parameters.length !== 0
-          || interfaces.has(declaration.tsonic.definition) ? null : selectedInterface(declaration, original, allocate, qualify));
+          || interfaces.has(declaration.tsonic.definition) ? null : selectedInterface(program, declaration, original, allocate, qualify));
         continue;
       }
       if (original === undefined || declaration.tsonic.parameters.length !== 0) {
@@ -213,7 +223,7 @@ export function prepareAuthoredNominals(program: HostProgram, allocate: Allocate
 }
 
 export function interfaceDeclaration(owner: AuthoredInterface, program: HostProgram,
-  typeOf: (storage: Nominal["arguments"][number]) => CsharpTypeNode | null): CsharpInterfaceDeclaration | null {
+  typeOf: (storage: Nominal["arguments"][number]) => CsharpTypeNode | null, bases: readonly CsharpTypeNode[]): CsharpInterfaceDeclaration | null {
   const members: CsharpInterfaceMember[] = [];
   for (const { name, declaration } of owner.members.values()) {
     if (declaration.kind === "PropertySignature") {
@@ -241,7 +251,24 @@ export function interfaceDeclaration(owner: AuthoredInterface, program: HostProg
     }
     members.push({ kind: "MethodDeclaration", name, returnType, parameters, ...(unsafe ? { modifiers: ["unsafe"] } : {}) });
   }
-  return { kind: "InterfaceDeclaration", name: owner.name, modifiers: ["internal"], members };
+  return { kind: "InterfaceDeclaration", name: owner.name, modifiers: ["internal"], members,
+    ...(bases.length === 0 ? {} : { interfaces: bases }) };
+}
+
+export function* interfaceLineage(roots: readonly AuthoredInterface[], interfaces: ReadonlyMap<Definition, AuthoredInterface | null>):
+  Generator<AuthoredInterface> {
+  const pending = [...roots];
+  const seen = new Set<AuthoredInterface>();
+  for (let index = 0; index < pending.length; index++) {
+    const owner = pending[index];
+    if (owner === undefined || seen.has(owner)) continue;
+    seen.add(owner);
+    yield owner;
+    for (const definition of owner.bases) {
+      const base = interfaces.get(definition);
+      if (base != null) pending.push(base);
+    }
+  }
 }
 
 function writableProperty(declaration: Extract<InterfaceMember, { readonly kind: "PropertySignature" }>): boolean {
