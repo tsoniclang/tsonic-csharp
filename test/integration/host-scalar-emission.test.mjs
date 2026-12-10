@@ -2765,6 +2765,24 @@ test("asserted direct, saved and forwarded callees execute the selected native c
   assert.equal(runNative(artifact, 'System.Console.Write($"{Module.run(false)}:{Module.run(true)}");'), "True:False");
 });
 
+test("a forwarded external callback preserves its arguments and exception across the helper", async () => {
+  const result = await compileReflectedSource(`
+    function through(code:(v:boolean)=>boolean, flag:boolean):boolean { return code(flag); }
+    export function run(flag:boolean, peer:(v:boolean)=>boolean):boolean { return through(peer, flag); }
+    export function caught(peer:(v:boolean)=>boolean):boolean { try { return through(peer,true); } catch { return false; } }
+  `, ["run", "caught"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const [artifact] = result.value.artifacts;
+  assert.equal(runNative(artifact, `using System;
+    int calls = 0;
+    Func<bool,bool> peer = value => { ++calls; return !value; };
+    var thrown = new InvalidOperationException();
+    Console.Write($"{Module.run(false, peer)}:{Module.run(true, peer)}:{calls}:");
+    try { Module.run(false, value => throw thrown); } catch (Exception seen) { Console.Write(ReferenceEquals(thrown, seen)); }
+    Console.Write($":{Module.caught(value => value)}:{Module.caught(value => throw thrown)}");
+  `, { nullable: true }), "True:False:2:True:True:False");
+});
+
 test("singleton-returning delegates call through a boolean formal without an adapter", async () => {
   const result = await compileReflectedSource(`
     function through(code: () => boolean): boolean { return code(); }
