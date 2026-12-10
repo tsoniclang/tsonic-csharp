@@ -2672,8 +2672,7 @@ test("generic callbacks use native parameter types from written binders and inde
   const result = await compileReflectedSource(`
     function apply<Left, Right>(fn: (input: Right) => Left, value: Right): Left { return fn(value); }
     function pair<T>(first: T, fn: (input: T) => T, last: T): T { return fn(last); }
-    function word(input: boolean): string { if (input) return "on"; return "off"; }
-    export function truth(value: boolean): string { return apply<string, boolean>(input => word(input), value); }
+    export function truth(value: boolean): string { return apply<string, boolean>(input => input ? "on" : "off", value); }
     export function text(value: string): boolean { return apply<boolean, string>(input => input === "on", value); }
     export function reverse(value: boolean): boolean { const next = !value; return pair(value, input => !input, next); }
     export function repeat(value: string): string { return pair(value, input => input + "!", value); }
@@ -2685,6 +2684,26 @@ test("generic callbacks use native parameter types from written binders and inde
   assert.equal(runNative(artifact, `string off = Module.truth(false); bool on = Module.text("on");
     System.Console.Write($"{off}:{on}:{Module.reverse(false)}:{Module.repeat("word")}");
   `), "off:True:False:word!");
+});
+
+test("conditional expressions place only the chosen arm in their common native scalar result", async () => {
+  const result = await compileReflectedSource(`
+    let called: boolean = false;
+    function word(): string { called = true; return "right"; }
+    export function text(flag: boolean) { return flag ? "left" : word(); }
+    export function observed(): boolean { return called; }
+    export function truth(flag: boolean) { return flag ? false : true; }
+    export function integer(flag: boolean) { return flag ? 1 : 2; }
+    export function real(flag: boolean): number { return flag ? 0.25 : 0.5; }
+  `, ["text", "observed", "truth", "integer", "real"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+    string left = Module.text(true); bool before = Module.observed();
+    string right = Module.text(false); bool after = Module.observed();
+    long integer = Module.integer(false); double real = Module.real(true);
+    System.Console.Write($"{left}:{before}:{right}:{after}:{Module.truth(false)}:{integer}:{real}");
+  `), "left:False:right:True:True:2:0.25");
 });
 
 test("inferred callable locals invoke the actual saved delegate after assignment or a call result", async () => {
