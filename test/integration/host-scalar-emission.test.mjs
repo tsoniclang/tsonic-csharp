@@ -2710,6 +2710,50 @@ System.Console.Write($"{Module.fromSource(null)}:{Module.counts()}");
   assert.deepEqual(refused.diagnostics.map(row => row.code.rendered), ["TS18048"]);
 });
 
+test("a supplied nominal absence reaches the native formal without selecting its default", async () => {
+  const source = `
+    import type { int } from "@tsonic/csharp/types.js";
+    class Payload { constructor(public value:int) {} }
+    let defaults:int = 0;
+    function fallback():Payload { defaults = defaults + 1; return new Payload(7); }
+    function select(value:Payload|null|undefined = fallback()):int { return value?.value ?? (9 as int); }
+    export function omitted():int { return select(); }
+    export function suppliedUndefined():int { return select(undefined); }
+    export function suppliedNull():int { return select(null); }
+    export function count():int { return defaults; }
+  `;
+  const entries = ["omitted", "suppliedUndefined", "suppliedNull", "count"];
+  const result = await compileReflectedSource(source, entries, (program, options, target) => {
+    const bodies = program.modules.flatMap(module => module.bodies);
+    for (const name of entries.slice(0, 3)) {
+      const owner = program.index.initialization.external.find(row => row.name === name).definitions[0];
+      const caller = bodies.find(row => row.kind === "selected" && row.tir.owner === owner);
+      const calls = caller.mir.blocks.map(block => block.terminator).filter(row => row.kind === "call");
+      assert.equal(calls.length, 1, name);
+      assert.deepEqual(calls[0].arguments.map(argument => argument.kind), [name === "omitted" ? "omitted" : "value"], name);
+      assert.equal(caller.mir.blocks.some(block => block.terminator.kind === "check"), false, name);
+    }
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `System.Console.Write($"{Module.suppliedUndefined()}:{Module.suppliedNull()}:{Module.count()}|{Module.omitted()}:{Module.count()}");`,
+    { nullable: true }), "9:9:0|7:1");
+
+  const invalid = `
+    import type { int } from "@tsonic/csharp/types.js";
+    class Payload { constructor(public value:int) {} }
+    function select(value:Payload):int { return value.value; }
+    export function suppliedUndefined():int { return select(undefined); }
+    export function suppliedNull():int { return select(null); }
+  `;
+  const refused = await compileReflectedSource(invalid, ["suppliedUndefined", "suppliedNull"], () =>
+    assert.fail("a supplied absence for a required reference must fail source checking"));
+  assert.deepEqual(refused.diagnostics.map(row => [row.code.rendered, row.site.origin.start]), [
+    ["TS2345", invalid.indexOf("undefined")], ["TS2345", invalid.indexOf("null")],
+  ]);
+});
+
 test("a user utility alias transports its concrete authored native carrier, not its unused type argument", async () => {
   const source = `
     import type { int } from "@tsonic/csharp/types.js";

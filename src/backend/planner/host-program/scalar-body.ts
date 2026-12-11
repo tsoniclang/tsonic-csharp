@@ -313,12 +313,11 @@ function integerLiteral(carrier: string | null, integer: bigint, addressWidth: S
   return wide ? { kind: "UncheckedExpression", expression } : expression;
 }
 
-function constant(types: Types, row: MirConstant, addressWidth: ScalarBodyNames["addressWidth"]): CsharpExpression | null {
-  if (row.value.kind !== "literal") return null;
-  const value = row.value.value;
-  if (value.kind === "absence") return optionalPayload(types, row.type) !== null || absenceType(types, row.type)
+function renderLiteral(types: Types, storage: Type, value: Extract<MirConstant["value"], { kind: "literal" }>["value"],
+  addressWidth: ScalarBodyNames["addressWidth"]): CsharpExpression | null {
+  if (value.kind === "absence") return optionalPayload(types, storage) !== null || absenceType(types, storage)
     ? { kind: "LiteralExpression", value: null } : null;
-  const carrier = scalarTypeSpelling(types, row.type);
+  const carrier = scalarTypeSpelling(types, storage);
   if (value.kind === "boolean" && carrier === "bool") return { kind: "LiteralExpression", value: value.value };
   if (value.kind === "string" && carrier === "string") return { kind: "LiteralExpression", value: value.value };
   if (value.kind === "number" && carrier === "double") {
@@ -421,7 +420,8 @@ function operandOf(body: MirBody, types: Types, names: ScalarAccess, operand: Mi
   if (operand.kind === "place") return placeOf(body, types, names, operand.place, "read");
   const row = body.constants[operand.constant];
   if (row === undefined) return null;
-  if (row.value.kind !== "observation") return constant(types, row, names.addressWidth);
+  if (row.value.kind !== "observation") return row.value.kind === "literal"
+    ? renderLiteral(types, row.type, row.value.value, names.addressWidth) : null;
   const selected = names.layoutValue(row.id);
   if (selected === undefined) return null;
   const carrier = scalarTypeSpelling(types, row.type);
@@ -614,6 +614,12 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       return assignment(destination, embedding.conversion === "numeric" ? { kind: "UncheckedExpression", expression: conversion } : conversion);
     }
     const target = optionalPayload(types, to);
+    if (embedding.conversion === "literal-fit" && value.operand.kind === "constant") {
+      const row = body.constants[value.operand.constant];
+      const expression = row?.type === from && row.value.kind === "literal"
+        ? renderLiteral(types, to, row.value.value, names.addressWidth) : null;
+      return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
+    }
     if (embedding.conversion === "optional-integer-literal" && target !== null && value.operand.kind === "constant") {
       const row = body.constants[value.operand.constant];
       const literal = row?.type === from && row.value.kind === "literal" ? row.value.value : null;
