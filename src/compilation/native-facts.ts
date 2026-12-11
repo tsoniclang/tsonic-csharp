@@ -12,6 +12,7 @@ export function csharpNativeFacts(addressWidth: 32 | 64 | null): HostAnalysisInp
     ],
     arrayExtents: [{ carrier: "array", result: "int32" }],
     arrayIteration: "indexed",
+    declaredStructuralMember: "property",
     stringIteration: "utf16-code-points",
     arrayConstruction: { kind: "exact-length", extentFailure: "unwind", rangeCopy: "contiguous" },
     nativeIntegerWidths: [

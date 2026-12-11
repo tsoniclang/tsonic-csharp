@@ -2,6 +2,28 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { compileReflectedSource, runNative } from "../helpers/native-source-package.mjs";
 
+for (const library of ["native", "es5"]) test(`mapped readonly arguments preserve identity and independent copies (${library})`, { timeout: 300_000 }, async () => {
+  const result = await compileReflectedSource(`
+type Item = { count: number; label: string };
+function read(value: Readonly<Item>): number { return value.count; }
+function clone(value: Readonly<Item>): Item { return { ...value }; }
+export function run(): boolean {
+  const item: Item = { count: 1, label: "first" };
+  const view: Readonly<Item> = item;
+  const copy = clone(view);
+  item.count = 7;
+  copy.count = 9;
+  return read(view) === 7 && copy.count === 9 && item.count === 7;
+}`, ["run"], (program, options, target) => target.handoff(program, options), [], { library });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  const view = /interface (ObjectShape_\w+)<out Property0, out Property1>/u.exec(artifact.text);
+  const writable = /interface ObjectShape_\w+<Property0, Property1> : global::(ObjectShape_\w+)<Property0, Property1>/u.exec(artifact.text);
+  assert.ok(view && writable);
+  assert.equal(writable[1], view[1]);
+  assert.equal(runNative(artifact, "System.Console.Write(Module.run());"), "True");
+});
+
 test("each structural literal allocates its own native object with its selected property storage", async () => {
   const result = await compileReflectedSource(`
 type Item = { count:number; label:string };
@@ -100,6 +122,35 @@ sealed class Item : ${writable[1]}<double, string> {
   public double count { get { Reads++; return stored; } set => stored = value; }
   public string label { get; set; } = "";
 }`, { nullable: true }), "True:True:0:7.5:1");
+});
+
+test("a declared writable structural slot invokes the external setter and reads back its value", async () => {
+  const result = await compileReflectedSource(`
+type Item = { count:number };
+export function update(value:Item):number { value.count = 8.25; return value.count; }
+`, ["update"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  const declaration = /update\(global::(ObjectShape_\w+)<double> value\)/u.exec(artifact.text);
+  assert.ok(declaration);
+  assert.equal(runNative(artifact, `
+var item = new Item();
+double received = Module.update(item);
+item.Fail = true;
+bool original = false;
+try { Module.update(item); } catch (System.Exception error) { original = object.ReferenceEquals(error, item.Error); }
+System.Console.Write($"{received}:{item.Accesses}:{original}");
+sealed class Item : ${declaration[1]}<double> {
+  public string Accesses = "";
+  public readonly System.Exception Error = new();
+  public bool Fail;
+  private double stored;
+  public double count {
+    get { Accesses += "G"; return stored; }
+    set { Accesses += "S"; if (Fail) throw Error; stored = value + 1; }
+  }
+}
+`), "9.25:SGS:True");
 });
 
 test("mapped property parameters use the original native interface reference and selected slot types", async () => {
