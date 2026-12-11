@@ -57,3 +57,46 @@ test("an invalid string search retains its checker diagnostic without native han
   assert.deepEqual(result.diagnostics.map(row => [row.code.rendered, row.site.origin.start, row.site.origin.length]),
     [["TS2345", source.indexOf("12"), 2]]);
 });
+
+test("a numeric assertion in a placed initializer retains the actual captured native value", async () => {
+  const source = `
+    import type { int } from "@tsonic/csharp/types.js";
+    export function declared(value: int): int { const copy: int = value as int; return copy; }
+    export function inferred(value: string): number {
+      const index = value.indexOf(":");
+      const copy: number = index as number;
+      return copy;
+    }
+    export function absent(value: string | undefined): string | undefined {
+      const copy: string | undefined = value!;
+      return copy;
+    }
+  `;
+  const compiled = await compileReflectedSource(source, ["declared", "inferred", "absent"], (program, options, target) =>
+    target.handoff(program, options), [], { library: "es5" });
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const artifact = compiled.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal((artifact.text.match(/StringComparison\.Ordinal/gu) ?? []).length, 1);
+  assert.doesNotMatch(artifact.text, /throw |HasValue|GetValueOrDefault/u);
+  assert.equal(runNative(artifact, `
+    System.Console.Write($"{Module.declared(-9)}:{Module.inferred("ab:c")}:{Module.inferred("abc")}:{Module.absent(null) is null}");
+  `), "-9:2:-1:True");
+});
+
+test("asserting an unsigned return does not convert an evaluated signed search position", async () => {
+  for (const value of ["index", "index as nuint"]) {
+    const source = `
+      import type { nuint } from "@tsonic/csharp/types.js";
+      export function wrong(text: string): nuint {
+        const index = text.indexOf(":");
+        const copy: nuint = ${value};
+        return copy;
+      }
+    `;
+    const compiled = await compileReflectedSource(source, ["wrong"], () => assert.fail("A lossy signed-to-unsigned flow reached C#."),
+      [], { library: "es5" });
+    assert.equal(compiled.kind, "refused");
+    assert.deepEqual(compiled.diagnostics.map(row => [row.code.rendered, row.site.origin.start, row.site.origin.length]),
+      [["TSONIC_INCOMPATIBLE_NATIVE_FLOW", source.indexOf(`= ${value};`) + 2, value.length]]);
+  }
+});
