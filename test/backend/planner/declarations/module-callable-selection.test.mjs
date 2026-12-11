@@ -44,3 +44,18 @@ export function order(): string {
   const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
   assert.equal(runNative(artifact, "System.Console.Write(Module.order());"), "factory:argument:delegate");
 });
+
+test("passing a saved local delegate retains its selected code while the public callback stays open", async () => {
+  const source = `
+export function invoke(next: () => string): string { return next(); }
+export function run(): string {
+  const next = (): string => "ready";
+  return invoke(next);
+}`;
+  const result = await compileReflectedSource(source, ["invoke", "run"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+int effects = 0;
+System.Console.Write($"{Module.run()}:{Module.invoke(() => { ++effects; return "external"; })}:{effects}");`), "ready:external:1");
+});
