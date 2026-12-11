@@ -46,6 +46,12 @@ export function csharpNativeFacts(addressWidth: 32 | 64 | null): HostAnalysisInp
       { carrier: "int64", operation: "subtract", result: "int64", law: "wrap" },
       { carrier: "int64", operation: "decrement", result: "int64", law: "wrap" },
       { carrier: "int64", operation: "increment", result: "int64", law: "wrap" },
+      { carrier: "uint32", operation: "add", result: "uint32", law: "wrap" },
+      { carrier: "uint32", operation: "multiply", result: "uint32", law: "wrap" },
+      { carrier: "uint32", operation: "subtract", result: "uint32", law: "wrap" },
+      { carrier: "uint64", operation: "add", result: "uint64", law: "wrap" },
+      { carrier: "uint64", operation: "multiply", result: "uint64", law: "wrap" },
+      { carrier: "uint64", operation: "subtract", result: "uint64", law: "wrap" },
     ],
     integerDivision: [
       { carrier: "int32", operator: "%", zero: "unwind", sign: "dividend", signedOverflow: "unwind" },

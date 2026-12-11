@@ -754,9 +754,9 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     return assignment(destination, operation.negated
       ? { kind: "PrefixUnaryExpression", operatorToken: { kind: "ExclamationToken" }, operand: equals } : equals);
   }
-  const integer = operation.kind === "native-operator" && signedInteger(operation.carrier)
+  const integer = operation.kind === "native-operator" && (signedInteger(operation.carrier) || operation.carrier === "uint32" || operation.carrier === "uint64")
     && result?.kind === "primitive" && result.primitive === operation.carrier ? operation : null;
-  const wrapping = integer === null ? null : arithmeticToken(integer.operator);
+  const wrapping = integer === null || decision.execution.kind !== "pure" ? null : arithmeticToken(integer.operator);
   const floating = operation.kind === "floating-arithmetic" && operation.carrier === "float64" && operation.law === "target-runtime"
     && result?.kind === "primitive" && result.primitive === "float64" ? floatingArithmeticToken(operation.operator) : null;
   const shift = operation.kind === "integer-shift" ? operation : null;
@@ -766,7 +766,8 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       || count.mask !== (carrier === "int32" ? 31n : 63n) || shift.operator === "<<" && shift.overflow !== "wrap")
       return refuse(statement.origin, "the selected integer shift law");
   }
-  const bitwise = shift !== null ? integerBitwiseToken(shift.operator) : integer === null ? null : integerBitwiseToken(integer.operator);
+  const bitwise = shift !== null ? integerBitwiseToken(shift.operator)
+    : integer !== null && signedInteger(integer.carrier) ? integerBitwiseToken(integer.operator) : null;
   const comparison = operation.kind === "boolean-operator"
     ? equalityToken(operation.operator)
     : operation.kind === "string-operator" || operation.kind === "native-operator" && (signedInteger(operation.carrier) || operation.carrier === "float64") ||
