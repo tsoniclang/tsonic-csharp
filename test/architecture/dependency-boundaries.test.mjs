@@ -202,15 +202,6 @@ test("expected-result specializations are classified by exact target use", () =>
   assert.doesNotMatch(planner, /selectExpectedResultType|sameCsharpType|expectedResultCompatible/u);
 });
 
-test("C# analysis walks only the host-selected project source graph", () => {
-  const analysis = readFileSync(
-    resolve(repositoryRoot, "src/analysis/program/analyze.ts"),
-    "utf8",
-  );
-  assert.match(analysis, /source\.navigation\.sourceFiles/u);
-  assert.doesNotMatch(analysis, /tsts-provider:\/\//u);
-});
-
 test("C# conversion analysis seals sparse exact uses without a type Cartesian product", () => {
   const analysis = readFileSync(
     resolve(repositoryRoot, "src/analysis/conversions/analyze.ts"),

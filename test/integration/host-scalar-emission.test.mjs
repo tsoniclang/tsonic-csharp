@@ -327,6 +327,15 @@ catch (System.Exception error) { System.Console.Write(object.ReferenceEquals(ori
   "True:True:selected");
 });
 
+test("native throw carrier legality belongs to the C# compiler", async () => {
+  const result = await compileReflectedSource("export function fail(error:string):void { throw error; }", ["fail"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /throw error;/u);
+  assert.throws(() => runNative(artifact, "Module.fail(\"test\");"), error =>
+    error.status !== 0 && /error CS0029:.*'string'.*'System\.Exception'/u.test(error.stdout));
+});
+
 test("native protected exits preserve the saved return, actual unwinding and nested cleanup order", async () => {
   const source = `import { Console } from "@tsonic/dotnet/System.js";
 import type { Exception } from "@tsonic/dotnet/System.js";

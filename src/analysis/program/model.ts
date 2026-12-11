@@ -9,9 +9,6 @@ import type {
   CsharpTargetConfiguration,
 } from "../../target-model/configuration/model.js";
 import type {
-  CsharpProviderRelationResolver,
-} from "../../providers/model/relation-resolver.js";
-import type {
   CsharpProviderBinaryExecutionDriver,
 } from "../../providers/model/provider-policy-contribution.js";
 import type {
@@ -53,16 +50,6 @@ import type {
 import type {
   CsharpSourceModuleConstructionIndex,
 } from "../source-modules/index.js";
-import type {
-  CsharpModuleInitializationIndex,
-} from "../module-initialization/index.js";
-
-export interface CsharpTargetAnalysisRequest {
-  readonly input: TargetCompileInput;
-  readonly configuration: CsharpTargetConfiguration;
-  readonly providers: CsharpProviderRelationResolver;
-  readonly binaryExecutionDriver?: CsharpProviderBinaryExecutionDriver;
-}
 
 export interface CsharpPlanningHost {
   readonly paths: TargetCompileInput["paths"];
@@ -95,6 +82,5 @@ export interface CsharpTargetProgram {
   readonly expectedTypes: CsharpExpectedTypeClassifications;
   readonly storage: CsharpStorageClassifications;
   readonly sourceModuleConstructions: CsharpSourceModuleConstructionIndex;
-  readonly moduleInitialization: CsharpModuleInitializationIndex;
   readonly binaryExecutionDriver?: CsharpProviderBinaryExecutionDriver;
 }

@@ -13,21 +13,12 @@ import type {
 import type {
   CsharpArtifactGraph,
 } from "./artifacts/index.js";
-import {
-  createCsharpArtifactGraph,
-} from "./artifacts/index.js";
 import type {
   CsharpSourceNameResolver,
 } from "../../analysis/names/index.js";
-import {
-  createCsharpSourceOutputIdentityPlanner,
-} from "./names/source-output-identities.js";
-import type {
-  CsharpSourceOutputIdentityPlanner,
-} from "./names/source-output-identities.js";
 import type {
   CsharpTargetProgram,
-} from "../../analysis/program/index.js";
+} from "../../analysis/program/model.js";
 import type { SourceFile } from "@tsonic/tsts";
 import type { CsharpExpression, CsharpMethodDeclaration } from "../target-ast/roslyn/index.js";
 
@@ -82,70 +73,9 @@ export interface CsharpPlanningContext {
   readonly host: CsharpTargetProgram["host"];
   readonly types: CsharpPlanningTypeView;
   readonly artifacts: CsharpArtifactGraph;
-  readonly outputIdentities: CsharpSourceOutputIdentityPlanner;
+  readonly outputIdentities: { resolveRequired(fileName: string): { readonly className: string } };
   readonly names: CsharpSourceNameResolver;
   readonly scope: CsharpPlanningScope;
-}
-
-export function createCsharpPlanningContext(
-  program: CsharpTargetProgram,
-): CsharpPlanningContext {
-  const { objectShapes, projectTypes } = program;
-  const artifacts = createCsharpArtifactGraph({
-    ast: program.source.ast,
-    objectShapes,
-    typeDefinitions: program.typeDefinitions,
-  });
-  const classifications = createCsharpPlanningTypeClassifications(program);
-  const types: CsharpPlanningTypeView = Object.freeze({
-    classifications,
-    objectShapes,
-    projectTypes,
-  });
-  const outputIdentities = createCsharpSourceOutputIdentityPlanner({
-    ast: program.source.ast,
-    sourceFiles: program.sourceFiles,
-    paths: program.host.paths,
-    generatedTypeNames: program.classFactories.factories.flatMap(factory => [
-      factory.instanceScope, factory.factoryName, ...(factory.identity === undefined ? [] : [factory.identity.name]),
-    ]),
-  });
-  const names = program.names;
-  return Object.freeze({
-    program,
-    host: program.host,
-    types,
-    artifacts,
-    outputIdentities,
-    names,
-    scope: Object.freeze({}),
-  });
-}
-
-function createCsharpPlanningTypeClassifications(
-  program: CsharpTargetProgram,
-): CsharpPlanningTypeClassifications {
-  return Object.freeze({
-    resolveNode(node: Node | undefined) {
-      return node === undefined
-        ? undefined
-        : program.sourceEvidence.valueRefinement(node)?.flowReadTargetType ??
-          program.operations.resultType(node) ??
-          program.storage.type(node) ??
-          program.sourceEvidence.nodeTargetType(node);
-    },
-    resolveStorage(node: Node | undefined) {
-      return node === undefined
-        ? undefined
-        : program.storage.type(node);
-    },
-    resolveReadStorage(node: Node | undefined) {
-      return node === undefined
-        ? undefined
-        : program.storage.type(node) ??
-          program.sourceEvidence.readStorageTargetType(node);
-    },
-  });
 }
 
 export function createCsharpThisBindingPlanningContext(

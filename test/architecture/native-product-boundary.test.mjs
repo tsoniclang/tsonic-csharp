@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   collectNativeProductBoundaryFindings,
   collectNativeProductBoundaryFindingsFromSources,
@@ -110,6 +111,14 @@ test("the Host peer exposes the selected handoff, not private compiler owners", 
     ["host-private-product-import", "@tsonic/host/dist/pipeline/index.js"],
     ["unapproved-product-import", "@tsonic/host-internal"],
   ]);
+});
+
+test("C# planning receives the completed Host program from the selected session", () => {
+  const source = readFileSync(new URL("../../src/compilation/session.ts", import.meta.url), "utf8");
+  const handoff = source.match(/const handoff: TargetHandoff = \(program, configured\) => \{([\s\S]*?)\n  \};/u)?.[1];
+  assert.ok(handoff);
+  assert.match(handoff, /planScalarProgram\(program,/u);
+  assert.doesNotMatch(handoff, /analyzeCsharpTargetProgram|createTargetSourceProgram|\.sourceFiles/u);
 });
 
 test("native product boundary scanner distinguishes CommonJS require from method APIs", () => {
