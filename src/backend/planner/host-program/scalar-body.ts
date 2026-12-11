@@ -729,14 +729,19 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     return assignment(destination, operation.step === "test" ? lessThan(cursor, lengthOf(receiver)) : codePointWidth(receiver, cursor));
   }
   const result = types.terms[decision.result];
-  if (operation.kind === "callable-reference-identity") {
+  if (operation.kind === "reference-identity") {
     const [first, second] = decision.operands;
+    const reference = (storage: Type) => {
+      const term = types.terms[storage];
+      return term?.kind === "callable" || term?.kind === "declared" && term.facet === "instance" && term.extent === null
+        && names.nominalHolding(term) === "by-reference";
+    };
     if (decision.operands.length !== 2 || first === undefined || second === undefined
-      || types.terms[first]?.kind !== "callable" || types.terms[second]?.kind !== "callable"
-      || result?.kind !== "primitive" || result.primitive !== "bool") return refuse(statement.origin, "callable identity");
+      || !reference(first) || !reference(second)
+      || result?.kind !== "primitive" || result.primitive !== "bool") return refuse(statement.origin, "reference identity");
     const left = operandOf(body, types, names, value.left);
     const right = operandOf(body, types, names, value.right);
-    if (left === null || right === null) return refuse(statement.origin, "callable identity operands");
+    if (left === null || right === null) return refuse(statement.origin, "reference identity operands");
     const equals: CsharpExpression = { kind: "InvocationExpression",
       callee: { kind: "SimpleMemberAccessExpression", receiver: systemType("Object"), name: "ReferenceEquals" },
       arguments: [{ kind: "Argument", expression: left }, { kind: "Argument", expression: right }] };
