@@ -22,6 +22,38 @@ test("a source-owned generic call consumes its applied native callable signature
   `), "-2147483648:2147483647");
 });
 
+test("a conditional numeric literal takes the actual native carrier from either value arm", async () => {
+  const source = `
+    import type { int } from "@tsonic/csharp/types.js";
+    function peer(value: int): int { return value; }
+    export function left(flag: boolean, value: int): int { return 1 + (flag ? (0) : peer(value)); }
+    export function right(flag: boolean, value: int): int { return 1 + (flag ? peer(value) : 0); }
+  `;
+  const artifact = await compile(source, ["left", "right"]);
+  assert.equal(runNative(artifact, `
+    System.Console.Write($"{Module.left(true, 8)}:{Module.left(false, 8)}:{Module.right(true, 8)}:{Module.right(false, 8)}");
+  `), "1:9:9:1");
+
+  const denied = await compileReflectedSource(source.replace("flag ? (0)", "flag ? (2147483648)"), ["left"],
+    () => assert.fail("an out-of-range conditional literal reached C#"));
+  assert.equal(denied.kind, "refused");
+  assert.deepEqual(denied.diagnostics.map(row => row.code.rendered), ["TSONIC_NATIVE_STORAGE_LITERAL_INEXACT"]);
+});
+
+test("ordinary optional and rest formals use one unambiguous public native signature", async () => {
+  const artifact = await compile(`
+    import type { int } from "@tsonic/csharp/types.js";
+    export function sum(first: int, second?: int, ...rest: int[]): int {
+      return first + (second ?? 0) + (rest.Length === 0 ? 0 : rest[0]);
+    }
+  `, ["sum"]);
+  assert.equal((artifact.text.match(/public static int sum\(/gu) ?? []).length, 1);
+  assert.match(artifact.text, /sum\(int first, int\? second = null, params int\[\] rest\)/u);
+  assert.equal(runNative(artifact, `
+    System.Console.Write($"{Module.sum(10)}:{Module.sum(10, null, 3, 4)}:{Module.sum(10, 20, 30, 40)}");
+  `, { nullable: true }), "10:13:60");
+});
+
 test("written type arguments select a native callback for a literal actual without value inference", async () => {
   const source = `
     import type { int } from "@tsonic/csharp/types.js";

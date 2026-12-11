@@ -82,27 +82,6 @@ test("direct C# translation consumes the exact shared FixedArray contract", () =
 `);
 });
 
-test("direct C# translation lowers optional and rest parameters from checked source types", () => {
-  const compiled = cleanCompile(`
-    import type { int } from "@tsonic/csharp/types.js";
-    export function sum(first: int, second?: int, ...rest: int[]): int {
-      return first + (second ?? 0) + (rest.Length === 0 ? 0 : rest[0]);
-    }
-  `);
-
-  assert.equal(compiled.artifacts.get("src/Index.cs"), `namespace Tsonic.Generated
-{
-    public static class Index
-    {
-        public static int sum(int first, int? second = null, params int[] rest)
-        {
-            return first + (second ?? 0) + (rest.Length == 0 ? 0 : rest[0]);
-        }
-    }
-}
-`);
-});
-
 test("direct C# translation retains optional-chain result nullability", () => {
   const compiled = cleanCompile(`
     export interface User { name: string; }

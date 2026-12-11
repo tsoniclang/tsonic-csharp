@@ -97,7 +97,7 @@ interface LiteralBacking {
   readonly methods: CsharpTypeMember[];
 }
 type Candidate = { readonly name: string; readonly body: Body; readonly entry: Body["mir"]["entries"][number]; readonly exterior: Module | null;
-  readonly placement: ClassEntry | null; readonly literal: LiteralBacking | null };
+  readonly placement: ClassEntry | null; readonly literal: LiteralBacking | null; readonly optionalFrom?: number };
 type EntryMode = { readonly kind: "user-owned" | "generated-library" }
   | { readonly kind: "generated-executable"; readonly driver: CsharpTargetBinaryExecutionDriver | undefined };
 
@@ -109,6 +109,23 @@ export type ScalarProgramPlan =
 
 const identifier = (name: string): CsharpTypeNode => ({ kind: "IdentifierName", name });
 const declined = (operation: string, origin: Origin | null = null): ScalarProgramPlan => ({ kind: "unsupported", operation, origin });
+
+function publicOptionalRest(body: Body, types: HostProgram["index"]["types"], offered: ReadonlySet<number>):
+  { readonly start: number; readonly full: number } | null {
+  const signature = types.signatures[body.tir.signature];
+  if (signature?.kind !== "call" || body.tir.captures.length !== 0) return null;
+  const full = fixedFormalCount(signature);
+  if (signature.parameters[full]?.kind !== "rest" || !offered.has(full)) return null;
+  let start = full;
+  for (const provided of offered) if (provided < start) start = provided;
+  if (start === full) return null;
+  for (let position = start; position < full; position++) {
+    const formal = signature.parameters[position];
+    if (!offered.has(position) || formal?.kind !== "optional" || !formal.acceptsOmission || formal.initializer !== null
+      || formal.passing !== "by-value" || types.terms[formal.type]?.kind !== "optional") return null;
+  }
+  return { start, full };
+}
 
 function available(stem: string, used: Set<string>, members: Pick<ReadonlySet<string>, "has"> | null = null): string {
   let suffix = 0;
@@ -419,14 +436,18 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       }
     }
     const entries = new Map<number, Candidate>();
+    const optionalRest = exterior === undefined || placement !== null || literal !== null ? null
+      : publicOptionalRest(body, index.types, exterior.provided);
     for (const entry of body.mir.entries) {
       if (entries.has(entry.provided)) return declined("unique scalar entry", body.mir.blocks[0]?.origin);
-      const publicName = exterior?.provided.has(entry.provided) ? exterior.name : undefined;
+      const publicName = exterior?.provided.has(entry.provided) && (optionalRest === null || optionalRest.full === entry.provided)
+        ? exterior.name : undefined;
       const name = placement === null ? literal?.name ?? publicName ?? available("body", used)
         : placement.member.kind === "constructor" ? placement.owner.name
           : placement.member.kind === "initializer" ? placement.member.field.name : placement.member.name;
       entries.set(entry.provided, { name, body, entry,
-        exterior: publicName === undefined || exterior === undefined ? null : exterior.module, placement, literal: literal?.backing ?? null });
+        exterior: publicName === undefined || exterior === undefined ? null : exterior.module, placement, literal: literal?.backing ?? null,
+        ...(publicName === undefined || optionalRest === null ? {} : { optionalFrom: optionalRest.start }) });
     }
     if (exterior !== undefined) for (const provided of exterior.provided) {
       if (!entries.has(provided)) return declined("selected scalar external execution", body.mir.blocks[0]?.origin);
@@ -1063,9 +1084,13 @@ function method(candidate: Candidate, plan: LocalPlan, access: "public" | "inter
   if (candidate.placement?.member.kind === "method" && access !== "private")
     modifiers.push(candidate.body.inheritedMember == null ? "virtual" : "override");
   if (plan.async !== "none") modifiers.push("async");
+  const optionalFrom = candidate.optionalFrom;
+  const parameters = optionalFrom === undefined ? plan.parameters
+    : plan.parameters.map((parameter, position): CsharpParameter => position >= optionalFrom && parameter.isParams !== true
+      ? { ...parameter, defaultValue: { kind: "LiteralExpression", value: null } } : parameter);
   return { kind: "MethodDeclaration", name: candidate.name,
     modifiers,
     ...(plan.typeParameters.length === 0 ? {} : { typeParameters: plan.typeParameters }),
     ...(plan.async === "without-await" ? { asyncWithoutAwait: true } : {}),
-    returnType: plan.returnType, parameters: plan.parameters, body: plan.block };
+    returnType: plan.returnType, parameters, body: plan.block };
 }
