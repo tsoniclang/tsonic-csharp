@@ -2090,6 +2090,34 @@ export function unsignedValue():nuint { return 4294967295; }`, ["signedValue", "
   }
 });
 
+for (const library of ["native", "es5"]) test(`portable native-word widening uses the same C# ABI on ${library}`, async () => {
+  const source = `import type { int, nint, nuint, ushort, uint } from "@tsonic/csharp/types.js";
+export function signed(value:int):nint { return value; }
+export function unsigned(value:uint):nuint { return value; }
+export function small(value:ushort):nint { return value; }`;
+  const result = await compileSource(source, ["signed", "unsigned", "small"], (program, options, target) => {
+    const owners = program.index.initialization.external.flatMap(row => row.definitions);
+    const conversions = program.modules.flatMap(row => row.bodies).filter(row => row.kind === "selected" && owners.includes(row.tir.owner))
+      .flatMap(row => row.mir.blocks.flatMap(block => block.statements.filter(statement => statement.kind === "assign" && statement.value.kind === "convert")
+        .map(statement => statement.value.operation.decision)));
+    assert.equal(conversions.length, 3);
+    assert.ok(conversions.every(row => row.execution.kind === "pure" && row.operation.embedding.conversion === "numeric"
+      && row.operation.embedding.check.kind === "none"));
+    return target.handoff(program, options);
+  }, defaultOptions, { library });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /\(nint\)value/u);
+  assert.match(artifact.text, /\(nuint\)value/u);
+  assert.doesNotMatch(artifact.text, /\(double\)|throw|FailFast/u);
+  assert.equal(runNative(artifact, `
+    nint signed = Module.signed(int.MinValue);
+    nuint unsigned = Module.unsigned(uint.MaxValue);
+    nint small = Module.small(ushort.MaxValue);
+    System.Console.Write(signed.ToString() + ":" + unsigned.ToString() + ":" + small.ToString());
+  `, { platform: "x64" }), "-2147483648:4294967295:65535");
+});
+
 test("C# emits selected whole-domain integer to binary64 conversions", async () => {
   const source = `import type { uint } from "@tsonic/csharp/types.js";
 export function signed(value:int):number { return value; }
