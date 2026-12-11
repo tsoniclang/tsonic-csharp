@@ -7,9 +7,6 @@ export const approvedProductPackages = Object.freeze([
   "@tsonic/csharp-js",
   "@tsonic/csharp-runtime",
   "@tsonic/host",
-  "@tsonic/js-source-profile",
-  "@tsonic/source-core",
-  "@tsonic/target-api",
   "@tsonic/tsts",
 ]);
 
@@ -53,7 +50,7 @@ export const nativeProductBoundaryCodeRules = Object.freeze([
   },
   {
     id: "typescript-namespace-declaration",
-    pattern: /\b(?:declare\s+)?namespace\s+[A-Za-z_$][\w$]*/g,
+    pattern: /(?<![.\p{ID_Continue}$])(?:declare\s+)?namespace\s+[\p{ID_Start}_$][\p{ID_Continue}$]*(?:\s*\.\s*[\p{ID_Start}_$][\p{ID_Continue}$]*)*\s*\{/gu,
     replacement: "Use standard ECMAScript modules; TypeScript namespace declarations are banned.",
     text: "code",
   },

@@ -99,6 +99,31 @@ test("native product boundary scanner ignores fixture strings", () => {
   assert.deepEqual(findings.map(formatNativeProductBoundaryFinding), []);
 });
 
+test("the namespace rule checks declarations rather than properties or test patterns", () => {
+  const findings = collectNativeProductBoundaryFindingsFromSources([{
+    file: "src/names.ts",
+    text: [
+      'const qualified = configuration.namespace === undefined ? name : `${configuration.namespace}.${name}`;',
+      'assert.match(sourceFile.text, /namespace Selected\\.Native/u);',
+      "export namespace Qualified.名前 { export const value = 1; }",
+      "declare namespace Authored { interface Input { value: number } }",
+    ].join("\n"),
+  }]);
+  assert.deepEqual(findings.map(({ ruleId, line }) => [ruleId, line]), [
+    ["typescript-namespace-declaration", 3],
+    ["typescript-namespace-declaration", 4],
+  ]);
+});
+
+test("retired source packages cannot reenter the receiving compiler", () => {
+  const retired = ["@tsonic/js-source-profile", "@tsonic/source-core", "@tsonic/target-api/source"];
+  const findings = collectNativeProductBoundaryFindingsFromSources([{
+    file: "src/backend/target.ts",
+    text: retired.map(name => `import type { Receipt } from "${name}";`).join("\n"),
+  }]);
+  assert.deepEqual(findings.map(row => [row.ruleId, row.snippet]), retired.map(name => ["unapproved-product-import", name]));
+});
+
 test("the Host peer exposes the selected handoff, not private compiler owners", () => {
   const manifest = JSON.stringify({ type: "module", peerDependencies: { "@tsonic/host": "0.1.2" } });
   assert.deepEqual(collectNativeProductManifestFindingsFromText("package.json", manifest), []);
