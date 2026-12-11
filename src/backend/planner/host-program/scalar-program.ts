@@ -502,6 +502,12 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       formals, methodParameters: Array.from(methodParameters.values(), ({ name }) => ({ name })),
       type: locationType,
       nominalHolding: term => declaredNominal(term) === null ? nominal(term)?.holding ?? null : "by-reference",
+      classTest(definition) {
+        const owner = classes.get(definition);
+        if (owner == null || owner.parameters.size !== 0) return null;
+        emitClass(owner);
+        return owner.type;
+      },
       readonlyView: properties.readonlyView,
       objectAllocation(storage, keys) {
         const term = index.types.terms[storage];

@@ -58,6 +58,7 @@ export interface ScalarBodyNames {
   readonly methodParameters: readonly CsharpTypeParameter[];
   readonly type: (type: Type) => CsharpTypeNode | null;
   readonly nominalHolding: (type: DeclaredType) => "by-reference" | "in-place" | null;
+  readonly classTest: (owner: DeclaredType["definition"]) => CsharpTypeNode | null;
   readonly readonlyView: (from: PropertyShape, to: PropertyShape) => boolean;
   readonly objectAllocation: (storage: Type, keys: readonly string[] | null) => CsharpTypeNode | null;
   readonly initializationField: (storage: Type, declaration: DeclaredType["definition"]) => string | null;
@@ -675,6 +676,12 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     if (operand === null) return refuse(statement.origin, value.kind);
     const resultType = types.terms[result];
     if (usesNativeLength(value, types)) return assignment(destination, lengthOf(operand));
+    if (operation.kind === "class-test") {
+      if (resultType?.kind !== "primitive" || resultType.primitive !== "bool") return refuse(statement.origin, "native class predicate");
+      const type = names.classTest(operation.target.owner);
+      return type === null ? refuse(statement.origin, "native class predicate")
+        : assignment(destination, { kind: "IsPatternExpression", expression: operand, type });
+    }
     if (operation.kind === "property-key-view") {
       const receiver = value.operation.decision.operands[0];
       const shape = receiver === undefined ? undefined : types.terms[receiver];
