@@ -118,7 +118,7 @@ function selectedClass(declaration: Class, originalName: string, parameters: Par
       || modifier.kind === "AbstractKeyword" || modifier.kind === "DeclareKeyword") === true) return null;
     if (member.kind === "PropertyDeclaration") {
       const field = member.name.kind === "Identifier" ? tryCsharpIdentifier(member.name.text) : undefined;
-      if (field === undefined || member.postfixToken?.kind === "QuestionToken") return null;
+      if (field === undefined) return null;
       const modifiers: CsharpModifier[] = [access(member)];
       if (member.modifiers?.nodes.some(modifier => modifier.kind === "ReadonlyKeyword") === true) modifiers.push("readonly");
       fields.set(member.tsonic.definition, { name: field, inherited: member.tsonic.inheritedField, origin: member.origin, node: member.id, storage: member.tsonic.storage, modifiers,
