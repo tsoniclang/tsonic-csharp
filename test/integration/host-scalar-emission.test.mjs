@@ -374,12 +374,17 @@ catch (System.Exception error) { System.Console.Write(object.ReferenceEquals(ori
 });
 
 test("native throw carrier legality belongs to the C# compiler", async () => {
-  const result = await compileReflectedSource("export function fail(error:string):void { throw error; }", ["fail"], emitScalarTarget);
-  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
-  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
-  assert.match(artifact.text, /throw error;/u);
-  assert.throws(() => runNative(artifact, "Module.fail(\"test\");"), error =>
-    error.status !== 0 && /error CS0029:.*'string'.*'System\.Exception'/u.test(error.stdout));
+  for (const [source, emittedType, nativeArgument] of [
+    ['export function fail(error:string):void { throw error; }', 'string', '"test"'],
+    ['class Error { label: string = "test"; } export function fail(error:Error):void { throw error; }', 'Error', 'new Error()'],
+  ]) {
+    const result = await compileReflectedSource(source, ["fail"], emitScalarTarget);
+    assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+    const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+    assert.match(artifact.text, /throw error;/u);
+    assert.throws(() => runNative(artifact, `Module.fail(${nativeArgument});`), error => error.status !== 0
+      && new RegExp(`error CS0029:.*'${emittedType}'.*'System\\.Exception'`, "u").test(error.stdout));
+  }
 });
 
 test("native protected exits preserve the saved return, actual unwinding and nested cleanup order", async () => {
