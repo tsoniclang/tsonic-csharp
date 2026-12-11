@@ -3852,6 +3852,22 @@ export function relay(code: Original, flag: boolean): boolean { return retain(co
   `), "True:False:1");
 });
 
+test("authored callable equality distinguishes distinct native delegates with the same invocation list", async () => {
+  const result = await compileReflectedSource(`
+type Callback = (value: string) => string;
+export function same(left: Callback, right: Callback): boolean { return left === right; }
+export function different(left: Callback, right: Callback): boolean { return left !== right; }`,
+    ["same", "different"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+    static string identity(string value) => value;
+    var first = new System.Func<string, string>(identity);
+    var sameMethod = new System.Func<string, string>(identity);
+    System.Console.Write($"{first == sameMethod}:{Module.same(first, first)}:{Module.same(first, sameMethod)}:{Module.different(first, sameMethod)}");
+  `), "True:True:False:True");
+});
+
 test("returning a module-stored delegate reuses the original reference across imports", async () => {
   const source = `
 import { saved, alias, retain, other } from "./producer.js";
