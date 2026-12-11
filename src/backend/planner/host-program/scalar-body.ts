@@ -57,7 +57,9 @@ export interface ScalarBodyNames {
   readonly methodParameters: readonly CsharpTypeParameter[];
   readonly type: (type: Type) => CsharpTypeNode | null;
   readonly readonlyView: (from: PropertyShape, to: PropertyShape) => boolean;
-  readonly objectAllocation: (shape: PropertyShape) => CsharpTypeNode | null;
+  readonly objectAllocation: (shape: PropertyShape, keys: readonly string[] | null) => CsharpTypeNode | null;
+  readonly propertyKeyMethod: (shape: PropertyShape) => string | undefined;
+  readonly hasKeyDemand: boolean;
   readonly receiver: Type | null;
   readonly addressWidth: 32 | 64 | null;
   readonly layoutValue: (constant: MirConstant["id"]) => bigint | undefined;
@@ -73,7 +75,7 @@ export interface ScalarBodyNames {
 }
 
 type ScalarAccess = ScalarBodyNames & {
-  readonly allocateObject: (local: MirLocal, shape: PropertyShape) => CsharpTypeNode | null;
+  readonly allocateObject: (local: MirLocal, shape: PropertyShape, receiver: MirPlace["id"]) => CsharpTypeNode | null;
   readonly generated: (stem: string) => string;
   readonly local: (local: MirLocal["id"], access: LocalAccess) => CsharpExpression | null;
   readonly localName: (local: MirLocal["id"]) => string;
@@ -628,6 +630,15 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     if (operand === null) return refuse(statement.origin, value.kind);
     const resultType = types.terms[result];
     if (usesNativeLength(value, types)) return assignment(destination, lengthOf(operand));
+    if (operation.kind === "property-key-view") {
+      const receiver = value.operation.decision.operands[0];
+      const shape = receiver === undefined ? undefined : types.terms[receiver];
+      const selected = shape?.kind === "shape" ? names.propertyKeyMethod(shape) : undefined;
+      if (selected === undefined || resultType?.kind !== "array" || !resultType.readonly || types.terms[resultType.element]?.kind !== "string")
+        return refuse(statement.origin, "property-key view");
+      return assignment(destination, { kind: "InvocationExpression",
+        callee: { kind: "SimpleMemberAccessExpression", receiver: operand, name: selected }, arguments: [] });
+    }
     if (operation.kind !== "native-operator") return refuse(statement.origin, value.kind);
     const { operator, carrier } = operation;
     if (resultType?.kind !== "primitive" || resultType.primitive !== carrier) return refuse(statement.origin, value.kind);
@@ -729,7 +740,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       if (end.formation === "literal") {
         const local = place?.base.kind === "local" ? body.locals[place.base.local] : undefined;
         if (carrier?.kind !== "shape" || local?.role.kind !== "temporary" || !unwinds(end.unwind)) return refuse(end.origin, "structural object allocation");
-        const type = names.allocateObject(local, carrier);
+        const type = names.allocateObject(local, carrier, end.destination);
         const destination = names.local(local.id, "location");
         if (type === null || destination === null) return refuse(end.origin, "structural object storage");
         return transfer(end.next, [assignment(destination, { kind: "ObjectCreationExpression", type, arguments: [] })]);
@@ -1363,9 +1374,27 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
   const storage = protection?.storage ?? null;
   let emitting = header;
   let allocatedLocals: Map<string, CsharpTypeNode> | null = null;
+  let orderedProperties: Map<MirPlace["id"], string[] | null> | null = null;
+  if (names.hasKeyDemand) for (const block of body.blocks) for (const statement of block.statements) {
+    if (statement.kind !== "initialize-property" || statement.slot.kind !== "property") continue;
+    const place = body.places[statement.receiver];
+    const shape = place === undefined ? undefined : types.terms[place.storage];
+    if (shape?.kind !== "shape" || names.propertyKeyMethod(shape) === undefined) continue;
+    const orders = orderedProperties ??= new Map();
+    const prior = orders.get(statement.receiver);
+    const { directPart, name: key } = statement.slot;
+    if (prior === null || directPart === null || prior?.[directPart] !== undefined) orders.set(statement.receiver, null);
+    else if (prior === undefined) {
+      const keys: string[] = [];
+      keys[directPart] = key;
+      orders.set(statement.receiver, keys);
+    } else prior[directPart] = key;
+  }
   const allocatedType = (local: string) => allocatedLocals?.get(local);
-  const access: ScalarAccess = { ...names, generated, localName: selectedLocalName, allocateObject: (local, shape) => {
-    const type = names.objectAllocation(shape);
+  const access: ScalarAccess = { ...names, generated, localName: selectedLocalName, allocateObject: (local, shape, receiver) => {
+    const keys = orderedProperties?.get(receiver);
+    if (keys != null) for (const key of keys) if (key === undefined) return null;
+    const type = names.objectAllocation(shape, keys ?? null);
     if (type !== null) (allocatedLocals ??= new Map()).set(selectedLocalName(local.id), type);
     return type;
   }, local: (local, role) => {

@@ -58,6 +58,45 @@ export function run(count:number, other:number): boolean {
   assert.equal(runNative(artifact, "System.Console.Write(Module.run(7, 11));"), "True");
 });
 
+for (const library of ["native", "es5"]) test(`a structural key loop visits the evaluated object's order (${library})`, async () => {
+  const result = await compileReflectedSource(`
+type Item = { a: string; z: string };
+function keys(value: Item): string {
+  let result = "";
+  for (const key in value) result += key + ",";
+  return result;
+}
+export function run(): string {
+  return keys({z:"first", a:"second"}) + keys({a:"third", z:"fourth"});
+}`, ["run"], (program, options, target) => target.handoff(program, options), [], { library });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.kind === "source" && row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.equal(runNative(artifact, "System.Console.Write(Module.run());"), "z,a,a,z,");
+  assert.equal((artifact.text.match(/private static readonly string\[\]/gu) ?? []).length, 2);
+  assert.equal((artifact.text.match(/new string\[\]/gu) ?? []).length, 2);
+});
+
+test("a readonly structural key view observes the original object's order", async () => {
+  const result = await compileReflectedSource(`
+type Item = { a: string; z: string };
+function keys(value: Readonly<Item>): string {
+  let result = "";
+  for (const key in value) result += key;
+  return result;
+}
+export function run(): string {
+  const item: Item = {z:"first", a:"second"};
+  const view: Readonly<Item> = item;
+  return keys(view);
+}`, ["run"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.kind === "source" && row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.equal(runNative(artifact, "System.Console.Write(Module.run());"), "za");
+  assert.equal((artifact.text.match(/private static readonly string\[\]/gu) ?? []).length, 1);
+});
+
 test("each structural literal allocates its own native object with its selected property storage", async () => {
   const result = await compileReflectedSource(`
 type Item = { count:number; label:string };

@@ -18,7 +18,10 @@ export function structuralPropertyContracts(names: Set<string>, qualify: (name: 
   const contracts = new Map<string, PropertyContract>();
   const applications = new Map<PropertyShape, PropertyApplication & { readonly contract: PropertyContract }>();
   const readonlyBases = new Map<PropertyContract, { readonly owner: PropertyContract; readonly type: CsharpTypeNode }>();
-  const storage = new Map<PropertyContract, CsharpClassDeclaration>();
+  const storage = new Map<PropertyContract, Map<string | null, CsharpClassDeclaration>>();
+  const keyMethods = new Map<PropertyContract, string>();
+  const stringType: CsharpTypeNode = { kind: "PredefinedType", name: "string" };
+  const keyType: CsharpTypeNode = { kind: "ArrayType", elementType: stringType };
   function application(shape: PropertyShape): (PropertyApplication & { readonly contract: PropertyContract }) | null {
     const existing = applications.get(shape);
     if (existing !== undefined) return existing;
@@ -82,7 +85,39 @@ export function structuralPropertyContracts(names: Set<string>, qualify: (name: 
     readonlyBases.set(source.contract, { owner: target.contract, type });
     return true;
   }
-  function allocation(shape: PropertyShape, typeOf: (type: PropertyApplication["elements"][number]["type"]) => CsharpTypeNode | null) {
+  function requireKeys(shape: PropertyShape): string | null {
+    const selected = application(shape);
+    if (selected === null) return null;
+    const { contract } = selected;
+    const existing = keyMethods.get(contract);
+    if (existing !== undefined) return existing;
+    const occupied = new Set(contract.declaration.members.flatMap(member => "name" in member ? [member.name] : []));
+    let name = "__tsonicKeys";
+    while (occupied.has(name)) name += "_";
+    keyMethods.set(contract, name);
+    return name;
+  }
+  function keyMethod(shape: PropertyShape): string | undefined {
+    if (keyMethods.size === 0) return undefined;
+    const selected = application(shape);
+    return selected === null ? undefined : firstKeyMethod(selected.contract);
+  }
+  function firstKeyMethod(owner: PropertyContract): string | undefined {
+    for (let current: PropertyContract | undefined = owner; current !== undefined; current = readonlyBases.get(current)?.owner) {
+      const name = keyMethods.get(current);
+      if (name !== undefined) return name;
+    }
+    return undefined;
+  }
+  function* requiredKeyMethods(owner: PropertyContract) {
+    const names = new Set<string>();
+    for (let current: PropertyContract | undefined = owner; current !== undefined; current = readonlyBases.get(current)?.owner) {
+      const name = keyMethods.get(current);
+      if (name !== undefined && !names.has(name)) { names.add(name); yield name; }
+    }
+  }
+  function allocation(shape: PropertyShape, typeOf: (type: PropertyApplication["elements"][number]["type"]) => CsharpTypeNode | null,
+    keys: readonly string[] | null) {
     const selected = application(shape);
     if (selected === null) return null;
     const arguments_: CsharpTypeNode[] = [];
@@ -92,18 +127,38 @@ export function structuralPropertyContracts(names: Set<string>, qualify: (name: 
       arguments_.push(type);
     }
     const contract = selected.contract;
-    let declaration = storage.get(contract);
+    const methods = firstKeyMethod(contract) === undefined ? null : [...requiredKeyMethods(contract)];
+    if (methods !== null && keys === null) return null;
+    const order = methods === null ? null : JSON.stringify(keys);
+    let variants = storage.get(contract);
+    if (variants === undefined) { variants = new Map(); storage.set(contract, variants); }
+    let declaration = variants.get(order);
     if (declaration === undefined) {
       const parameters = contract.declaration.typeParameters?.map(({ name }) => ({ name })) ?? [];
-      const members = contract.declaration.members.map(property => {
+      const members: CsharpClassDeclaration["members"][number][] = contract.declaration.members.map(property => {
         if (property.kind !== "PropertyDeclaration") throw new Error("Structural storage requires its selected property template.");
         return { kind: property.kind, name: property.name, type: property.type, modifiers: ["public"], autoGetter: true, autoSetter: true,
           initializer: { kind: "DefaultExpression", type: property.type, nullForgiving: true } } satisfies CsharpClassDeclaration["members"][number];
       });
+      if (methods !== null && keys !== null) {
+        const occupied = new Set(members.map(member => "name" in member ? member.name : ""));
+        for (const method of methods) occupied.add(method);
+        let data = "__tsonicKeyOrder";
+        while (occupied.has(data)) data += "_";
+        members.push({
+          kind: "FieldDeclaration", name: data, modifiers: ["private", "static", "readonly"], type: keyType,
+          initializer: { kind: "ArrayCreationExpression", elementType: stringType,
+            elements: keys.map(value => ({ kind: "LiteralExpression", value })) },
+        });
+        for (const method of methods) members.push({
+          kind: "MethodDeclaration", name: method, modifiers: ["public"], returnType: keyType, parameters: [],
+          body: { kind: "Block", statements: [{ kind: "ReturnStatement", expression: { kind: "IdentifierName", name: data } }] },
+        });
+      }
       declaration = { kind: "ClassDeclaration", name: storageName(contract.name + "Storage", new Set(members.map(member => member.name))),
         modifiers: ["internal"], typeParameters: parameters,
         interfaces: [selected.apply(parameters.map(({ name }) => ({ kind: "IdentifierName", name })))], members };
-      storage.set(contract, declaration);
+      variants.set(order, declaration);
     }
     return qualify(declaration.name, arguments_);
   }
@@ -111,10 +166,20 @@ export function structuralPropertyContracts(names: Set<string>, qualify: (name: 
     for (const owner of contracts.values()) {
       const base = readonlyBases.get(owner);
       const declaration = owner.declaration;
-      yield [owner, base === undefined ? declaration : { ...declaration, interfaces: [base.type],
+      const method = keyMethods.get(owner);
+      const inheritedMethod = method !== undefined && base !== undefined
+        && [...requiredKeyMethods(base.owner)].includes(method);
+      const surface = base === undefined ? declaration : { ...declaration, interfaces: [base.type],
         members: declaration.members.flatMap(member => member.kind === "PropertyDeclaration" && member.writable
-          ? [{ ...member, modifiers: ["new"] }] : []) }];
+          ? [{ ...member, modifiers: ["new" as const] }] : []) };
+      yield [owner, method === undefined || inheritedMethod ? surface : { ...surface,
+        members: [...surface.members, { kind: "MethodDeclaration", name: method, returnType: keyType, parameters: [] }] }];
     }
   }
-  return { application, readonlyView, declarations, allocation, storage: () => storage.values() };
+  function* storageDeclarations() {
+    for (const variants of storage.values()) yield* variants.values();
+  }
+  return { application, readonlyView, declarations, allocation, requireKeys, keyMethod, hasKeyDemand: () => keyMethods.size !== 0,
+    requiresKeyMethod: (owner: PropertyContract) => keyMethods.size !== 0 && firstKeyMethod(owner) !== undefined,
+    storage: storageDeclarations };
 }

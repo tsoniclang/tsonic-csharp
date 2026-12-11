@@ -223,6 +223,23 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const usedApplications = new Map<CsharpTypeNode, AuthoredNominal | PropertyContract>();
   const properties = structuralPropertyContracts(typeNames, qualify, (type, owner) => usedApplications.set(type, owner),
     (stem, members) => available(stem, typeNames, members));
+  let keyViewBases: (readonly [Storage, Storage])[] | null = null;
+  for (const body of ready.values()) for (const block of body.mir.blocks) for (const statement of block.statements) {
+    if (statement.kind !== "assign" || statement.value.kind !== "unary" && statement.value.kind !== "convert") continue;
+    const { operation, operands } = statement.value.operation.decision;
+    if (operation.kind === "conversion" && operation.embedding.kind === "conversion" && operation.embedding.conversion === "readonly")
+      (keyViewBases ??= []).push([operation.from, operation.to]);
+    if (operation.kind !== "property-key-view") continue;
+    const receiver = operands[0];
+    const shape = receiver === undefined ? undefined : index.types.terms[receiver];
+    if (shape?.kind !== "shape" || properties.requireKeys(shape) === null)
+      return declined("property-key traversal of a generated structural receiver", statement.origin);
+  }
+  if (properties.hasKeyDemand() && keyViewBases !== null) for (const [from, to] of keyViewBases) {
+    const source = index.types.terms[from];
+    const target = index.types.terms[to];
+    if (source?.kind === "shape" && target?.kind === "shape") properties.readonlyView(source, target);
+  }
   for (const owner of namedClasses) emitClass(owner);
   type Scope = InterfaceApplication["arguments"];
   const closed: Scope = new Map();
@@ -432,7 +449,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       formals, methodParameters: Array.from(methodParameters.values(), ({ name }) => ({ name })),
       type: locationType,
       readonlyView: properties.readonlyView,
-      objectAllocation: shape => properties.allocation(shape, locationType),
+      objectAllocation: (shape, keys) => properties.allocation(shape, locationType, keys),
+      propertyKeyMethod: properties.keyMethod,
+      hasKeyDemand: properties.hasKeyDemand(),
       receiver: body.tir.classReceiver?.storage ?? null,
       addressWidth,
       layoutValue(constant) {
@@ -826,6 +845,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const exposedTypes = exposedNominals(moduleDeclarations, nominalDeclarations, usedApplications, namedClasses);
   const declarations: NativeDeclaration[] = [...moduleDeclarations, ...properties.storage()];
   for (const [owner, declaration] of nominalDeclarations) {
+    if (owner.kind === "property-contract" && exposedTypes.has(owner) && properties.requiresKeyMethod(owner))
+      return declined("a private property-key view cannot amend an exposed structural contract");
     if (owner.kind !== "property-contract" && exposedTypes.has(owner) && owner.name !== owner.originalName)
       return declined("authored public type name in its native declaring scope", owner.origin);
     declarations.push(exposedTypes.has(owner) ? { ...declaration, modifiers: ["public"] } : declaration);
