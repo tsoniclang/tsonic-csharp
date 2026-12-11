@@ -710,7 +710,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       return assignment(destination, { kind: "UncheckedExpression", expression });
     }
     if (operator !== "+" && operator !== "-") return refuse(statement.origin, value.kind);
-    const wrapping = operator === "-" && signedInteger(carrier);
+    const wrapping = operator === "-" && (signedInteger(carrier) || carrier === "native-int");
     if (carrier !== "float64" && !wrapping) return refuse(statement.origin, value.kind);
     const expression: CsharpExpression = {
       kind: "PrefixUnaryExpression", operatorToken: { kind: operator === "+" ? "PlusToken" : "MinusToken" }, operand,
@@ -756,7 +756,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   }
   const integer = operation.kind === "native-operator" && (signedInteger(operation.carrier) || operation.carrier === "uint32" || operation.carrier === "uint64")
     && result?.kind === "primitive" && result.primitive === operation.carrier ? operation : null;
-  const wrapping = integer === null || decision.execution.kind !== "pure" ? null : arithmeticToken(integer.operator);
+  const wrapping = integer === null ? null : arithmeticToken(integer.operator);
   const floating = operation.kind === "floating-arithmetic" && operation.carrier === "float64" && operation.law === "target-runtime"
     && result?.kind === "primitive" && result.primitive === "float64" ? floatingArithmeticToken(operation.operator) : null;
   const shift = operation.kind === "integer-shift" ? operation : null;

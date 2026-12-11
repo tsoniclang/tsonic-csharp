@@ -2043,21 +2043,24 @@ test("an admitted native platform selects and emits authored signed and unsigned
   const wideSource = `${imports}
 export function signedValue():nint { return -4294967297; }
 export function signedLiteral():nint { return 4294967297; }
-export function unsignedValue():nuint { return 4294967297; }`;
-  const names = ["signedValue", "signedLiteral", "unsignedValue"];
+export function unsignedValue():nuint { return 4294967297; }
+export function negate(value:nint):nint { return -value; }`;
+  const names = ["signedValue", "signedLiteral", "unsignedValue", "negate"];
   const wide = await compileSource(wideSource, names, emitScalarTarget, platformOptions("x64"));
   assert.equal(wide.kind, "ok", wide.diagnostics[0]?.message);
   const artifact = wide.value.artifacts.find(row => row.path === "Module.cs");
-  assert.match(artifact.text, /unchecked\(\(nint\)local\d+\)/u);
+  assert.match(artifact.text, /unchecked\(-value\)/u);
   assert.match(artifact.text, /unchecked\(\(nint\)4294967297L\)/u);
   assert.match(artifact.text, /unchecked\(\(nuint\)4294967297UL\)/u);
-  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.signedValue()}:{Module.signedLiteral()}:{Module.unsignedValue()}");', { platform: "x64" }),
-    "-4294967297:4294967297:4294967297");
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.signedValue()}:{Module.signedLiteral()}:{Module.unsignedValue()}:{Module.negate(nint.MinValue)}");', { platform: "x64" }),
+    "-4294967297:4294967297:4294967297:-9223372036854775808");
 
   const tooWide = await compileSource(wideSource, names, () => assert.fail("A literal outside x86's range reached the receiver."),
     platformOptions("x86"));
   assert.equal(tooWide.kind, "refused");
-  assert.ok(tooWide.diagnostics.every(row => row.code.rendered === "TSONIC_INCOMPATIBLE_NATIVE_FLOW"));
+  assert.deepEqual(tooWide.diagnostics.map(row => row.code.rendered), [
+    "TSONIC_NATIVE_STORAGE_LITERAL_INEXACT", "TSONIC_INCOMPATIBLE_NATIVE_FLOW", "TSONIC_INCOMPATIBLE_NATIVE_FLOW",
+  ]);
   assert.equal(Object.hasOwn(tooWide, "value"), false);
 
   const small = await compileSource(`${imports} export function test():nuint { return 4; }`, ["test"], emitScalarTarget, platformOptions("x86"));
