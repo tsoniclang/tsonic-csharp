@@ -4968,6 +4968,34 @@ test("optional scalar comparisons use native lifted equality without extra runti
   `, { nullable: true }), "0:1:2:False:True:True:False:False:True:False:True:False:False:True:True:True:False:1:2:0");
 });
 
+test("an optional closed string choice retains the same native reference through equality and coalescing", async () => {
+  const source = `type Kind = "one" | "two" | "three";
+    export function equals(value: Kind | undefined): boolean { return value === "one"; }
+    export function absent(value: Kind | undefined): boolean { return value === undefined; }
+    export function chosen(value: Kind | undefined, fallback: () => string): string { return value ?? fallback(); }
+    export function asserted(value: Kind | undefined): Kind { return value!; }
+    export function known(): boolean { return equals("one"); }
+  `;
+  const result = await compileReflectedSource(source, ["equals", "absent", "chosen", "asserted", "known"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.equal(runNative(artifact, `
+    var text = new string(new[] { 't', 'w', 'o' });
+    int calls = 0;
+    string fallback() { calls++; return "fallback"; }
+    System.Console.Write($"{Module.equals(null)}:{Module.equals(text)}:{Module.known()}:" +
+      $"{Module.absent(null)}:{Module.absent(text)}:{object.ReferenceEquals(text, Module.chosen(text, fallback))}:{calls}:" +
+      $"{Module.chosen(null, fallback)}:{calls}:{object.ReferenceEquals(text, Module.asserted(text))}:{Module.asserted(null) is null}");
+  `, { nullable: true }), "False:False:True:True:False:True:0:fallback:1:True:True");
+
+  const invalid = source.replace('equals("one")', 'equals("outside")');
+  const refused = await compileReflectedSource(invalid, ["known"], () => assert.fail("An invalid choice reached native emission."));
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(refused.diagnostics.map(row => [row.code.rendered, row.site.origin.start, row.site.origin.length]),
+    [["TS2345", invalid.indexOf('"outside"'), '"outside"'.length]]);
+});
+
 test("selected binary64 literals, signs and comparisons stay native in C#", async () => {
   const source = `
 export function fraction(): number { return 1.25; }

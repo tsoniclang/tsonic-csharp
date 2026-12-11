@@ -193,7 +193,7 @@ function optionalScalar(types: Types, type: Type): Type | null {
   const value = types.terms[term.value];
   if (value?.kind === "array") return term.value;
   if (value?.kind === "primitive") return scalarTypeSpelling(types, term.value) === null ? null : term.value;
-  const selected = optionalValueDomainOf(term, id => types.terms[id] ?? null);
+  const selected = optionalValueDomainOf(term, id => types.terms[id] ?? null, () => true);
   return selected.kind === "optional-value" && (selected.payload === "boolean" || selected.payload === "pointer"
     || selected.payload === "string" || selected.payload === "callable") ? selected.present : null;
 }
@@ -398,7 +398,13 @@ function checkedOptionalSource(body: MirBody, types: Types, names: ScalarAccess,
   const view = place.base;
   if (view.kind !== "checked" || view.projection.kind !== "refined" || view.place >= id) return null;
   const parent = body.places[view.place];
-  return parent?.base.kind === "local" && optionalPayload(types, parent.storage) === place.storage
+  if (parent?.base.kind !== "local") return null;
+  const storage = types.terms[parent.storage];
+  if (storage?.kind !== "optional") return null;
+  if (storage.value === place.storage) return optionalPayload(types, parent.storage) === place.storage
+    ? names.local(parent.base.local, "read") : null;
+  const domain = optionalValueDomainOf(storage, id => types.terms[id] ?? null, () => true);
+  return domain.kind === "optional-value" && domain.payload === "string" && domain.storage === place.storage
     ? names.local(parent.base.local, "read") : null;
 }
 
@@ -635,7 +641,8 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       if (operand === null || !(optional || source?.kind === "intrinsic" && source.intrinsic === "absence") ||
         type?.kind !== "string" && type?.kind !== "pointer" && type?.kind !== "callable" && type?.kind !== "array"
         && !(optional && (type?.kind === "shape" || type?.kind === "declared"
-          || type?.kind === "literal" && scalarTypeSpelling(types, to) === "string"))) return refuse(statement.origin, value.kind);
+          || (type?.kind === "literal" || type?.kind === "union") && scalarTypeSpelling(types, to) === "string")))
+        return refuse(statement.origin, value.kind);
       return assignment(destination, type.kind === "pointer" ? operand : nullForgiving(operand));
     }
     if (embedding.conversion === "numeric" || embedding.conversion === "integer-to-float" || embedding.conversion === "exact-integer-to-float") {
@@ -667,11 +674,14 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       (source.value.kind === "boolean" && scalarTypeSpelling(types, carrier) === "bool"
         || source.value.kind === "string" && types.terms[carrier]?.kind === "string"
         || source.value.kind === "number" && scalarTypeSpelling(types, carrier) === "double");
+    const targetType = target === null ? undefined : types.terms[target];
     const sameCarrier = embedding.conversion === "literal-fit" && literalFitsCarrier(to)
       || embedding.conversion === "string-reference-view" || embedding.conversion === "nominal-reference-view"
       || embedding.conversion === "callable" && source?.kind === "callable" && types.terms[target ?? to]?.kind === "callable"
       || target !== null && (embedding.conversion === "absence" && absenceType(types, from)
-        || embedding.conversion === "union-injection" && (from === target || literalFitsCarrier(target)));
+        || embedding.conversion === "union-injection" && (from === target || literalFitsCarrier(target)
+          || source?.kind === "literal" && source.value.kind === "string" && targetType?.kind === "union"
+            && nativeStringUnionBaseOf(targetType, null, id => types.terms[id], () => true) === source.base));
     const expression = sameCarrier ? indexedRead ? indexed.location : operandOf(body, types, names, value.operand) : null;
     return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
   }
