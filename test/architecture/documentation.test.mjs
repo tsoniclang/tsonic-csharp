@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
+import { createCsharpSourceVirtualModulesProvider } from "@tsonic/target-csharp/source";
 
 const repositoryRoot = resolve(new URL("../..", import.meta.url).pathname);
 const tsonicRoot = resolve(repositoryRoot, "../tsonic");
@@ -23,27 +24,29 @@ test("canonical C# configuration lists every accepted option", () => {
 });
 
 test("canonical C# source-module reference lists every public source alias", () => {
-  const modules = readFileSync(resolve(repositoryRoot, "src/source/profiles/source-modules.ts"), "utf8");
-  const safety = readFileSync(resolve(repositoryRoot, "src/source/extension/explicit-safety.ts"), "utf8");
-  const rankedArrays = readFileSync(resolve(repositoryRoot, "src/source/profiles/ranked-arrays.ts"), "utf8");
   const reference = readFileSync(resolve(referenceRoot, "source-modules.md"), "utf8");
-  const names = new Set([
-    ...[...modules.matchAll(/sourcePrimitive\("([^"]+)"/gu)].map((match) => match[1]),
-    ...[...modules.matchAll(/exportName:\s*"([^"]+)"/gu)].map((match) => match[1]),
-    ...extractObjectStringValues(safety, "csharpSafetyProviderNames"),
-    "ptr",
-  ]);
-  for (const name of names) {
-    if (name.startsWith("__")) continue;
-    assert.ok(reference.includes("`" + name), name);
+  const provider = createCsharpSourceVirtualModulesProvider();
+  const documentedAliases = new Set([...reference.matchAll(/`([a-z][a-z0-9]*)(?:`|<|\()/gu)].map(match => match[1]));
+  const ranks = [];
+  for (const specifier of ["@tsonic/csharp/types.js", "@tsonic/csharp/lang.js"]) {
+    const resolution = provider.resolveModule(specifier);
+    assert.equal(resolution.kind, "virtual", specifier);
+    const model = provider.getDeclarationModel(resolution);
+    assert.equal(model.moduleSpecifier, specifier);
+    assert.ok(model.exports.length > 0, specifier);
+    for (const { name } of model.exports) {
+      if (name.startsWith("__")) continue;
+      const ranked = /^array(\d+)$/u.exec(name);
+      if (ranked === null) assert.ok(documentedAliases.has(name), `${specifier}: ${name}`);
+      else ranks.push(Number(ranked[1]));
+    }
   }
 
-  const descriptorRange = rankedArrays.match(
-    /Array\.from\(\{ length: (\d+) \}, \(_, index\) => \{\s*const rank = index \+ (\d+);/u,
-  );
-  assert.ok(descriptorRange?.[1] !== undefined && descriptorRange[2] !== undefined);
-  const firstRank = Number(descriptorRange[2]);
-  const lastRank = firstRank + Number(descriptorRange[1]) - 1;
+  ranks.sort((left, right) => left - right);
+  const firstRank = ranks[0];
+  const lastRank = ranks.at(-1);
+  assert.ok(ranks.length > 1);
+  assert.deepEqual(ranks, Array.from({ length: lastRank - firstRank + 1 }, (_, offset) => firstRank + offset));
   assert.ok(reference.includes(
     "`array" + firstRank + "<T>` … `array" + lastRank + "<T>`",
   ));
@@ -54,10 +57,4 @@ function extractFrozenStringList(source, name) {
   const match = source.match(new RegExp(`${name}\\s*=\\s*Object\\.freeze\\(\\[([\\s\\S]*?)\\]\\)`, "u"));
   assert.ok(match?.[1] !== undefined, name);
   return [...match[1].matchAll(/"([^"]+)"/gu)].map((entry) => entry[1]);
-}
-
-function extractObjectStringValues(source, name) {
-  const match = source.match(new RegExp(`${name}[^=]*=\\s*Object\\.freeze\\(\\{([\\s\\S]*?)\\}\\)`, "u"));
-  assert.ok(match?.[1] !== undefined, name);
-  return [...match[1].matchAll(/:\s*"([^"]+)"/gu)].map((entry) => entry[1]);
 }
