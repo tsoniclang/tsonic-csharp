@@ -3834,7 +3834,8 @@ public static class Api {
 `);
   const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
-  const authored = `import { Api } from "@tsonic/dotnet/LocationFixture.js";
+  const authored = `import { inref } from "@tsonic/csharp/lang.js";
+import { Api } from "@tsonic/dotnet/LocationFixture.js";
 export function update(perform: boolean, choose: boolean): boolean {
   Api.Reset();
   if (!perform) return Api.NoBorrow();
@@ -3842,10 +3843,12 @@ export function update(perform: boolean, choose: boolean): boolean {
   return Api.WroteLeft();
 }
 export function observe(): boolean { return Api.Check(Api.ReadOnly()); }
+export function observeMarked(): boolean { return Api.Check(inref(Api.ReadOnly())); }
 export function discard(): boolean { Api.Reset(); Api.BorrowEmpty(); return !Api.NoBorrow(); }`;
-  const result = await compileReflectedSource(authored, ["update", "observe", "discard"], (program, options, target) => {
+  const result = await compileReflectedSource(authored, ["update", "observe", "observeMarked", "discard"], (program, options, target) => {
     const reflection = reflectedOwner("@tsonic/dotnet/LocationFixture.js", ["Api"], [assembly]);
-    for (const [name, mode, passing] of [["update", "byref-readwrite", "byref-readwrite"], ["observe", "byref-readonly", "byref-readonly"]]) {
+    for (const [name, mode, passing] of [["update", "byref-readwrite", "byref-readwrite"], ["observe", "byref-readonly", "byref-readonly"],
+      ["observeMarked", "byref-readonly", "byref-readonly"]]) {
       const entry = program.index.initialization.external.find(row => row.name === name);
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
       const locals = body.mir.locals.filter(local => local.role.kind === "returned-location");
@@ -3877,8 +3880,8 @@ export function discard(): boolean { Api.Reset(); Api.BorrowEmpty(); return !Api
   assert.match(artifact.text, /^\s*global::LocationFixture\.Api\.BorrowEmpty\(\);$/mu);
   assert.doesNotMatch(artifact.text, /\bunsafe\b|Unsafe\./u);
   assert.equal(runNative(artifact, `using System;
-    Console.Write($"{Module.update(false, true)}:{Module.update(true, false)}:{Module.update(true, true)}:{Module.observe()}:{Module.discard()}");`,
-  { reference: assembly }), "True:False:True:True:True");
+    Console.Write($"{Module.update(false, true)}:{Module.update(true, false)}:{Module.update(true, true)}:{Module.observe()}:{Module.observeMarked()}:{Module.discard()}");`,
+  { reference: assembly }), "True:False:True:True:True:True");
 
   const readonly = await compileReflectedSource(authored.replace("Api.Write(Api.Borrow()", "Api.Write(Api.ReadOnly()"), ["update"],
     () => assert.fail("A readonly returned location cannot reach native emission as writable."), [assembly]);
