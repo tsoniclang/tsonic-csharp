@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { loadSelectedCsharpTarget } from "../../dist/backend/selected-program.js";
+import { createCsharpTargetPack } from "@tsonic/target-csharp";
 import { buildDotnetFixture } from "../helpers/dotnet-fixtures.mjs";
 import { compileCsharpSession, csharpPackageInput, csharpPackageRoot } from "../helpers/native-source-package.mjs";
 
@@ -58,7 +58,7 @@ test("an installed .NET capability supplies the selected external nominal and me
         };
       }`);
     const request = { package: fixture.packageOf(packageRoot), packageName, packageRoot, entry };
-    const loaded = await loadSelectedCsharpTarget([request]);
+    const loaded = await createCsharpTargetPack([request]);
     assert.equal(loaded.kind, "ok", loaded.diagnostics[0]?.message);
     (await import(pathToFileURL(entry).href)).replacePackageFields();
     const projectFile = resolve(root, "Example.csproj");
@@ -112,7 +112,7 @@ test("an installed .NET capability supplies the selected external nominal and me
         }`);
       const conflicting = { package: fixture.packageOf(conflictingRoot), packageRoot: conflictingRoot, packageName: conflict, entry: conflictingEntry };
       for (const pair of [[request, conflicting], [conflicting, request]]) {
-        const both = await loadSelectedCsharpTarget(pair);
+        const both = await createCsharpTargetPack(pair);
         assert.equal(both.kind, "ok");
         const refused = both.value(paths).withSession({ ...selection, capabilityIds: pair.map(item => item.packageName) },
           () => assert.fail("Overlapping .NET sources started checking."));

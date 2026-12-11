@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { compileCsharpInput, compileCsharpSession, compileReflectedSource, csharpPackageInput, csharpPackageRoot, defaultOptions, fixtureFiles, hostRoot, repoRoot, runNative, selectedPaths, withSelectedCsharpTarget } from "../helpers/native-source-package.mjs";
+import { checkNativeSource, compileCsharpInput, compileCsharpSession, compileReflectedSource, csharpPackageInput, csharpPackageRoot, defaultOptions, fixtureFiles, hostRoot, repoRoot, runNative, selectedPaths, withSelectedCsharpTarget } from "../helpers/native-source-package.mjs";
 import { createCsharpSourceVirtualModulesProvider } from "@tsonic/target-csharp/source";
 import { createDotnetSourceDeclarationProvider } from "@tsonic/target-csharp/provider/dotnet";
 import { createDotnetReflectionTypeDataProvider } from "../helpers/dotnet-reflection-provider.mjs";
@@ -2556,6 +2556,15 @@ sealed class Probe : Flag {
 }`), "True:GRS|True:G|True:GR|G");
 });
 
+test("a readonly authored interface property has no setter and keeps its original checker diagnostic", async () => {
+  const result = await compileReflectedSource(`
+    interface Flag {readonly value:boolean;}
+    export function set(slot:Flag):void {slot.value=true;}
+  `, ["set"], emitScalarTarget);
+  assert.equal(result.kind, "refused");
+  assert.deepEqual(result.diagnostics.map(row => row.code.rendered), ["TS2540"]);
+});
+
 test("an interface property returns the exact reference supplied to its setter", async () => {
   const result = await compileReflectedSource(`
     interface Item { id():boolean; }
@@ -4084,10 +4093,6 @@ test("the C# declaration provider preserves distinct primitive and language modu
 });
 
 test("the C# language provider owns its actual attribute builder declarations without a shared-core dependency", async () => {
-  const { loadFrontFixture, navigationCapture } = await import(fixtureFiles("front/checked-module.mjs"));
-  const { openProgram } = await import(pathToFileURL(resolve(hostRoot, "packages/host/dist/front/checker.js")).href);
-  const { OpenedProgram } = await import(pathToFileURL(resolve(hostRoot, "packages/host/dist/front/handles.js")).href);
-  const fixture = await loadFrontFixture();
   const quote = `
 import { attribute } from "@tsonic/csharp/lang.js";
 import { ObsoleteAttribute } from "@tsonic/dotnet/System.js";
@@ -4097,20 +4102,7 @@ attribute<Item>().property(owner => owner.flag).target("return").add(() => new O
     ['import { ref } from "@tsonic/csharp/lang.js"; export function alias(flag:boolean):boolean { return ref(flag); }', null],
     [quote, null], [quote.replace(".target(", ".unavailableTarget("), 2339],
   ]) {
-    const result = withSelectedCsharpTarget(nativeSelection(defaultOptions), selectedPaths, target => {
-      const supplied = target.supplySource();
-      assert.equal(supplied.kind, "ok", supplied.diagnostics[0]?.message);
-      const { extensions, declarations, contributions, nativeFacts } = supplied.value;
-      const captured = fixture.projectSnapshot({
-        sourceFiles: { "main.ts": source }, libraries: [],
-        providerPackages: [{ ...csharpPackageInput(), declarations }], ...contributions,
-      });
-      return openProgram({ extensions, navigationCapture, literalCapture: {
-        maximumIntermediateBits: 4096, maximumResultBits: 4096, maximumArithmeticWork: 100000,
-      } }, { ...captured, nativeFacts });
-    });
-    assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
-    const checked = OpenedProgram.checked(result.value);
+    const checked = await checkNativeSource(source);
     assert.deepEqual(checked.diagnostics.map(row => row.code), code === null ? [] : [code]);
     const documents = checked.programSourceFiles.flatMap(node => {
       const document = checked.sourceFacts.getVirtualDeclarationDocument(checked.ast.getFileName(node));
@@ -4333,8 +4325,7 @@ export function readAnswer() { return answer; }`, ["total", "count", "add", "rea
   const [artifact] = result.value.artifacts;
   assert.equal(result.value.artifacts.length, 3);
   assert.equal(artifact.kind, "source");
-  assert.equal(result.value.roots[0], result.value.contracts[0].owner);
-  assert.equal(artifact === result.value.contracts[0].artifact, true);
+  assert.deepEqual(Object.keys(result.value), ["artifacts"]);
   const generated = artifact.text;
   assert.match(generated, /public static int add\(int \w+, int \w+\)/u);
   assert.match(generated, /public static long readAnswer\(\)/u);
@@ -5241,9 +5232,7 @@ test("selected C# project output keeps admitted options and never writes the use
   assert.equal(runtime.kind, "project");
   assert.ok(runtime.text.includes(fileURLToPath(import.meta.resolve("@tsonic/csharp-runtime/runtime.csproj"))));
   assert.ok(projectFile.text.includes(`<ProjectReference Include="${runtime.path}" />`));
-  assert.deepEqual(result.value.roots, [sourceFile.path, projectFile.path, runtime.path]);
-  assert.equal(result.value.contracts[2].artifact === runtime, true);
-  assert.equal(result.value.contracts[1].artifact, projectFile);
+  assert.deepEqual(result.value.artifacts.map(row => row.path), [sourceFile.path, projectFile.path, runtime.path]);
   assert.equal(existsSync(emitted), false, "Rendering must not publish any output.");
   writeReturnedArtifacts(emitted, result.value.artifacts);
   execFileSync("dotnet", ["build", projectFile.path, "--nologo", "--disable-build-servers"], {
@@ -5298,7 +5287,7 @@ test("the selected JS surface returns a relocatable native runtime dependency gr
 });
 
 test("the pack's own starter source and settings build and run without an authored Main", async () => {
-  const { createCsharpStarterProject } = await import("../../dist/descriptor/csharp-starter-project.js");
+  const { createCsharpStarterProject } = await import("@tsonic/target-csharp");
   const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { analysisLimits } = await import(fixtureFiles("front/analysis-input.mjs"));
   const fixture = await loadFrontFixture();

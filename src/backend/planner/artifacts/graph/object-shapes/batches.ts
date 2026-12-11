@@ -2,7 +2,6 @@ import type { CsharpArtifactGraphScope } from "../engine.js";
 import type { CsharpArtifactRequestResult, PreparedObjectShapeBatch, StagedObjectShapeRecord } from "../model.js";
 import type { CsharpObjectShapeFact, CsharpObjectShapeCapability, CsharpObjectShapeProjection } from "../../../../../target-model/types/index.js";
 import { accepted, rejected } from "../result.js";
-import { csharpObjectShapeContractCandidate } from "../../contracts.js";
 import { csharpObjectShapesEqual, csharpObjectShapeMemberContractKey } from "../../../../../target-model/types/index.js";
 import { maximumArtifactCount } from "../model.js";
 import { objectShapeArtifactKey, objectShapeMaterialization } from "./identity.js";
@@ -224,7 +223,7 @@ export function validateObjectShapeBatch(
 
 
 export function commitObjectShapeBatch(
-  { connect, contracts, records }: CsharpArtifactGraphScope,
+  { connect, records }: CsharpArtifactGraphScope,
   batch: PreparedObjectShapeBatch,
   capabilitiesByShape: ReadonlyMap<
     string,
@@ -278,23 +277,6 @@ export function commitObjectShapeBatch(
       ]),
       dependencies,
     });
-  }
-  const candidates = [...staged]
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([key, record]) =>
-      csharpObjectShapeContractCandidate(
-        key,
-        record.fact,
-        record.materialization,
-        record.capabilities,
-        [...record.projections.values()],
-        record.receiverBoundMethodKeys,
-        [...record.dependencies].sort(),
-      )
-    );
-  const committed = contracts.commitBatch(candidates);
-  if (committed.kind === "rejected") {
-    return rejected(committed.reason);
   }
   for (const [key, stagedRecord] of staged) {
     const existing = records.get(key);

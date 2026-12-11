@@ -10,7 +10,7 @@ test("non-returning calls preserve native termination, catches and evaluation co
   for (const surface of [undefined, "js"]) {
     const compiled = compileCsharpSource({ surface, sourceText: nonReturningCallsSource });
     assert.equal(compiled.sourceDiagnosticsText, "");
-    assert.deepEqual(compiled.result.diagnostics, []);
+    assert.deepEqual(compiled.result.diagnostics.map(row => row.code), []);
     executeCsharpConstruction(compiled, "non-returning-calls", true);
   }
 });

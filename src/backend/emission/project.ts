@@ -13,7 +13,5 @@ export function materializeCsharpOutputPlan(plan: CsharpOutputPlan): TargetArtif
       artifacts.push({ kind: "project", path: runtime.path, text: renderCsharpRuntimeProject(runtime) });
     for (const artifact of plan.runtimeArtifacts) artifacts.push(artifact);
   }
-  return { artifacts, roots: artifacts.map(artifact => artifact.path), contracts: artifacts.map(artifact => ({
-    owner: artifact.path, contract: { facets: [] }, dependencies: [], artifact,
-  })) };
+  return { artifacts };
 }

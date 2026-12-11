@@ -18,10 +18,10 @@ import {
   isCsharpEmptyObjectTargetType,
 } from "../../../../../target-model/types/index.js";
 import { objectShapeArtifactKey, objectShapeMaterialization, isSourceDeclaredNominalShape } from "./identity.js";
-import { objectShapeProjectionKey } from "../../contracts.js";
+import { objectShapeProjectionKey } from "../../projection-key.js";
 
 export function registerObjectShape(
-  { addObjectShapesToBatch, addShapeCapabilities, collectCapabilityClosure, commitObjectShapeBatch, dependOn, host, inheritedObjectShapeCapabilities, prepareObjectShapeBatch, validateObjectShapeBatch }: CsharpArtifactGraphScope,
+  { addObjectShapesToBatch, addShapeCapabilities, collectCapabilityClosure, commitObjectShapeBatch, host, inheritedObjectShapeCapabilities, prepareObjectShapeBatch, validateObjectShapeBatch }: CsharpArtifactGraphScope,
   fact: CsharpObjectShapeFact,
   requestedMaterialization: "source" | "synthetic",
 ): CsharpArtifactRequestResult {
@@ -74,24 +74,17 @@ export function registerObjectShape(
   if (validation.kind === "rejected") {
     return validation;
   }
-  const committed = commitObjectShapeBatch(
+  return commitObjectShapeBatch(
     prepared.batch,
     capabilitiesByShape,
     projectionsByShape,
     new Map(),
   );
-  if (committed.kind === "accepted") {
-    dependOn(
-      objectShapeArtifactKey(fact),
-      "object-shape-type-surface",
-    );
-  }
-  return committed;
 }
 
 
 export function requireObjectShapeCapability(
-  { addObjectShapesToBatch, addShapeCapabilities, collectCapabilityClosure, commitObjectShapeBatch, dependOn, host, prepareObjectShapeBatch, validateObjectShapeBatch }: CsharpArtifactGraphScope,
+  { addObjectShapesToBatch, addShapeCapabilities, collectCapabilityClosure, commitObjectShapeBatch, host, prepareObjectShapeBatch, validateObjectShapeBatch }: CsharpArtifactGraphScope,
   node: Node | undefined,
   type: TargetTypeRef,
   sourceFile: SourceFile,
@@ -162,34 +155,27 @@ export function requireObjectShapeCapability(
   if (validation.kind === "rejected") {
     return validation;
   }
-  const committed = commitObjectShapeBatch(
+  return commitObjectShapeBatch(
     prepared.batch,
     capabilitiesByShape,
     projectionsByShape,
     new Map(),
   );
-  if (committed.kind === "accepted") {
-    for (const key of completeClosure.shapes.keys()) {
-      dependOn(key, "object-shape-behavior");
-    }
-  }
-  return committed;
 }
 
 
 export function objectShapeHasCapability(
-  { dependOn, records }: CsharpArtifactGraphScope,
+  { records }: CsharpArtifactGraphScope,
   fact: CsharpObjectShapeFact,
   capability: CsharpObjectShapeCapability,
 ): boolean {
   const key = objectShapeArtifactKey(fact);
-  dependOn(key, "object-shape-behavior");
   return records.get(key)?.capabilities.has(capability) === true;
 }
 
 
 export function requireObjectShapeProjection(
-  { addShapeProjection, commitObjectShapeBatch, dependOn, host, prepareObjectShapeBatch, validateObjectShapeBatch, validateProjectionShapes }: CsharpArtifactGraphScope,
+  { addShapeProjection, commitObjectShapeBatch, host, prepareObjectShapeBatch, validateObjectShapeBatch, validateProjectionShapes }: CsharpArtifactGraphScope,
   node: Node | undefined,
   type: TargetTypeRef,
   sourceFile: SourceFile,
@@ -349,11 +335,6 @@ export function requireObjectShapeProjection(
     projectionsByShape,
     new Map(),
   );
-  if (committed.kind === "accepted") {
-    for (const key of projectedShapes.keys()) {
-      dependOn(key, "object-shape-behavior");
-    }
-  }
   return committed.kind === "rejected"
     ? committed
     : { kind: "accepted", projection };
@@ -361,11 +342,10 @@ export function requireObjectShapeProjection(
 
 
 export function objectShapeProjections(
-  { dependOn, records }: CsharpArtifactGraphScope,
+  { records }: CsharpArtifactGraphScope,
   fact: CsharpObjectShapeFact,
 ): readonly CsharpObjectShapeProjection[] {
   const key = objectShapeArtifactKey(fact);
-  dependOn(key, "object-shape-behavior");
   return Object.freeze(
     [...(records.get(key)?.projections.values() ?? [])].sort((left, right) =>
       objectShapeProjectionKey(left).localeCompare(objectShapeProjectionKey(right))
@@ -375,7 +355,7 @@ export function objectShapeProjections(
 
 
 export function requireObjectShapeMethodReceiver(
-  { commitObjectShapeBatch, dependOn, prepareObjectShapeBatch, validateObjectShapeBatch }: CsharpArtifactGraphScope,
+  { commitObjectShapeBatch, prepareObjectShapeBatch, validateObjectShapeBatch }: CsharpArtifactGraphScope,
   fact: CsharpObjectShapeFact,
   member: CsharpObjectShapeFact["members"][number],
 ): CsharpArtifactRequestResult {
@@ -412,26 +392,21 @@ export function requireObjectShapeMethodReceiver(
   if (validation.kind === "rejected") {
     return validation;
   }
-  const committed = commitObjectShapeBatch(
+  return commitObjectShapeBatch(
     prepared.batch,
     capabilitiesByShape,
     projectionsByShape,
     receiverBoundMethodsByShape,
   );
-  if (committed.kind === "accepted") {
-    dependOn(objectShapeArtifactKey(fact), "object-shape-type-surface");
-  }
-  return committed;
 }
 
 
 export function objectShapeMethodUsesReceiver(
-  { dependOn, records }: CsharpArtifactGraphScope,
+  { records }: CsharpArtifactGraphScope,
   fact: CsharpObjectShapeFact,
   member: CsharpObjectShapeFact["members"][number],
 ): boolean {
   const key = objectShapeArtifactKey(fact);
-  dependOn(key, "object-shape-type-surface");
   return records.get(key)?.receiverBoundMethodKeys.has(
     csharpObjectShapeMemberContractKey(member),
   ) === true;

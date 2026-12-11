@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { loadSelectedCsharpTarget } from "../../dist/backend/selected-program.js";
+import { createCsharpTargetPack } from "@tsonic/target-csharp";
 import { buildDotnetFixture } from "../helpers/dotnet-fixtures.mjs";
 import { compileCsharpSession, csharpPackageInput, csharpPackageRoot } from "../helpers/native-source-package.mjs";
 
@@ -54,7 +54,7 @@ test("an installed declaration needs the actual cross-package CLR base owner, no
     const source = `import type { BrokenConsumer } from "${specifier}";
 export function preserve(value: BrokenConsumer) { return value; }`;
     const compile = async (packages, receive) => {
-      const loaded = await loadSelectedCsharpTarget(packages);
+      const loaded = await createCsharpTargetPack(packages);
       assert.equal(loaded.kind, "ok", loaded.diagnostics[0]?.message);
       const selection = { providerId: "csharp-provider", capabilityIds: packages.map(row => row.packageName), surfaceIds: [],
         target: { id: "csharp", surfaces: [], options: { kind: "record", fields: [["projectFile", projectFile]] } } };

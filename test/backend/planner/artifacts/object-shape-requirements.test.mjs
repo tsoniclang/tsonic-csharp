@@ -6,12 +6,12 @@ import {
   csharpObjectShapeMemberContractKey,
   csharpPropertySourceMemberKey,
   targetTypeRefKey,
-} from "../../../../dist/policy/types/index.js";
+} from "../../../../dist/target-model/types/index.js";
 import {
   createCsharpArtifactGraph,
 } from "../../../../dist/backend/planner/artifacts/index.js";
 
-test("target-owned object shapes reconstruct from canonical artifact state", () => {
+test("nested target-owned object shapes retain the required JSON capability", () => {
   const innerType = { kind: "target-named", id: "Example.Inner" };
   const outerType = { kind: "target-named", id: "Example.Outer" };
   const inner = {
@@ -64,24 +64,13 @@ test("target-owned object shapes reconstruct from canonical artifact state", () 
     { kind: "accepted" },
   );
 
-  const outerOwner = `object-shape:${targetTypeRefKey(outerType)}`;
-  const innerOwner = `object-shape:${targetTypeRefKey(innerType)}`;
-  assert.deepEqual(artifacts.reconstructArtifact(outerOwner), {
-    kind: "resolved",
-    contract: artifacts.contractGraph.contract(outerOwner),
-    dependencies: [
-      { owner: innerOwner, facet: "object-shape-type-surface" },
-      { owner: innerOwner, facet: "object-shape-behavior" },
-    ],
-    artifact: {
-      kind: "object-shape",
-      fact: outer,
-      materialization: "synthetic",
-      capabilities: ["json-serialization"],
-      projections: [],
-      receiverBoundMethodKeys: [],
-    },
-  });
+  const shapesByType = artifacts.objectShapeArtifacts();
+  assert.equal(shapesByType.length, 2);
+  for (const fact of [inner, outer]) {
+    const row = shapesByType.find(candidate => candidate.fact === fact);
+    assert.ok(row);
+    assert.deepEqual(row.capabilities, ["json-serialization"]);
+  }
 });
 
 test("object-shape receiver requirements strengthen one exact generated type surface monotonically", () => {
@@ -109,11 +98,6 @@ test("object-shape receiver requirements strengthen one exact generated type sur
   assert.deepEqual(artifacts.registerObjectShape(shape, "synthetic"), {
     kind: "accepted",
   });
-  const owner = `object-shape:${targetTypeRefKey(shape.targetType)}`;
-  const initialRevision = artifacts.contractGraph.facetRevision(
-    owner,
-    "object-shape-type-surface",
-  );
   assert.equal(artifacts.objectShapeMethodUsesReceiver(shape, method), false);
 
   assert.deepEqual(
@@ -121,19 +105,11 @@ test("object-shape receiver requirements strengthen one exact generated type sur
     { kind: "accepted" },
   );
   assert.equal(artifacts.objectShapeMethodUsesReceiver(shape, method), true);
-  assert.equal(
-    artifacts.contractGraph.facetRevision(
-      owner,
-      "object-shape-type-surface",
-    ),
-    initialRevision + 1,
-  );
-  const stableRevision = artifacts.revision;
   assert.deepEqual(
     artifacts.requireObjectShapeMethodReceiver(shape, method),
     { kind: "accepted" },
   );
-  assert.equal(artifacts.revision, stableRevision);
+  assert.equal(artifacts.objectShapeArtifacts().length, 1);
   assert.deepEqual(
     artifacts.objectShapeArtifacts()[0]?.receiverBoundMethodKeys,
     [csharpObjectShapeMemberContractKey(method)],
@@ -147,39 +123,4 @@ test("object-shape receiver requirements strengthen one exact generated type sur
     }).reason,
     /exact method member/u,
   );
-});
-
-test("source-file artifacts cannot be acknowledged by a target-owned reconstructor", () => {
-  const artifacts = createCsharpArtifactGraph({
-    ast: {},
-    navigation: {},
-    objectShapes: { resolveTarget() {} },
-  });
-  const owner = "source-file:index.ts";
-  assert.deepEqual(artifacts.contractGraph.commit(
-    owner,
-    {
-      facets: [
-        { facet: "source-file-implementation", value: "implementation" },
-        { facet: "source-file-public-surface", value: "surface" },
-      ],
-    },
-    [],
-    { kind: "source-file", owner },
-  ), {
-    kind: "accepted",
-    changedFacets: [
-      "source-file-implementation",
-      "source-file-public-surface",
-    ],
-    contractChanged: true,
-    dependenciesChanged: true,
-  });
-
-  assert.deepEqual(artifacts.reconstructArtifact(owner), {
-    kind: "rejected",
-    code: "CSHARP_SOURCE_FILE_RECONSTRUCTOR_OWNERSHIP_INVALID",
-    reason:
-      "Dirty C# source-file artifact 'source-file:index.ts' must be reconstructed by its source-file planner.",
-  });
 });

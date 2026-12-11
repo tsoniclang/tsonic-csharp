@@ -242,17 +242,9 @@ test("C# runtime-reference construction has one owner and preserves core target 
     resolve(repositoryRoot, "src/compilation/session.ts"),
     "utf8",
   );
-  const composition = readFileSync(
-    resolve(repositoryRoot, "src/compilation/composition.ts"),
-    "utf8",
-  );
-
   assert.match(helper, /export function csharpRuntimeSourceContributions/u);
   assert.doesNotMatch(session, /function csharpRuntimeSourceContributions/u);
-  assert.doesNotMatch(composition, /function csharpRuntimeSourceContributions/u);
-  assert.match(session, /csharpCoreRuntimeSource/u);
-  assert.doesNotMatch(session, /csharpJsRuntimeSource/u);
-  assert.match(composition, /csharpJsRuntimeSource/u);
+  assert.match(session, /csharpRuntimeSourceContributions\(selection\.surfaceIds\.includes\("js"\) \? csharpJsRuntimeSource : csharpCoreRuntimeSource\)/u);
   assert.match(helper, /TsonicCsharpRuntimeProject/u);
 });
 

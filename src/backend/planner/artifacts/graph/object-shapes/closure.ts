@@ -24,7 +24,7 @@ import {
 import { rejected } from "../result.js";
 import { maximumJsonClosureDepth } from "../model.js";
 import { objectShapeArtifactKey } from "./identity.js";
-import { objectShapeProjectionKey } from "../../contracts.js";
+import { objectShapeProjectionKey } from "../../projection-key.js";
 import { collectCsharpReferenceClosure } from "./reference-closure.js";
 
 export function collectJsonClosure(

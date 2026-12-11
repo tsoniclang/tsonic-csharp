@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { TstsSourceProviderContractVersion } from "@tsonic/tsts";
-import { loadSelectedCsharpTarget } from "../../dist/backend/selected-program.js";
+import { createCsharpTargetPack } from "@tsonic/target-csharp";
 import { compileCsharpSession, csharpPackageInput, csharpPackageRoot } from "../helpers/native-source-package.mjs";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
@@ -70,7 +70,7 @@ test("a selected installed capability owns its source declaration and runtime co
         }))],
         externalEntries: [{ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name: "keep" }] });
     }, (program, options, target) => target.handoff(program, options), pack);
-    const native = await loadSelectedCsharpTarget([]);
+    const native = await createCsharpTargetPack([]);
     assert.equal(native.kind, "ok");
     const missing = compile(native.value, [], [id]);
     assert.equal(missing.kind, "refused");
@@ -80,11 +80,11 @@ test("a selected installed capability owns its source declaration and runtime co
     assert.equal(unprovided.kind, "refused");
     assert.deepEqual(unprovided.diagnostics.map(issue => issue.code.rendered), ["TS2307"]);
     assert.equal(Object.hasOwn(unprovided, "value"), false);
-    const duplicated = await loadSelectedCsharpTarget([first, second]);
+    const duplicated = await createCsharpTargetPack([first, second]);
     assert.equal(duplicated.kind, "refused");
     assert.match(duplicated.diagnostics[0].message, /Multiple installed packages supply/u);
     for (const [owner, peer, expected] of [[first, second, "bool"], [second, first, "string"]]) {
-      const loaded = await loadSelectedCsharpTarget([owner]);
+      const loaded = await createCsharpTargetPack([owner]);
       assert.equal(loaded.kind, "ok", loaded.diagnostics[0]?.message);
       const pack = loaded.value(paths);
       const callerCopy = pack.capabilityModules;
@@ -105,7 +105,7 @@ test("a selected installed capability owns its source declaration and runtime co
       assert.equal(result.kind, "ok", result.diagnostics.map(row => row.message).join("; "));
       assert.ok(result.value.artifacts.find(row => row.kind === "source").text.includes(`${expected} keep(${expected} `));
       assert.equal(result.value.artifacts.find(row => row.path === "measure.txt")?.text, owner.packageName);
-      assert.equal(result.value.contracts.find(row => row.owner === "measure.txt")?.artifact.text, owner.packageName);
+      assert.equal(result.value.artifacts.filter(row => row.path === "measure.txt").length, 1);
       const userProject = resolve(owner.packageRoot, "Owned.csproj");
       const original = '<Project Sdk="Microsoft.NET.Sdk" />';
       writeFileSync(userProject, original);
@@ -118,7 +118,7 @@ test("a selected installed capability owns its source declaration and runtime co
     const driven = install("driver-measures", "boolean", { id: "driver", declaringType: {
       kind: "target-named", id: "StartupFixture.Driver", csharpRender: { kind: "named", namespace: ["StartupFixture"], name: "Driver" },
     }, runMethodName: "Run", runWithEntrypointMethodName: "RunWithEntrypoint" });
-    const loaded = await loadSelectedCsharpTarget([driven]);
+    const loaded = await createCsharpTargetPack([driven]);
     assert.equal(loaded.kind, "ok", loaded.diagnostics[0]?.message);
     const entry = '\nimport { Console } from "@tsonic/dotnet/System.js"; Console.Write("entry:");';
     const executable = compile(loaded.value, [driven], [id], [["assemblyName", "Driven"], ["outputType", "Exe"]], entry);

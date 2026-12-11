@@ -8,14 +8,7 @@ import type {
 import type {
   CsharpObjectShapeClassifications,
 } from "../../../../analysis/objects/index.js";
-import type {
-  TargetArtifactContractGraph,
-  TargetArtifactDependency,
-  TargetArtifactReconstruction,
-} from "@tsonic/target-api/artifacts";
 import type { AstReader, Node, SourceFile } from "@tsonic/tsts";
-import type { CsharpArtifactSnapshot, CsharpArtifactFacet } from "../contracts.js";
-import type { CsharpGeneratedHelper } from "../generated-helpers.js";
 
 export type CsharpArtifactRequestResult =
   | { readonly kind: "accepted" }
@@ -40,18 +33,6 @@ export interface CsharpObjectShapeArtifact {
 }
 
 export interface CsharpArtifactGraph {
-  readonly revision: number;
-  readonly contractGraph: TargetArtifactContractGraph<
-    CsharpArtifactFacet,
-    CsharpArtifactSnapshot
-  >;
-  captureDependencies<Value>(
-    owner: string,
-    build: () => Value,
-  ): {
-    readonly value: Value;
-    readonly dependencies: readonly TargetArtifactDependency<CsharpArtifactFacet>[];
-  };
   registerObjectShape(
     fact: CsharpObjectShapeFact,
     materialization: "source" | "synthetic",
@@ -91,14 +72,8 @@ export interface CsharpArtifactGraph {
     },
   ): CsharpObjectShapeProjectionRequestResult;
   objectShapeArtifacts(): readonly CsharpObjectShapeArtifact[];
-  requireGeneratedHelper(
-    helper: CsharpGeneratedHelper,
-  ): CsharpArtifactRequestResult;
-  generatedHelpers(): readonly CsharpGeneratedHelper[];
-  reconstructArtifact(
-    owner: string,
-  ): TargetArtifactReconstruction<CsharpArtifactFacet, CsharpArtifactSnapshot>;
-  verifyContractClosure(): CsharpArtifactRequestResult;
+  requireLiftedArgumentAdapter(): void;
+  usesLiftedArgumentAdapter(): boolean;
 }
 
 export interface CsharpArtifactGraphHost {

@@ -1,6 +1,6 @@
 import { createCsharpTargetPack } from "../descriptor/csharp-target-pack.js";
 import { createCsharpStarterProject } from "../descriptor/csharp-starter-project.js";
-import { csharpTargetId } from "../target-model/identities/source.js";
+import { csharpTargetId, csharpTargetProviderId } from "../target-model/identities/source.js";
 
 export { createCsharpTargetPack } from "../descriptor/csharp-target-pack.js";
 export { createCsharpStarterProject } from "../descriptor/csharp-starter-project.js";
@@ -17,6 +17,12 @@ export function createTsonicPlugin() {
     kind: "target" as const,
     id: "@tsonic/target-csharp",
     targetId: csharpTargetId,
+    displayName: "C#",
+    provider: {
+      id: csharpTargetProviderId, displayName: "C# target provider",
+      moduleOwnership: [{ specifierPrefix: "@tsonic/csharp/" }, { specifierPrefix: "@tsonic/dotnet/" }],
+    },
+    surfaces: [{ id: "js", displayName: "JavaScript surface", requiredSurfaces: [] }],
     createTargetPack: createCsharpTargetPack,
     createStarterProject: createCsharpStarterProject,
   };

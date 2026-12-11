@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { TstsSourceProviderContractVersion } from "@tsonic/tsts";
-import { loadSelectedCsharpTarget } from "../../dist/backend/selected-program.js";
+import { createCsharpTargetPack } from "@tsonic/target-csharp";
 import { compileCsharpSession, csharpPackageInput, csharpPackageRoot } from "../helpers/native-source-package.mjs";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
@@ -73,7 +73,7 @@ test("installed policy selects the actual checked signature, not a peer with the
         });
       }`);
     const request = { package: fixture.packageOf(packageRoot), packageName, packageRoot, entry };
-    const loaded = await loadSelectedCsharpTarget([request]);
+    const loaded = await createCsharpTargetPack([request]);
     assert.equal(loaded.kind, "ok", loaded.diagnostics[0]?.message);
     const selection = { providerId: "csharp-provider", capabilityIds: [packageName], surfaceIds: [],
       target: { id: "csharp", surfaces: [], options: { kind: "record", fields: [["assemblyName", "Policy"]] } } };

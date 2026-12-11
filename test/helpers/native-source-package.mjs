@@ -4,7 +4,7 @@ import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { compilePreparedTarget } from "@tsonic/host";
 import assert from "node:assert/strict";
-import { loadSelectedCsharpTarget } from "../../dist/backend/selected-program.js";
+import { createCsharpTargetPack } from "@tsonic/target-csharp";
 import manifest from "@tsonic/target-csharp/package.json" with { type: "json" };
 
 export const csharpPackageRoot = dirname(fileURLToPath(import.meta.resolve("@tsonic/target-csharp/package.json")));
@@ -15,9 +15,28 @@ export const fixtureFiles = name => pathToFileURL(resolve(hostRoot, "test/host-u
 export const defaultOptions = { kind: "record", fields: [] };
 export const selectedPaths = { projectDirectory: repoRoot, targetOutputRoot: resolve(repoRoot, ".temp", "selected-output"),
   cacheRoot: resolve(repoRoot, ".temp", "selected-cache") };
-const selected = await loadSelectedCsharpTarget([]);
+const selected = await createCsharpTargetPack([]);
 assert.equal(selected.kind, "ok", selected.diagnostics[0]?.message);
 export const withSelectedCsharpTarget = (selection, paths, use) => selected.value(paths).withSession(selection, use);
+
+export async function checkNativeSource(source) {
+  const { loadFrontFixture, navigationCapture } = await import(fixtureFiles("front/checked-module.mjs"));
+  const { analysisLimits } = await import(fixtureFiles("front/analysis-input.mjs"));
+  const { openProgram } = await import(pathToFileURL(resolve(hostRoot, "packages/host/dist/front/checker.js")).href);
+  const { OpenedProgram } = await import(pathToFileURL(resolve(hostRoot, "packages/host/dist/front/handles.js")).href);
+  const fixture = await loadFrontFixture();
+  const result = withSelectedCsharpTarget({ providerId: "csharp-provider", capabilityIds: [], surfaceIds: [],
+    target: { id: "csharp", surfaces: [], options: defaultOptions } }, selectedPaths, target => {
+    const supplied = target.supplySource();
+    if (supplied.kind === "refused") return supplied;
+    const { extensions, declarations, contributions, nativeFacts } = supplied.value;
+    const captured = fixture.projectSnapshot({ sourceFiles: { "main.ts": source }, libraries: [],
+      providerPackages: [{ ...csharpPackageInput(), declarations }], ...contributions });
+    return openProgram({ extensions, navigationCapture, literalCapture: analysisLimits().evaluation }, { ...captured, nativeFacts });
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  return OpenedProgram.checked(result.value);
+}
 
 export function csharpPackageInput() {
   return { root: csharpPackageRoot, name: manifest.name, version: manifest.version,

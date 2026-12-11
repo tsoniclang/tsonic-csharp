@@ -6,6 +6,6 @@ import { executeCsharpConstruction } from "../../helpers/native-construction.mjs
 
 test("native union leaves retain their broad scalar values", { timeout: 300_000 }, () => {
   const compiled = compileCsharpSource({ surface: "js", sourceText: unionBroadValuesSource });
-  assert.deepEqual(compiled.result.diagnostics, []);
+  assert.deepEqual(compiled.result.diagnostics.map(row => row.code), []);
   executeCsharpConstruction(compiled, "union-broad-values");
 });

@@ -417,13 +417,7 @@ function applyLiftedProviderArgumentAdapter(
     ));
     return undefined;
   }
-  const helper = input.artifacts.requireGeneratedHelper(
-    "lifted-provider-argument-adapter",
-  );
-  if (helper.kind === "rejected") {
-    diagnostics.push(unsupportedNodeDiagnostic(node, helper.reason));
-    return undefined;
-  }
+  input.artifacts.requireLiftedArgumentAdapter();
   return {
     kind: "InvocationExpression",
     callee: {

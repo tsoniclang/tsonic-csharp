@@ -9,7 +9,7 @@ import { executeCsharpConstruction } from "../../helpers/native-construction.mjs
 
 test("native provider unions retain selected members and nominal payloads", { timeout: 300_000 }, () => {
   const compiled = compileCsharpSource({ surface: "js", capabilities: [createTsonicPlugin()], sourceText: nativeProviderUnionSource });
-  assert.deepEqual(compiled.result.diagnostics, []);
+  assert.deepEqual(compiled.result.diagnostics.map(row => row.code), []);
   assert.doesNotMatch([...compiled.artifacts.values()].join("\n"), /InvokeDynamic|ReadDynamicSlot/);
   executeCsharpConstruction(compiled, "native-provider-unions", false, false, [
     join(testRepositoryRoots.csharpNodejs, "csharp/src/Tsonic.CSharp.Node/Tsonic.CSharp.Node.csproj"),

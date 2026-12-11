@@ -6,21 +6,8 @@ import type {
   TargetTypeRef,
 } from "../../../../target-model/types/index.js";
 import type { CsharpArtifactRequestResult, CsharpObjectShapeProjectionRequestResult, CsharpObjectShapeArtifact, CsharpArtifactGraph, CsharpArtifactGraphHost, MutableObjectShapeArtifact, JsonClosureState, PreparedObjectShapeBatch } from "./model.js";
-import type { CsharpArtifactSnapshot, CsharpArtifactFacet } from "../contracts.js";
-import type { CsharpGeneratedHelper } from "../generated-helpers.js";
 import type { Node, SourceFile } from "@tsonic/tsts";
-import type {
-  TargetArtifactContractGraph,
-  TargetArtifactDependency,
-  TargetArtifactReconstruction,
-} from "@tsonic/target-api/artifacts";
-import { createCsharpGeneratedHelperRegistry } from "../generated-helpers.js";
-import { createTargetArtifactContractGraph } from "@tsonic/target-api/artifacts";
 
-import {
-  captureDependencies as captureDependenciesImplementation,
-  dependOn as dependOnImplementation,
-} from "./dependencies.js";
 import {
   registerObjectShape as registerObjectShapeImplementation,
   requireObjectShapeCapability as requireObjectShapeCapabilityImplementation,
@@ -50,13 +37,6 @@ import {
   collectJsonShape as collectJsonShapeImplementation,
   inheritedObjectShapeCapabilities as inheritedObjectShapeCapabilitiesImplementation,
 } from "./object-shapes/closure.js";
-import {
-  requireGeneratedHelper as requireGeneratedHelperImplementation,
-} from "./generated-helpers.js";
-import {
-  reconstructArtifact as reconstructArtifactImplementation,
-  verifyContractClosure as verifyContractClosureImplementation,
-} from "./reconstruction.js";
 
 type DropScope<Arguments extends readonly unknown[]> =
   Arguments extends readonly [unknown, ...infer Rest] ? Rest : never;
@@ -64,22 +44,6 @@ type DropScope<Arguments extends readonly unknown[]> =
 export interface CsharpArtifactGraphScope {
   readonly host: CsharpArtifactGraphHost;
   readonly records: Map<string, MutableObjectShapeArtifact>;
-  readonly contracts: TargetArtifactContractGraph<CsharpArtifactFacet, CsharpArtifactSnapshot>;
-  readonly helpers: ReturnType<typeof createCsharpGeneratedHelperRegistry>;
-  readonly dependencyCapture: {
-    active: Map<string, TargetArtifactDependency<CsharpArtifactFacet>> | undefined;
-  };
-  captureDependencies<Value>(
-  owner: string,
-  build: () => Value,
-): {
-  readonly value: Value;
-  readonly dependencies: readonly TargetArtifactDependency<CsharpArtifactFacet>[];
-};
-  dependOn(
-  owner: string,
-  facet: CsharpArtifactFacet,
-): void;
   registerObjectShape(
   fact: CsharpObjectShapeFact,
   requestedMaterialization: "source" | "synthetic",
@@ -218,30 +182,15 @@ export interface CsharpArtifactGraphScope {
   inheritedObjectShapeCapabilities(
   fact: CsharpObjectShapeFact,
 ): readonly CsharpObjectShapeCapability[];
-  requireGeneratedHelper(
-  helper: CsharpGeneratedHelper,
-): CsharpArtifactRequestResult;
-  reconstructArtifact(
-  owner: string,
-): TargetArtifactReconstruction<CsharpArtifactFacet, CsharpArtifactSnapshot>;
-  verifyContractClosure(): CsharpArtifactRequestResult;
 }
 
 export function createCsharpArtifactGraph(
   host: CsharpArtifactGraphHost,
 ): CsharpArtifactGraph {
   const records = new Map<string, MutableObjectShapeArtifact>();
-  const contracts = createTargetArtifactContractGraph<
-    CsharpArtifactFacet,
-    CsharpArtifactSnapshot
-  >();
-  const helpers = createCsharpGeneratedHelperRegistry(contracts);
+  let liftedArgumentAdapter = false;
   let scope!: CsharpArtifactGraphScope;
   const methods = {
-    captureDependencies: <Value>(owner: string, build: () => Value) =>
-      captureDependenciesImplementation(scope, owner, build),
-    dependOn: (...args: DropScope<Parameters<typeof dependOnImplementation>>) =>
-      dependOnImplementation(scope, ...args),
     registerObjectShape: (...args: DropScope<Parameters<typeof registerObjectShapeImplementation>>) =>
       registerObjectShapeImplementation(scope, ...args),
     requireObjectShapeCapability: (...args: DropScope<Parameters<typeof requireObjectShapeCapabilityImplementation>>) =>
@@ -288,19 +237,8 @@ export function createCsharpArtifactGraph(
       collectJsonShapeImplementation(scope, ...args),
     inheritedObjectShapeCapabilities: (...args: DropScope<Parameters<typeof inheritedObjectShapeCapabilitiesImplementation>>) =>
       inheritedObjectShapeCapabilitiesImplementation(scope, ...args),
-    requireGeneratedHelper: (...args: DropScope<Parameters<typeof requireGeneratedHelperImplementation>>) =>
-      requireGeneratedHelperImplementation(scope, ...args),
-    reconstructArtifact: (...args: DropScope<Parameters<typeof reconstructArtifactImplementation>>) =>
-      reconstructArtifactImplementation(scope, ...args),
-    verifyContractClosure: (...args: DropScope<Parameters<typeof verifyContractClosureImplementation>>) =>
-      verifyContractClosureImplementation(scope, ...args),
   };
   const graph: CsharpArtifactGraph = Object.freeze({
-    get revision(): number {
-      return contracts.revision;
-    },
-    contractGraph: contracts,
-    captureDependencies: methods.captureDependencies,
     registerObjectShape: methods.registerObjectShape,
     requireObjectShapeCapability: methods.requireObjectShapeCapability,
     requireObjectShapeProjection: methods.requireObjectShapeProjection,
@@ -309,17 +247,12 @@ export function createCsharpArtifactGraph(
     requireObjectShapeMethodReceiver: methods.requireObjectShapeMethodReceiver,
     objectShapeMethodUsesReceiver: methods.objectShapeMethodUsesReceiver,
     objectShapeArtifacts: methods.objectShapeArtifacts,
-    requireGeneratedHelper: methods.requireGeneratedHelper,
-    reconstructArtifact: methods.reconstructArtifact,
-    verifyContractClosure: methods.verifyContractClosure,
-    generatedHelpers: helpers.required,
+    requireLiftedArgumentAdapter: () => { liftedArgumentAdapter = true; },
+    usesLiftedArgumentAdapter: () => liftedArgumentAdapter,
   } satisfies CsharpArtifactGraph);
   scope = Object.freeze({
     host,
     records,
-    contracts,
-    helpers,
-    dependencyCapture: { active: undefined },
     ...methods,
   });
   return graph;

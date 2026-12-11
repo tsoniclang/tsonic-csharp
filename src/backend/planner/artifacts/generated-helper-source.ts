@@ -20,16 +20,7 @@ import {
 export function planCsharpGeneratedHelperSourceFile(
   input: CsharpPlanningContext,
 ): CsharpOutputSourceFile | undefined {
-  const helpers = input.artifacts.generatedHelpers();
-  if (helpers.length === 0) {
-    return undefined;
-  }
-  const members = helpers.flatMap((helper): readonly CsharpTypeMember[] => {
-    switch (helper) {
-      case "lifted-provider-argument-adapter":
-        return [liftNullableMethod()];
-    }
-  });
+  if (!input.artifacts.usesLiftedArgumentAdapter()) return undefined;
   return {
     path: "generated/TsonicConversions.cs",
     unit: {
@@ -42,7 +33,7 @@ export function planCsharpGeneratedHelperSourceFile(
           kind: "ClassDeclaration",
           name: csharpGeneratedConversionHelperName,
           modifiers: ["internal", "static"],
-          members,
+          members: [liftNullableMethod()],
         }],
       }],
     },
