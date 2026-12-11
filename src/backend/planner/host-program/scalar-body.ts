@@ -86,7 +86,12 @@ type ScalarAccess = ScalarBodyNames & {
   readonly localName: (local: MirLocal["id"]) => string;
 };
 
-export type ScalarCallTarget =
+export interface NativeArrayInputView {
+  readonly position: number;
+  readonly type: CsharpTypeNode;
+}
+
+export type ScalarCallTarget = (
   | { readonly kind: "invoke"; readonly member: CsharpExpression; readonly defaults?: readonly CsharpArgument[];
       readonly argumentNames?: readonly string[] }
   | { readonly kind: "joined-initializer"; readonly render: (scope: NativeJoinedPlacement) => ScalarBodyPlan }
@@ -98,7 +103,8 @@ export type ScalarCallTarget =
   | { readonly kind: "member"; readonly receiver: CsharpTypeNode | null; readonly name: string; readonly declaringReceiver?: CsharpTypeNode;
       readonly invocation: { readonly operation: "property-get" } |
         { readonly operation: "property-set" | "event-add" | "event-remove"; readonly valueParameterIndex: 0 };
-      readonly discarded: CsharpTypeNode | null };
+      readonly discarded: CsharpTypeNode | null }
+) & { readonly arrayInputViews?: readonly NativeArrayInputView[] };
 
 type Refused = { readonly kind: "unsupported"; readonly origin: Origin; readonly operation: string };
 
@@ -983,6 +989,11 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
           if (placed.kind !== "complete") return placed;
           const continued = transfer(end.next, [{ kind: "Block", body: placed.block }]);
           return { ...continued, awaiting: placed.async === "with-await", unsafe: placed.unsafe };
+        }
+        if (target.arrayInputViews !== undefined) for (const view of target.arrayInputViews) {
+          const argument = arguments_[view.position];
+          if (argument === undefined || argument.passing !== undefined) return refuse(end.origin, "selected native array input slot");
+          arguments_[view.position] = { ...argument, expression: { kind: "CastExpression", type: view.type, expression: argument.expression } };
         }
         if ("defaults" in target && target.defaults !== undefined) arguments_.push(...target.defaults);
         if (target.kind === "invoke" && target.argumentNames !== undefined) {

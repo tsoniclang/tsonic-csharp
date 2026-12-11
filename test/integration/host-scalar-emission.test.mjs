@@ -5340,6 +5340,44 @@ export function empty(): boolean[] { return []; }`;
   `), "4:False:True:True:True:False:False:True:0:False");
 });
 
+test("a provider collection constructor consumes the actual native array without an adapter", async () => {
+  const imports = 'import { List } from "@tsonic/dotnet/System.Collections.Generic.js";';
+  const source = `${imports}
+export function copy(values:number[]):List<number> { return new List<number>(values); }
+export function literal():List<number> { return new List<number>([1.5, 2.5]); }
+export function sized():List<number> { return new List<number>(3); }`;
+  const result = await compileReflectedSource(source, ["copy", "literal", "sized"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /new global::System\.Collections\.Generic\.List<double>\(\(global::System\.Collections\.Generic\.IEnumerable<double>\)/u);
+  assert.equal([...artifact.text.matchAll(/\bnew double\[/gu)].length, 1);
+  assert.doesNotMatch(artifact.text, /\.ToArray\(|\.Select\(|\.Clone\(|foreach/u);
+  assert.equal(runNative(artifact, `using System;
+using System.Collections.Generic;
+double[] source = { 2.5, 4.5 };
+List<double> copied = Module.copy(source);
+source[0] = 9;
+var literal = Module.literal();
+var sized = Module.sized();
+for (int iteration = 0; iteration < 256; iteration++) {
+    GC.KeepAlive(Module.copy(source));
+    GC.KeepAlive(new List<double>(source));
+}
+long start = GC.GetAllocatedBytesForCurrentThread();
+for (int iteration = 0; iteration < 4096; iteration++) GC.KeepAlive(Module.copy(source));
+long generated = GC.GetAllocatedBytesForCurrentThread() - start;
+start = GC.GetAllocatedBytesForCurrentThread();
+for (int iteration = 0; iteration < 4096; iteration++) GC.KeepAlive(new List<double>(source));
+long handwritten = GC.GetAllocatedBytesForCurrentThread() - start;
+Console.Write(copied[0] == 2.5 && copied[1] == 4.5 && literal[0] == 1.5 && literal[1] == 2.5 && sized.Count == 0 && sized.Capacity == 3);
+Console.Write(":" + (generated == handwritten && generated > 0));`), "True:True");
+  const invalid = `${imports} export function wrong(values:string[]):List<number> { return new List<number>(values); }`;
+  const refused = await compileReflectedSource(invalid, ["wrong"], () => assert.fail("The rejected constructor reached C#."));
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(refused.diagnostics.map(row => row.code.rendered), ["TS2769"]);
+  assert.match(refused.diagnostics[0].message, /No overload matches this call/u);
+});
+
 test("selected rest entries receive the completed native array even after fixed omission", async () => {
   const source = `
 function select(flag: boolean = true, ...values: boolean[]): boolean[] {
