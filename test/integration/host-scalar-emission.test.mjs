@@ -95,6 +95,26 @@ export function operand(flag: boolean): boolean { return permit(!flag); }`;
   assert.equal(error.site.origin.start, invalid.indexOf("permit();"));
 });
 
+test("an unsafe alias follows the selected provider through a re-export, not the local name", async () => {
+  const source = `import { permit } from "./permissions.js";
+export function operand(flag: boolean): boolean { return permit(!flag); }`;
+  const alias = 'export { unsafe as permit } from "@tsonic/csharp/lang.js";';
+  const ordinary = 'export function permit(flag: boolean): boolean { return !flag; }';
+  for (const [declaration, expected] of [[alias, "False"], [ordinary, "True"]]) {
+    const result = await compileReflectedSource(source, ["operand"], emitScalarTarget, [],
+      { sources: { "permissions.ts": declaration } });
+    assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+    const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+    assert.equal(runNative(artifact, "System.Console.Write(Module.operand(true));"), expected);
+  }
+  const invalid = source.replace("return permit(!flag);", "const answer = !flag; permit(); return answer;");
+  const refused = await compileReflectedSource(invalid, ["operand"], () => assert.fail("Invalid block permission reached C#."), [],
+    { sources: { "permissions.ts": alias } });
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(refused.diagnostics.map(row => [row.code.rendered, row.site.origin.start]),
+    [["TSONIC_UNSAFE_SCOPE_POSITION_INVALID", invalid.indexOf("permit();")]]);
+});
+
 test("a reflected Math method emits and runs from the selected bodyless Host endpoint", async () => {
   const reflection = reflectedOwner("@tsonic/dotnet/System.js", ["Math"]);
   const source = `import { Math } from "@tsonic/dotnet/System.js";
