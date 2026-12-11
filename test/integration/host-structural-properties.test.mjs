@@ -42,6 +42,22 @@ export function local(next: number): Item {
   assert.equal(runNative(artifact, 'System.Console.Write($"{Module.formal(7).count}:{Module.local(11).count}");'), "7:11");
 });
 
+for (const library of ["native", "es5"]) test(`inline structural arguments initialize the actual selected formal storage (${library})`, async () => {
+  const result = await compileReflectedSource(`
+type First = {count:number; label:string};
+type Second = {count:number; label:string};
+function read(first: First, second: Second): boolean {
+  return first.label === "first" && second.label === "second" && first.count === 7 && second.count === 11;
+}
+export function run(count:number, other:number): boolean {
+  return read({label:"first", count}, {count:other, label:"second"});
+}`, ["run"], (program, options, target) => target.handoff(program, options), [], { library });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.equal(runNative(artifact, "System.Console.Write(Module.run(7, 11));"), "True");
+});
+
 test("each structural literal allocates its own native object with its selected property storage", async () => {
   const result = await compileReflectedSource(`
 type Item = { count:number; label:string };
