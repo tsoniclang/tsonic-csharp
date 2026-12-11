@@ -329,8 +329,8 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
       const binding = csharpTargetBindingFact(reflection.qualifiedNominalBinding({ ...module, exportId }));
       if (binding?.id !== instance.identity || binding.members === undefined || matchType === null) return null;
       const argumentMatches = matchType;
-      const peer = binding.members.some(candidate => candidate.kind === "constructor" && candidate.id !== targetMember.id
-        && candidate.parameters.length === signature.parameters.length && candidate.parameters.every((parameter, position) => {
+      const sameCallShape = (member: NativeMember) => member.kind === "constructor"
+        && member.parameters.length === signature.parameters.length && member.parameters.every((parameter, position) => {
           const formal = signature.parameters[position];
           if (formal === undefined || parameter.passingMode !== formal.passing) return false;
           if (arrayInputViews?.some(view => view.position === position) === true) {
@@ -338,8 +338,13 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
             return selected !== undefined && targetTypeRefEquals(parameter.type, selected.type);
           }
           return argumentMatches(formal.type, parameter.type);
-        }));
-      if (peer) {
+        });
+      let matchingShapes = 0;
+      for (const member of binding.members) {
+        if (sameCallShape(member) && ++matchingShapes === 2) break;
+      }
+      if (matchingShapes === 0) return null;
+      if (matchingShapes === 2) {
         const typeArguments: CsharpTypeNode[] = [];
         for (const argument of instance.source.arguments) {
           const syntax = nativeStorageType(index, argument, nominal);

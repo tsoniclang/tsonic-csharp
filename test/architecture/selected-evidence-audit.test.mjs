@@ -4,11 +4,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { maskNonCode } from "./source-code-mask.mjs";
 import {
-  buildSelectedEvidenceAuditRows,
   collectSelectedEvidenceFindings,
   collectSelectedEvidenceFindingsForSource,
-  expectedSharedSourceQuerySites,
-  findingCounts,
   selectedEvidenceForbiddenRules,
 } from "./selected-evidence-audit.mjs";
 
@@ -29,37 +26,8 @@ test("selected-evidence scanner distinguishes compiler fields from non-code text
   ]);
 });
 
-test("every low-level source query site is explicitly inventoried", () => {
-  const counts = findingCounts(
-    collectSelectedEvidenceFindings(repoRoot).filter((finding) =>
-      finding.ruleId.startsWith("source-query.")),
-  );
-  const actual = [...counts.entries()].sort(([left], [right]) =>
-    left.localeCompare(right));
-  const expected = [...expectedSharedSourceQuerySites.entries()]
-    .map(([key, value]) => [key, value.count])
-    .sort(([left], [right]) => left.localeCompare(right));
-  assert.deepEqual(actual, expected);
-});
-
-test("every inventoried source query has an architecture classification", () => {
-  const rows = buildSelectedEvidenceAuditRows(repoRoot)
-    .filter((row) => row.ruleId.startsWith("source-query."));
-  assert.equal(
-    rows.length,
-    [...expectedSharedSourceQuerySites.values()].reduce(
-      (count, site) => count + site.count,
-      0,
-    ),
-  );
-  assert.deepEqual(
-    rows.filter((row) =>
-      row.classification !== "shared-source-semantics-query" ||
-      row.purpose.length === 0 ||
-      row.action.length === 0 ||
-      row.coverage.length === 0),
-    [],
-  );
+test("C# contains no low-level source semantic queries", () => {
+  assert.deepEqual(collectSelectedEvidenceFindings(repoRoot).filter(finding => finding.ruleId.startsWith("source-query.")), []);
 });
 
 test("semantic product code contains no forbidden reconstruction mechanism", () => {
@@ -122,42 +90,19 @@ test("C# consumes shared source semantics instead of raw compiler query containe
   assert.deepEqual(violations, []);
 });
 
-test("operation selection consumes atomic shared semantic decisions", () => {
-  const required = new Map([
-    ["src/policy/operations/members/selection/call-selection.ts", ".operations.call("],
-    ["src/policy/operations/members/selection/property-selection.ts", ".operations.propertyAccess("],
-    ["src/policy/operations/members/selection/element-selection.ts", ".operations.elementAccess("],
-  ]);
-  const violations = [];
-  for (const [file, method] of required) {
-    const source = readFileSync(join(repoRoot, file), "utf8");
-    if (!source.includes(method)) {
-      violations.push(`${file}: missing ${method}`);
-    }
-    if (/\b(?:getTypeAtLocation|getSymbolAtLocation|getResolvedSignature|getPropertyOfType)\s*\(/u.test(source)) {
-      violations.push(`${file}: reconstructs selected operation identity`);
-    }
-  }
-  assert.deepEqual(violations, []);
+test("operation rendering consumes the handoff's selected signatures, members and places", () => {
+  const handoff = readFileSync(join(repoRoot, "src/compilation/session.ts"), "utf8");
+  assert.match(handoff, /\bhandoff:\s*TargetHandoff\s*=\s*\(program, configured\)/u);
+  assert.match(handoff, /\bplanScalarProgram\(program,/u);
+  const calls = readFileSync(join(repoRoot, "src/backend/planner/host-program/native-call.ts"), "utf8");
+  assert.match(calls, /index\.types\.signatures\[decision\.completion\.signature\]/u);
+  assert.match(calls, /reflection\.qualifiedMemberSignatures\(module\.moduleSpecifier, module\.providerModuleId, exportId, memberId, signatureId\)/u);
+  const body = readFileSync(join(repoRoot, "src/backend/planner/host-program/scalar-body.ts"), "utf8");
+  assert.match(body, /\bfunction placeOf\(body: MirBody\b/u);
 });
 
-test("RegExp literals consume structured TSTS syntax without target parsing", () => {
-  const policy = readFileSync(
-    join(repoRoot, "src/policy/operations/syntax/regexp-literal.ts"),
-    "utf8",
-  );
-  assert.match(policy, /\.regularExpressionLiteral\(node\)/u);
-  assert.doesNotMatch(
-    policy,
-    /\b(?:ast\.text|lastIndexOf|startsWith|parseRegularExpressionLiteral|validateCsharpJsRegExpPatternAndFlags)\b/u,
-  );
-  const product = sourceFiles(join(repoRoot, "src"))
-    .map((file) => readFileSync(file, "utf8"))
-    .join("\n");
-  assert.doesNotMatch(
-    product,
-    /\b(?:parseRegularExpressionLiteral|validateCsharpJsRegExpPatternAndFlags)\b/u,
-  );
+test("C# does not reopen or parse TypeScript RegExp literals", () => {
+  assert.deepEqual(productHits(/\.regularExpressionLiteral\s*\(|\b(?:parseRegularExpressionLiteral|validateCsharpJsRegExpPatternAndFlags)\b/gu), []);
 });
 
 test("retired target observation and operation-fact architecture is absent", () => {
@@ -169,22 +114,11 @@ test("retired target observation and operation-fact architecture is absent", () 
 test("generic method type arguments come only from shared selected call evidence", () => {
   const forbidden = /\b(?:TypeArguments|getSourceCallTypeParameterSubstitutions|addInferredTargetTypeParameterSubstitutions|inferMethodTypeArguments|inferTypeArgumentsFromCallback)\b/gu;
   assert.deepEqual(productHits(forbidden), []);
-  const consumers = productHits(/\bsourceSelectedMethodTypeArguments\b/gu);
-  const consumerCounts = new Map();
-  for (const consumer of consumers) {
-    const file = consumer.slice(0, consumer.lastIndexOf(":"));
-    consumerCounts.set(file, (consumerCounts.get(file) ?? 0) + 1);
-  }
-  assert.deepEqual([...consumerCounts.entries()].sort(), [
-    ["src/analysis/conversions/analyze.ts", 1],
-    ["src/policy/operations/members/instantiation/instantiation.ts", 4],
-    ["src/policy/operations/source-profiles/js/array-construction.ts", 1],
-    ["src/policy/operations/source-profiles/js/arrays.ts", 4],
-    ["src/policy/operations/source-profiles/js/promises.ts", 2],
-    ["src/policy/operations/source-profiles/js/regexp-protocol.ts", 1],
-    ["src/policy/types/resolution/calls.ts", 2],
-    ["src/policy/types/resolution/expressions.ts", 1],
-  ]);
+  assert.deepEqual(productHits(/\bsourceSelectedMethodTypeArguments\b/gu), []);
+  const calls = readFileSync(join(repoRoot, "src/backend/planner/host-program/native-call.ts"), "utf8");
+  assert.match(calls, /index\.types\.signatures\[decision\.api\.signature\]\?\.typeParameters/u);
+  assert.match(calls, /decision\.bindings\.methodBindings/u);
+  assert.match(calls, /actual\.get\(binder\.declaration\)/u);
 });
 
 test("provider relations never recover identity through optional fallback", () => {

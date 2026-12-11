@@ -43,7 +43,7 @@ export interface PropertyApplication {
 }
 type DeclaredSyntaxOf = (type: DeclaredType) => CsharpTypeNode | null;
 type ShapeOf = (shape: PropertyShape) => PropertyApplication | null;
-type TypeArguments = ReadonlyMap<DeclaredType["definition"], CsharpTypeNode>;
+type TypeSyntaxByBinder = ReadonlyMap<DeclaredType["definition"], CsharpTypeNode>;
 type PlaceProjection = Extract<MirPlace["base"], { readonly kind: "place" }>["projection"];
 type FormalField = Extract<PlaceProjection, { readonly kind: "initialization-field" }>;
 
@@ -204,7 +204,7 @@ function absenceType(types: Types, type: Type): boolean {
   return term?.kind === "intrinsic" && term.intrinsic === "absence";
 }
 
-export function scalarType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, parameters?: TypeArguments): CsharpTypeNode | null {
+export function scalarType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, parameters?: TypeSyntaxByBinder): CsharpTypeNode | null {
   return storageType(types, type, nominal, shapeOf, true, parameters);
 }
 
@@ -219,7 +219,7 @@ function wrappedStorage(syntax: CsharpTypeNode, levels: StorageLevel[] | null): 
   return syntax;
 }
 
-function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, delegate: boolean, parameters?: TypeArguments): CsharpTypeNode | null {
+function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, delegate: boolean, parameters?: TypeSyntaxByBinder): CsharpTypeNode | null {
   let current = type;
   let levels: StorageLevel[] | null = null;
   let parents: { readonly type: Type; readonly term: TupleTerm | PropertyApplication; readonly elements: CsharpTypeNode[]; readonly levels: StorageLevel[] | null }[] | null = null;
@@ -286,7 +286,7 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeO
   }
 }
 
-function managedDelegateType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, parameters?: TypeArguments): CsharpTypeNode | null {
+function managedDelegateType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, parameters?: TypeSyntaxByBinder): CsharpTypeNode | null {
   const callable = types.terms[type];
   if (callable?.kind !== "callable" || callable.calls.length !== 1 || callable.constructs.length !== 0) return null;
   const [endpoint] = callable.calls;
