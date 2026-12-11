@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { formatDiagnostics } from "@tsonic/tsts";
 import { csharpSourceProfileContributions } from "@tsonic/target-csharp/source";
-import { checkNativeSource } from "../../helpers/native-source-package.mjs";
+import { checkNativeSource, compileReflectedSource, runNative } from "../../helpers/native-source-package.mjs";
 
 const jsProfile = { surfaceIds: ["js"], libraries: ["lib.es2024.d.ts"] };
 
@@ -80,6 +80,27 @@ test("ECMAScript string iteration remains available in both source profiles", as
     );
   }
 });
+
+for (const library of ["native", "es5"]) {
+  test(`authored numeric literals retain the same native ABI on ${library}`, async () => {
+    const source = `
+      export function integral() { return 0; }
+      export function fractional() { return 0.5; }
+      export function signed() { return -2147483649; }
+      export function wide() { return 9007199254740993; }
+    `;
+    const result = await compileReflectedSource(source, ["integral", "fractional", "signed", "wide"],
+      (program, options, target) => target.handoff(program, options), [], { library });
+    assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+    const module = result.value.artifacts.find(artifact => artifact.path === "Module.cs");
+    assert.ok(module);
+    assert.equal(runNative(module, `
+      System.Func<long> integral = Module.integral, signed = Module.signed, wide = Module.wide;
+      System.Func<double> fractional = Module.fractional;
+      System.Console.Write($"{integral()}:{fractional().ToString(System.Globalization.CultureInfo.InvariantCulture)}:{signed()}:{wide()}");
+    `), "0:0.5:-2147483649:9007199254740993");
+  });
+}
 
 function sourceFiles(checked) {
   return checked.programSourceFiles.map(file => checked.ast.getFileName(file));
