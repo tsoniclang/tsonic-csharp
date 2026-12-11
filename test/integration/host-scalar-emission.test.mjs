@@ -5563,6 +5563,40 @@ test("a fresh native array uses the selected element carrier and refuses an inco
     [["TSONIC_ARRAY_CONSTRUCTION", invalid.lastIndexOf("[value]")]]);
 });
 
+test("empty generic arrays keep their uninhabited elements and fresh native allocations", async () => {
+  const source = `
+function count<T>(values: readonly T[]): number { return values.length; }
+function select<T>(values: readonly T[]): readonly T[] { return values; }
+export function run(): boolean { return count([]) === 0 && select([]).length === 0; }
+`;
+  const outcome = await compileSource(source, ["run"], (program, options, target) => {
+    const starts = program.modules.flatMap(row => row.bodies).filter(row => row.kind === "selected")
+      .flatMap(row => row.mir.blocks.map(block => block.terminator).filter(term => term.kind === "array-start"));
+    assert.deepEqual(starts.map(term => [term.fixedCount, term.range]), [[0, null], [0, null]]);
+    assert.notEqual(starts[0].place, starts[1].place);
+    return target.handoff(program, options);
+  }, defaultOptions, { library: "es5" });
+  assert.equal(outcome.kind, "ok", outcome.diagnostics[0]?.message);
+  const artifact = outcome.value.artifacts.find(row => row.path === "Module.cs");
+  const project = outcome.value.artifacts.find(row => row.kind === "project" && !row.path.includes("/"));
+  assert.ok(project);
+  assert.equal((artifact.text.match(/new global::Tsonic\.CSharp\.Runtime\.Never\[0\]/gu) ?? []).length, 2);
+  assert.doesNotMatch(artifact.text, /Array\.Empty|TsValue|\.ToArray\(|\.Clone\(|\.Value</u);
+
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const root = mkdtempSync(resolve(parent, "empty-native-array-"));
+  writeReturnedArtifacts(resolve(root, "generated"), outcome.value.artifacts);
+  const driver = resolve(root, "driver");
+  mkdirSync(driver);
+  writeFileSync(resolve(driver, "Driver.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
+<TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup>
+<ItemGroup><ProjectReference Include="../generated/${project.path}" /></ItemGroup></Project>`);
+  writeFileSync(resolve(driver, "Program.cs"), "System.Console.Write(Module.run());");
+  assert.equal(execFileSync("dotnet", ["run", "--configuration", "Release", "--nologo", "--disable-build-servers"],
+    { cwd: driver, encoding: "utf8" }).trim(), "True");
+});
+
 test("a rejected array return and initializer retain their original source errors and notes", async () => {
   const source = `import type { long } from "@tsonic/csharp/types.js";
 export function returned(flag: boolean): long[] { return [flag]; }

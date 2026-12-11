@@ -3,6 +3,7 @@ import type {
 } from "@tsonic/tsts";
 import type { CsharpTargetTypeRenderShape, TargetTypeRef } from "../../../target-model/types/model.js";
 import type { CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import { qualifiedCsharpType } from "./csharp-type-primitives.js";
 import { csharpTupleType } from "./csharp-tuples.js";
 import { getCsharpMethodValue } from "../../../target-model/types/method-values.js";
 import { sanitizeIdentifier, tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
@@ -17,7 +18,7 @@ export function csharpTypeFromTargetTypeRef(
   typeParameterNames: ReadonlyMap<string, string> | undefined,
 ): CsharpTypeNode | undefined {
   if (isCsharpNeverTargetType(type)) {
-    return { kind: "IdentifierName", name: "Never", requiredUsingNamespace: "Tsonic.CSharp.Runtime" };
+    return { kind: "AliasQualifiedName", alias: "global", name: qualifiedCsharpType("Tsonic.CSharp.Runtime", "Never") };
   }
   const method = getCsharpMethodValue(type);
   if (method !== undefined) return csharpTypeFromTargetTypeRef(method.owner, typeParameterNames);

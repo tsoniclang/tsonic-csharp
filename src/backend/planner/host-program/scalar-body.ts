@@ -2,11 +2,13 @@ import type { HostProgram, MirOperand } from "@tsonic/host";
 import { fixedFormalCount, nativeStringUnionBaseOf, optionalValueDomainOf } from "@tsonic/host";
 import { parseFiniteNumberLiteral } from "../../../target-model/syntax/literal-values.js";
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
+import { csharpNeverTargetType } from "../../../target-model/types/scalar-types.js";
 import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
 import { csharpManagedDelegateName } from "../../../target-model/types/delegates.js";
 import { assign as assignment, nullForgiving } from "../expressions/csharp-expression-builders.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { csharpTupleExpression, csharpTupleType } from "../types/csharp-tuples.js";
+import { csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { selectedMemberExpression } from "../types/native-forwarding.js";
 import { objectShapeMemberTargetName } from "../../../policy/types/objects/object-shape-policy/construction.js";
@@ -261,6 +263,8 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeO
         continue;
       }
       syntax = container.kind === "tuple" ? csharpTupleType([]) : container.apply([]);
+    } else if (term?.kind === "intrinsic" && term.intrinsic === "never" && levels?.[levels.length - 1] === "array") {
+      syntax = csharpTypeFromTargetTypeRef(csharpNeverTargetType(), undefined) ?? null;
     } else {
       const spelling = scalarTypeSpelling(types, current);
       if (spelling === "void" && levels?.[levels.length - 1] === "array") return null;
@@ -269,8 +273,8 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeO
           : term?.kind === "param" ? parameters?.get(term.parameter) ?? null
           : delegate ? managedDelegateType(types, current, nominal, shapeOf, parameters) : null
         : { kind: "PredefinedType", name: spelling };
-      if (syntax === null) return null;
     }
+    if (syntax === null) return null;
     syntax = wrappedStorage(syntax, levels);
     for (;;) {
       const parent = parents === null ? undefined : parents[parents.length - 1];
@@ -889,7 +893,8 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
         return refuse(end.origin, "array construction failure transfer or extent");
       const place = body.places[end.place];
       const carrier = place === undefined ? undefined : types.terms[place.storage];
-      const element = carrier?.kind === "array" ? names.type(carrier.element) : null;
+      const syntax = place !== undefined && carrier?.kind === "array" ? names.type(place.storage) : null;
+      const element = syntax?.kind === "ArrayType" ? syntax.elementType : null;
       const destination = placeOf(body, types, names, end.place, "location");
       if (element === null || destination === null) return refuse(end.origin, "array construction carrier");
       const begin: CsharpStatement[] = [];
