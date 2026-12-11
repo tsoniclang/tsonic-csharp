@@ -35,6 +35,52 @@ function writeReturnedArtifacts(directory, artifacts) {
   }
 }
 
+for (const library of ["native", "es5"]) test(`a private carrier does not demand a cold field initializer on ${library}`, async () => {
+  const source = `
+    class Leaf { marker: string = "present"; }
+    class Holder { child?: Leaf; }
+    export function read(): string | undefined { const holder = new Holder(); return holder.child?.marker; }
+  `;
+  const compile = (text, entries) => compileReflectedSource(text, entries, emitScalarTarget, [], { library });
+  const cold = await compile(source, ["read"]);
+  assert.equal(cold.kind, "ok", cold.diagnostics[0]?.message);
+  const artifact = cold.value.artifacts.find(row => row.kind === "source");
+  const project = cold.value.artifacts.find(row => row.kind === "project" && !row.path.includes("/"));
+  assert.ok(artifact && project);
+  assert.match(artifact.text, /internal class Leaf\b/u);
+  assert.match(artifact.text, /\.marker\b/u);
+  assert.doesNotMatch(artifact.text, /"present"|\bnew global::Leaf\(/u);
+
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const root = mkdtempSync(resolve(parent, "cold-carrier-"));
+  writeReturnedArtifacts(resolve(root, "generated"), cold.value.artifacts);
+  const driver = resolve(root, "driver");
+  mkdirSync(driver);
+  writeFileSync(resolve(driver, "Driver.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
+<TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup>
+<ItemGroup><ProjectReference Include="../generated/${project.path}" /></ItemGroup></Project>`);
+  writeFileSync(resolve(driver, "Program.cs"), "System.Console.Write(Module.read() is null);");
+  execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: driver });
+  assert.equal(execFileSync("dotnet", ["run", "--configuration", "Release", "--no-build"], { cwd: driver, encoding: "utf8" }).trim(), "True");
+
+  const visible = await compile(source.replace("class Leaf", "export class Leaf"), ["Leaf"]);
+  assert.equal(visible.kind, "ok", visible.diagnostics[0]?.message);
+  const exported = visible.value.artifacts.find(row => row.kind === "source");
+  assert.ok(exported);
+  assert.match(exported.text, /public class Leaf\b/u);
+  assert.match(exported.text, /"present"/u);
+  assert.equal(runNative(exported, "System.Console.Write(new Leaf().marker);"), "present");
+
+  const behindPublicSignature = await compile(`${source}\nexport function identity(value: Leaf): Leaf { return value; }`, ["identity"]);
+  assert.equal(behindPublicSignature.kind, "ok", behindPublicSignature.diagnostics[0]?.message);
+  const signatureArtifact = behindPublicSignature.value.artifacts.find(row => row.kind === "source");
+  assert.ok(signatureArtifact);
+  assert.match(signatureArtifact.text, /public class Leaf\b/u);
+  assert.equal(runNative(signatureArtifact, "var leaf = new Leaf(); System.Console.Write($\"{object.ReferenceEquals(Module.identity(leaf), leaf)}:{leaf.marker}\");"),
+    "True:present");
+});
+
 test("numeric assertions retain the selected native carrier without narrowing an evaluated value", async () => {
   const source = `import type { int as Small, long as Wide } from "@tsonic/csharp/types.js";
     export function literal():Wide { return (9_007_199_254_740_993) as Wide; }

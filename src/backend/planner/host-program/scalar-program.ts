@@ -88,6 +88,7 @@ interface ClassRender {
   beforeFields: Map<CsharpConstructorDeclaration, readonly CsharpTypeNode[]> | null;
   properties: Map<string, { getter?: AuthoredPropertyArm; setter?: AuthoredPropertyArm }> | null;
   initializers: Map<AuthoredClassField, LocalPlan | NativeFieldInitializer> | null;
+  coldInitializer: AuthoredClassField | null;
 }
 interface LiteralBacking {
   readonly owner: AuthoredInterface;
@@ -222,7 +223,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const emitClass = (owner: AuthoredClass): ClassRender => {
     const existing = emittedClasses.get(owner);
     if (existing !== undefined) return existing;
-    const rows: ClassRender = { members: [], continuations: null, beforeFields: null, initializers: null, properties: null };
+    const rows: ClassRender = { members: [], continuations: null, beforeFields: null, initializers: null, properties: null, coldInitializer: null };
     emittedClasses.set(owner, rows);
     requiredTypes.add(owner);
     return rows;
@@ -865,7 +866,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       if (declaration === null) return declined("one native storage type and virtual slot for the property's selected arms", owner.origin);
       entries.push(declaration);
     }
-    if (owner.explicitConstructor && !entries.some(entry => entry.kind === "ConstructorDeclaration"))
+    const hasConstructor = entries.some(entry => entry.kind === "ConstructorDeclaration");
+    if (owner.explicitConstructor && !hasConstructor)
       return declined("selected authored class constructor entry");
     const fields: CsharpTypeMember[] = [];
     const initialize: CsharpStatement[] = [];
@@ -913,7 +915,10 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       const type = scopedType(field.storage, scope);
       if (type === null) return declined("authored class field carrier");
       const plan = field.initializer === null ? null : render.initializers?.get(field);
-      if (plan === undefined) return declined("selected authored field initializer entry", field.origin);
+      if (plan === undefined) {
+        if (hasConstructor || render.initializers !== null) return declined("selected authored field initializer entry", field.origin);
+        render.coldInitializer ??= field;
+      }
       fields.push({ kind: "FieldDeclaration", name: field.name, type,
         modifiers: csharpTypeRequiresUnsafe(type) ? [...field.modifiers, "unsafe"] : field.modifiers,
         ...(plan?.kind === "field-initializer" ? { initializer: plan.expression } : {}) });
@@ -962,6 +967,10 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       return declined("a private property-key view cannot amend an exposed structural contract");
     if (owner.kind !== "property-contract" && exposedTypes.has(owner) && owner.name !== owner.originalName)
       return declined("authored public type name in its native declaring scope", owner.origin);
+    if (owner.kind === "class" && exposedTypes.has(owner)) {
+      const field = emittedClasses.get(owner)?.coldInitializer;
+      if (field != null) return declined("selected authored field initializer entry", field.origin);
+    }
     declarations.push(exposedTypes.has(owner) ? { ...declaration, modifiers: ["public"] } : declaration);
   }
   let entryStatements: readonly CsharpStatement[] = startup;
