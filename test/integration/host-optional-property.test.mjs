@@ -101,3 +101,24 @@ System.Console.Write($"{Module.coalesce(null!)}:{Module.state()}:{Module.literal
   assert.deepEqual(refused.diagnostics.map(row => [row.code.rendered, row.site.origin.start]),
     [["TSONIC_INCOMPATIBLE_NATIVE_FLOW", value.indexOf("keys?.key")]]);
 });
+
+test("optional access on required native objects retains the actual field or getter", async () => {
+  const source = `
+interface Model { readonly label: string; }
+class Cell { constructor(readonly label: string) {} }
+export function get(model: Model): string { return model?.label ?? "none"; }
+export function field(cell: Cell): string | undefined { return cell?.label; }
+`;
+  const result = await compileReflectedSource(source, ["get", "field"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var text = new string('w', 3);
+var probe = new Probe(text);
+System.Console.Write($"{Module.get(null!)}:{object.ReferenceEquals(Module.get(probe), text)}:{probe.Reads}:");
+System.Console.Write($"{Module.field(null!) is null}:{object.ReferenceEquals(Module.field(new Cell(text)), text)}");
+sealed class Probe(string text) : Model {
+  public int Reads;
+  public string label { get { Reads++; return text; } }
+}`, { nullable: true }), "none:True:1:True:True");
+});
