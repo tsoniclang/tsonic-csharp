@@ -3852,6 +3852,48 @@ export function relay(code: Original, flag: boolean): boolean { return retain(co
   `), "True:False:1");
 });
 
+test("returning a module-stored delegate reuses the original reference across imports", async () => {
+  const source = `
+import { saved, alias, retain, other } from "./producer.js";
+export function first(): (value: string) => string { return retain(); }
+export function second(): (value: string) => string { return other(); }
+export function invoke(): string { return saved("one") + alias("two"); }`;
+  const result = await compileReflectedSource(source, ["first", "second", "invoke"], (program, options, target) => {
+    const entry = program.index.initialization.external.find(row => row.name === "invoke");
+    const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
+    const invocations = body.mir.blocks.map(block => block.terminator).filter(end => end.kind === "call");
+    assert.deepEqual(invocations.map(call => call.callee.kind), ["indirect", "indirect"]);
+    const cells = body.mir.places.filter(place => place.base.kind === "static");
+    assert.equal(cells.length, 2);
+    assert.deepEqual(cells.map(place => place.base.definition.split(";").at(-1)).sort(), ["distinct]", "saved]"]);
+    return target.handoff(program, options);
+  }, [], { sources: { "producer.ts": `
+export const saved = (value: string): string => "first:" + value;
+const distinct = (value: string): string => "second:" + value;
+export { distinct as alias };
+export function retain(): (value: string) => string { return saved; }
+export function other(): (value: string) => string { return distinct; }` } });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+    var first = Module.first();
+    var second = Module.second();
+    System.Console.Write($"{object.ReferenceEquals(first, Module.first())}:{object.ReferenceEquals(first, second)}:{first("x")}:{second("x")}:{Module.invoke()}");
+  `), "True:False:first:x:second:x:first:onesecond:two");
+
+  const early = `
+export const premature: string = read();
+const saved = (value: string): string => value;
+function read(): string { return saved("early"); }`;
+  const refused = await compileReflectedSource(early, ["premature"], () =>
+    assert.fail("An early read of a callable cell must not reach emission"));
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(refused.diagnostics.map(diagnostic => diagnostic.code.rendered), ["TSONIC_STATIC_READ_BEFORE_INITIALIZATION"]);
+  const [diagnostic] = refused.diagnostics;
+  assert.equal(diagnostic.site.kind, "source");
+  assert.equal(early.slice(diagnostic.site.origin.start, diagnostic.site.origin.start + diagnostic.site.origin.length), "saved");
+});
+
 test("saved inferred arrows retain their lexical receiver and their solved native result at invocation", async () => {
   const result = await compileReflectedSource(`
     class Holder {
