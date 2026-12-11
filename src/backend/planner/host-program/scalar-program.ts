@@ -290,6 +290,52 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const owner = declaredNominal(term);
     return owner?.kind === "interface" && term?.kind === "declared" ? appliedTerm(owner, term, scope, nominal) : null;
   }
+  const literalBackings = new Map<AuthoredInterface, {
+    readonly declaration: CsharpClassDeclaration;
+    readonly names: ReadonlyMap<Definition, string>;
+  }>();
+  function literalBacking(owner: AuthoredInterface) {
+    const existing = literalBackings.get(owner);
+    if (existing !== undefined) return existing;
+    const bindings = new Map<Definition, Extract<CsharpTypeNode, { readonly kind: "IdentifierName" }>>();
+    if (owner.parameters.size !== 0) {
+      const occupied = new Set<string>();
+      const visited = new Set<AuthoredInterface>([owner]);
+      const pending = [owner];
+      for (const current of pending) {
+        for (const member of current.members.values()) occupied.add(member.name.replace(/^@/u, ""));
+        for (const basis of current.bases) {
+          const inherited = declaredNominal(index.types.terms[basis]);
+          if (inherited?.kind !== "interface") return null;
+          if (visited.has(inherited)) continue;
+          visited.add(inherited);
+          pending.push(inherited);
+        }
+      }
+      for (const [definition, parameter] of owner.parameters) bindings.set(definition,
+        { kind: "IdentifierName", name: available(parameter.name.replace(/^@/u, "") + "Storage", occupied) });
+    }
+    const open = applyNominal(owner, parameter => bindings.get(parameter) ?? null);
+    if (open === null) return null;
+    const slots = new Map<string, { readonly name: string; readonly type: CsharpTypeNode }>();
+    const names = new Map<Definition, string>();
+    for (const selected of interfaceLineage([open], interfaceAt)) {
+      if (selected === null) return null;
+      for (const [definition, { name, declaration }] of selected.owner.members) {
+        if (declaration.kind !== "PropertySignature") return null;
+        const type = scopedType(declaration.tsonic.storage, selected.arguments);
+        if (type === null) return null;
+        const prior = slots.get(name);
+        if (prior === undefined) slots.set(name, { name, type });
+        else if (!sameCsharpType(prior.type, type)) return null;
+        names.set(definition, name);
+      }
+    }
+    const declaration = properties.backing(owner.name, Array.from(bindings.values(), ({ name }) => ({ name })), open.type, slots.values(), null);
+    const backing = { declaration, names };
+    literalBackings.set(owner, backing);
+    return backing;
+  }
   function interfaceMember(receiver: AuthoredInterface, declaration: Definition, bindings: Extract<Body["instance"]["bindings"], { kind: "instantiated" }>["bindings"]) {
     for (const self of bindings.selfBindings) {
       const owner = interfaces.get(self.owner);
@@ -457,7 +503,18 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       type: locationType,
       nominalHolding: term => declaredNominal(term) === null ? nominal(term)?.holding ?? null : "by-reference",
       readonlyView: properties.readonlyView,
-      objectAllocation: (shape, keys) => properties.allocation(shape, locationType, keys),
+      objectAllocation(storage, keys) {
+        const term = index.types.terms[storage];
+        if (term?.kind === "shape") return properties.allocation(term, locationType, keys);
+        const selected = interfaceAt(storage, scope ?? closed);
+        if (selected === null) return null;
+        const backing = literalBacking(selected.owner);
+        return backing === null ? null : qualify(backing.declaration.name, Array.from(selected.arguments.values()));
+      },
+      initializationField(storage, declaration) {
+        const owner = declaredNominal(index.types.terms[storage]);
+        return owner?.kind === "interface" ? literalBacking(owner)?.names.get(declaration) ?? null : null;
+      },
       propertyKeyMethod: properties.keyMethod,
       hasKeyDemand: properties.hasKeyDemand(),
       receiver: body.tir.classReceiver?.storage ?? null,
@@ -869,6 +926,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   for (const [owner, declaration] of properties.declarations()) nominalDeclarations.set(owner, declaration);
   const exposedTypes = exposedNominals(moduleDeclarations, nominalDeclarations, usedApplications, namedClasses);
   const declarations: NativeDeclaration[] = [...moduleDeclarations, ...properties.storage()];
+  for (const { declaration } of literalBackings.values()) declarations.push(declaration);
   for (const [owner, declaration] of nominalDeclarations) {
     if (owner.kind === "property-contract" && exposedTypes.has(owner) && properties.requiresKeyMethod(owner))
       return declined("a private property-key view cannot amend an exposed structural contract");

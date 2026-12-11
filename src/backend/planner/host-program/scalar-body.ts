@@ -59,7 +59,8 @@ export interface ScalarBodyNames {
   readonly type: (type: Type) => CsharpTypeNode | null;
   readonly nominalHolding: (type: DeclaredType) => "by-reference" | "in-place" | null;
   readonly readonlyView: (from: PropertyShape, to: PropertyShape) => boolean;
-  readonly objectAllocation: (shape: PropertyShape, keys: readonly string[] | null) => CsharpTypeNode | null;
+  readonly objectAllocation: (storage: Type, keys: readonly string[] | null) => CsharpTypeNode | null;
+  readonly initializationField: (storage: Type, declaration: DeclaredType["definition"]) => string | null;
   readonly propertyKeyMethod: (shape: PropertyShape) => string | undefined;
   readonly hasKeyDemand: boolean;
   readonly receiver: Type | null;
@@ -77,7 +78,7 @@ export interface ScalarBodyNames {
 }
 
 type ScalarAccess = ScalarBodyNames & {
-  readonly allocateObject: (local: MirLocal, shape: PropertyShape, receiver: MirPlace["id"]) => CsharpTypeNode | null;
+  readonly allocateObject: (local: MirLocal, storage: Type, receiver: MirPlace["id"]) => CsharpTypeNode | null;
   readonly generated: (stem: string) => string;
   readonly labelOf: (name: string) => string;
   readonly placementPrefix: (block: MirBlock["id"]) => string;
@@ -543,9 +544,13 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   if (statement.kind === "initialize-property") {
     const receiver = placeOf(body, types, names, statement.receiver, "read");
     const value = operandOf(body, types, names, statement.operand);
-    if (receiver === null || value === null || statement.slot.kind !== "property")
+    const storage = body.places[statement.receiver]?.storage;
+    if (receiver === null || value === null || storage === undefined)
       return refuse(statement.origin, "the selected native object initializer slot");
-    return assignment({ kind: "SimpleMemberAccessExpression", receiver, name: objectShapeMemberTargetName(statement.slot.name) }, value);
+    const name = statement.slot.kind === "field" ? names.initializationField(storage, statement.slot.declaration)
+      : objectShapeMemberTargetName(statement.slot.name);
+    return name === null ? refuse(statement.origin, "the selected native object initializer slot")
+      : assignment({ kind: "SimpleMemberAccessExpression", receiver, name }, value);
   }
   if (statement.kind === "array-element" || statement.kind === "array-range") {
     if (indexed !== null) return refuse(statement.origin, "managed array check without an immediate element access");
@@ -772,13 +777,12 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
     case "interpolate": return unwinds(end.unwind) ? transfer(end.next) : refuse(end.origin, "native interpolation failure route");
     case "allocate-reference": {
       const place = body.places[end.destination];
-      const carrier = place === undefined ? undefined : types.terms[place.storage];
       if (end.formation === "literal") {
         const local = place?.base.kind === "local" ? body.locals[place.base.local] : undefined;
-        if (carrier?.kind !== "shape" || local?.role.kind !== "temporary" || !unwinds(end.unwind)) return refuse(end.origin, "structural object allocation");
-        const type = names.allocateObject(local, carrier, end.destination);
+        if (place === undefined || local?.role.kind !== "temporary" || !unwinds(end.unwind)) return refuse(end.origin, "object literal allocation");
+        const type = names.allocateObject(local, place.storage, end.destination);
         const destination = names.local(local.id, "location");
-        if (type === null || destination === null) return refuse(end.origin, "structural object storage");
+        if (type === null || destination === null) return refuse(end.origin, "the selected object literal storage");
         return transfer(end.next, [assignment(destination, { kind: "ObjectCreationExpression", type, arguments: [] })]);
       }
       const selected = names.classAllocation(block);
@@ -1463,10 +1467,10 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
     } else prior[directPart] = key;
   }
   const allocatedType = (local: string) => allocatedLocals?.get(local);
-  const access: ScalarAccess = { ...names, generated, labelOf, placementPrefix, localName: selectedLocalName, allocateObject: (local, shape, receiver) => {
+  const access: ScalarAccess = { ...names, generated, labelOf, placementPrefix, localName: selectedLocalName, allocateObject: (local, storage, receiver) => {
     const keys = orderedProperties?.get(receiver);
     if (keys != null) for (const key of keys) if (key === undefined) return null;
-    const type = names.objectAllocation(shape, keys ?? null);
+    const type = names.objectAllocation(storage, keys ?? null);
     if (type !== null) (allocatedLocals ??= new Map()).set(selectedLocalName(local.id), type);
     return type;
   }, local: (local, role) => {

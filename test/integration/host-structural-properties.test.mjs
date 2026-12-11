@@ -2,6 +2,79 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { compileReflectedSource, runNative } from "../helpers/native-source-package.mjs";
 
+test("a contextual literal implements its applied authored interface on one native object", async () => {
+  const source = `
+import type { long as Wide } from "@tsonic/csharp/types.js";
+interface Parent<T> { value: T; }
+interface Box<T> extends Parent<T> { TStorage: string; }
+let visits = "";
+function label(text: string): string { visits += text; return text; }
+function markWide(value: Wide): Wide { visits += "W"; return value; }
+function markNumber(value: number): number { visits += "N"; return value; }
+export function wide(value: Wide): Box<Wide> {
+  const item: Box<Wide> = { TStorage: label("a"), value: markWide(value) };
+  return item;
+}
+export function fraction(value: number): Box<number> {
+  const item: Box<number> = { value: markNumber(value), TStorage: label("b") };
+  return item;
+}
+export function trace(): string { return visits; }
+`;
+  const result = await compileReflectedSource(source, ["wide", "fraction", "trace"],
+    (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.equal((artifact.text.match(/internal class \w+<\w+> : global::Box</gu) ?? []).length, 1);
+  assert.equal(runNative(artifact, `
+Box<long> first = Module.wide(9007199254740993L);
+Box<double> second = Module.fraction(1.25);
+Parent<long> alias = first;
+long original = alias.value;
+alias.value = 13L;
+System.Console.Write($"{first.TStorage}:{original}:{first.value}:{second.TStorage}:{second.value}:{object.ReferenceEquals(alias, first)}:{Module.trace()}");
+`), "a:9007199254740993:13:b:1.25:True:aWNb");
+});
+
+test("a contextual literal stops at a throwing initializer without evaluating its remaining slots", async () => {
+  const source = `
+interface Input { readonly first: string; readonly last: string; }
+interface Item { readonly first: string; last: string; }
+export function build(input: Input): Item {
+  const item: Item = { first: input.first, last: input.last };
+  return item;
+}
+`;
+  const result = await compileReflectedSource(source, ["build"],
+    (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.equal(runNative(artifact, `
+var input = new Observed();
+bool original = false;
+try { Module.build(input); }
+catch (System.Exception actual) { original = object.ReferenceEquals(input.Failure, actual); }
+System.Console.Write($"{original}:{input.Visits}:");
+input.Fail = false;
+Item value = Module.build(input);
+System.Console.Write($"{value.first}:{value.last}:{input.Visits}");
+sealed class Observed : Input {
+  public string Visits = "";
+  public bool Fail = true;
+  public readonly System.Exception Failure = new System.Exception("original");
+  public string first { get { Visits += "F"; if (Fail) throw Failure; return "first"; } }
+  public string last { get { Visits += "L"; return "last"; } }
+}
+`), "True:F:first:last:FFL");
+  const invalid = source.replace(", last: input.last", "");
+  const refused = await compileReflectedSource(invalid, ["build"],
+    () => assert.fail("A missing required slot reached C#."));
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(refused.diagnostics.map(row => row.code.rendered), ["TS2741"]);
+});
+
 for (const library of ["native", "es5"]) test(`mapped readonly arguments preserve identity and independent copies (${library})`, { timeout: 300_000 }, async () => {
   const result = await compileReflectedSource(`
 type Item = { count: number; label: string };

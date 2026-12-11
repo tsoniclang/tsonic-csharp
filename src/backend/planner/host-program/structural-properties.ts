@@ -3,7 +3,8 @@ import { objectShapeMemberTargetName } from "../../../policy/types/objects/objec
 import { csharpStructuralObjectShapeIdentity } from "../../../target-model/types/object-shape-identity.js";
 import { csharpRenderShapeForTargetNamedType } from "../../../target-model/types/render-shapes.js";
 import { selectCsharpObjectShapeDisplayNames } from "../../target-ast/normalization/object-shape-names.js";
-import type { CsharpClassDeclaration, CsharpInterfaceDeclaration, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import type { CsharpClassDeclaration, CsharpInterfaceDeclaration, CsharpPropertyDeclaration, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import type { PropertyApplication, PropertyShape } from "./scalar-body.js";
 
 export interface PropertyContract {
@@ -116,6 +117,44 @@ export function structuralPropertyContracts(names: Set<string>, qualify: (name: 
       if (name !== undefined && !names.has(name)) { names.add(name); yield name; }
     }
   }
+  function backing(stem: string, parameters: readonly { readonly name: string }[], implemented: CsharpTypeNode,
+    properties: Iterable<Pick<CsharpPropertyDeclaration, "name" | "type">>,
+    enumeration: { readonly methods: readonly string[]; readonly keys: readonly string[] } | null): CsharpClassDeclaration {
+    const names = new Set<string>();
+    const members: CsharpClassDeclaration["members"][number][] = [];
+    for (const { name, type } of properties) {
+      names.add(name);
+      members.push({ kind: "PropertyDeclaration", name, type, modifiers: csharpTypeRequiresUnsafe(type) ? ["public", "unsafe"] : ["public"],
+        autoGetter: true, autoSetter: true,
+        initializer: { kind: "DefaultExpression", type, ...(type.kind === "PointerType" ? {} : { nullForgiving: true }) } });
+    }
+    if (enumeration !== null) {
+      for (const method of enumeration.methods) names.add(method);
+      let data = "__tsonicKeyOrder";
+      while (names.has(data)) data += "_";
+      names.add(data);
+      members.push({
+        kind: "FieldDeclaration", name: data, modifiers: ["private", "static", "readonly"], type: keyType,
+        initializer: { kind: "ArrayCreationExpression", elementType: stringType,
+          elements: enumeration.keys.map(value => ({ kind: "LiteralExpression", value })) },
+      });
+      for (const method of enumeration.methods) members.push({
+        kind: "MethodDeclaration", name: method, modifiers: ["public"], returnType: keyType, parameters: [],
+        body: { kind: "Block", statements: [{ kind: "ReturnStatement", expression: { kind: "IdentifierName", name: data } }] },
+      });
+    }
+    for (const { name } of parameters) names.add(name);
+    return { kind: "ClassDeclaration", name: storageName(stem.replace(/^@/u, "") + "Storage", names), modifiers: ["internal"],
+      typeParameters: parameters, interfaces: [implemented], members };
+  }
+
+  function* propertySlots(contract: PropertyContract) {
+    for (const property of contract.declaration.members) {
+      if (property.kind !== "PropertyDeclaration") throw new Error("Structural storage requires its selected property template.");
+      yield property;
+    }
+  }
+
   function allocation(shape: PropertyShape, typeOf: (type: PropertyApplication["elements"][number]["type"]) => CsharpTypeNode | null,
     keys: readonly string[] | null) {
     const selected = application(shape);
@@ -135,29 +174,9 @@ export function structuralPropertyContracts(names: Set<string>, qualify: (name: 
     let declaration = variants.get(order);
     if (declaration === undefined) {
       const parameters = contract.declaration.typeParameters?.map(({ name }) => ({ name })) ?? [];
-      const members: CsharpClassDeclaration["members"][number][] = contract.declaration.members.map(property => {
-        if (property.kind !== "PropertyDeclaration") throw new Error("Structural storage requires its selected property template.");
-        return { kind: property.kind, name: property.name, type: property.type, modifiers: ["public"], autoGetter: true, autoSetter: true,
-          initializer: { kind: "DefaultExpression", type: property.type, nullForgiving: true } } satisfies CsharpClassDeclaration["members"][number];
-      });
-      if (methods !== null && keys !== null) {
-        const occupied = new Set(members.map(member => "name" in member ? member.name : ""));
-        for (const method of methods) occupied.add(method);
-        let data = "__tsonicKeyOrder";
-        while (occupied.has(data)) data += "_";
-        members.push({
-          kind: "FieldDeclaration", name: data, modifiers: ["private", "static", "readonly"], type: keyType,
-          initializer: { kind: "ArrayCreationExpression", elementType: stringType,
-            elements: keys.map(value => ({ kind: "LiteralExpression", value })) },
-        });
-        for (const method of methods) members.push({
-          kind: "MethodDeclaration", name: method, modifiers: ["public"], returnType: keyType, parameters: [],
-          body: { kind: "Block", statements: [{ kind: "ReturnStatement", expression: { kind: "IdentifierName", name: data } }] },
-        });
-      }
-      declaration = { kind: "ClassDeclaration", name: storageName(contract.name + "Storage", new Set(members.map(member => member.name))),
-        modifiers: ["internal"], typeParameters: parameters,
-        interfaces: [selected.apply(parameters.map(({ name }) => ({ kind: "IdentifierName", name })))], members };
+      declaration = backing(contract.name, parameters,
+        selected.apply(parameters.map(({ name }) => ({ kind: "IdentifierName", name }))), propertySlots(contract),
+        methods !== null && keys !== null ? { methods, keys } : null);
       variants.set(order, declaration);
     }
     return qualify(declaration.name, arguments_);
@@ -179,7 +198,7 @@ export function structuralPropertyContracts(names: Set<string>, qualify: (name: 
   function* storageDeclarations() {
     for (const variants of storage.values()) yield* variants.values();
   }
-  return { application, readonlyView, declarations, allocation, requireKeys, keyMethod, hasKeyDemand: () => keyMethods.size !== 0,
+  return { application, readonlyView, declarations, allocation, backing, requireKeys, keyMethod, hasKeyDemand: () => keyMethods.size !== 0,
     requiresKeyMethod: (owner: PropertyContract) => keyMethods.size !== 0 && firstKeyMethod(owner) !== undefined,
     storage: storageDeclarations };
 }
