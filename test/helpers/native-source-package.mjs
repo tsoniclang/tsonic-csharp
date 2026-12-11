@@ -19,18 +19,18 @@ const selected = await createCsharpTargetPack([]);
 assert.equal(selected.kind, "ok", selected.diagnostics[0]?.message);
 export const withSelectedCsharpTarget = (selection, paths, use) => selected.value(paths).withSession(selection, use);
 
-export async function checkNativeSource(source) {
+export async function checkNativeSource(source, { surfaceIds = [], libraries = [] } = {}) {
   const { loadFrontFixture, navigationCapture } = await import(fixtureFiles("front/checked-module.mjs"));
   const { analysisLimits } = await import(fixtureFiles("front/analysis-input.mjs"));
   const { openProgram } = await import(pathToFileURL(resolve(hostRoot, "packages/host/dist/front/checker.js")).href);
   const { OpenedProgram } = await import(pathToFileURL(resolve(hostRoot, "packages/host/dist/front/handles.js")).href);
   const fixture = await loadFrontFixture();
-  const result = withSelectedCsharpTarget({ providerId: "csharp-provider", capabilityIds: [], surfaceIds: [],
-    target: { id: "csharp", surfaces: [], options: defaultOptions } }, selectedPaths, target => {
+  const result = withSelectedCsharpTarget({ providerId: "csharp-provider", capabilityIds: [], surfaceIds,
+    target: { id: "csharp", surfaces: surfaceIds, options: defaultOptions } }, selectedPaths, target => {
     const supplied = target.supplySource();
     if (supplied.kind === "refused") return supplied;
     const { extensions, declarations, contributions, nativeFacts } = supplied.value;
-    const captured = fixture.projectSnapshot({ sourceFiles: { "main.ts": source }, libraries: [],
+    const captured = fixture.projectSnapshot({ sourceFiles: { "main.ts": source }, libraries: fixture.sdk.getBundledLibraryClosure(libraries),
       providerPackages: [{ ...csharpPackageInput(), declarations }], ...contributions });
     return openProgram({ extensions, navigationCapture, literalCapture: analysisLimits().evaluation }, { ...captured, nativeFacts });
   });
