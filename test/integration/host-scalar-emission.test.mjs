@@ -5422,6 +5422,29 @@ export function empty(): boolean[] { return []; }`;
   `), "4:False:True:True:True:False:False:True:0:False");
 });
 
+test("a fresh native array uses the selected element carrier and refuses an incompatible native element before handoff", async () => {
+  const imports = 'import type { long } from "@tsonic/csharp/types.js";';
+  const source = `${imports}\nexport function pack(value: long): long[] { return [value]; }`;
+  const result = await compileReflectedSource(source, ["pack"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal([...artifact.text.matchAll(/\bnew long\[/gu)].length, 1);
+  assert.equal(runNative(artifact, `
+    long[] values = Module.pack(9007199254740993L);
+    System.Console.Write($"{values.Length}:{values[0]}");
+  `), "1:9007199254740993");
+
+  const invalid = `import type { float } from "@tsonic/csharp/types.js";\nexport function pack(value: number): float[] { return [value]; }`;
+  const checked = await checkNativeSource(invalid);
+  assert.deepEqual(checked.diagnostics, []);
+  assert.deepEqual(checked.extensionDiagnostics, []);
+  const denied = await compileReflectedSource(invalid, ["pack"],
+    () => assert.fail("An incompatible native element must not reach the receiver."));
+  assert.equal(denied.kind, "refused");
+  assert.deepEqual(denied.diagnostics.map(row => [row.code.rendered, row.site.origin.start]),
+    [["TSONIC_ARRAY_CONSTRUCTION", invalid.lastIndexOf("[value]")]]);
+});
+
 test("a provider collection constructor consumes the actual native array without an adapter", async () => {
   const imports = 'import { List } from "@tsonic/dotnet/System.Collections.Generic.js";';
   const source = `${imports}
