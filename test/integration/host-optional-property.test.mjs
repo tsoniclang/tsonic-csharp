@@ -41,3 +41,33 @@ sealed class Cell : Model {
   assert.equal(refused.kind, "refused");
   assert.deepEqual(refused.diagnostics.map(row => [row.code.rendered, row.site.origin.start]), [["TS2304", invalid.indexOf("Missing")]]);
 });
+
+test("an optional native receiver preserves absence even when its selected string field is required", async () => {
+  const source = `
+class Cell { constructor(readonly label: string) {} }
+export function read(input: Cell | undefined): string | undefined { return input?.label; }
+export function coalesce(input: Cell | undefined): string { return input?.label ?? "none"; }
+`;
+  const entries = ["read", "coalesce"];
+  const result = await compileReflectedSource(source, entries, (program, options, target) => {
+    const bodies = program.modules.flatMap(row => row.bodies);
+    for (const name of entries) {
+      const owner = program.index.initialization.external.find(row => row.name === name).definitions[0];
+      const body = bodies.find(row => row.kind === "selected" && row.tir.owner === owner);
+      assert.ok(body, name);
+      const absent = body.mir.constants.find(row => row.value.kind === "literal" && row.value.value.kind === "absence");
+      const storage = program.index.types.terms[absent.type];
+      assert.equal(storage.kind, "optional", name);
+      assert.equal(program.index.types.terms[storage.value].kind, "string", name);
+      assert.equal(body.mir.blocks.some(row => row.terminator.kind === "check"), false, name);
+    }
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var text = new string('x', 3);
+var cell = new Cell(text);
+System.Console.Write($"{Module.read(null) is null}:{Module.coalesce(null)}:{object.ReferenceEquals(text, Module.read(cell))}:[{Module.coalesce(new Cell(""))}]");
+`, { nullable: true }), "True:none:True:[]");
+});
