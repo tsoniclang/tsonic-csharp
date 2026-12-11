@@ -150,7 +150,7 @@ export function authoredConstruction(classes: ReadonlyMap<Body["tir"]["owner"], 
 
   function allocation(body: Body, block: MirBlock): ScalarClassAllocation | null {
     const allocation = block.terminator;
-    if (allocation.kind !== "class-allocate" || allocation.unwind.kind !== "escape" || block.tryPart !== null) return null;
+    if (allocation.kind !== "allocate-reference" || allocation.formation !== "class" || allocation.unwind.kind !== "escape" || block.tryPart !== null) return null;
     const location = body.mir.places[allocation.destination];
     const selectedClass = location === undefined ? null : classOf(location.storage);
     if (selectedClass === null || location?.base.kind !== "local") return null;

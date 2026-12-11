@@ -2,6 +2,52 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { compileReflectedSource, runNative } from "../helpers/native-source-package.mjs";
 
+test("each structural literal allocates its own native object with its selected property storage", async () => {
+  const result = await compileReflectedSource(`
+type Item = { count:number; label:string };
+export function make():Item { return {label:"first", count:1.5}; }
+export function local():Item { const item:Item = {count:2.5, label:"second"}; return item; }
+`, ["make", "local"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.equal(runNative(artifact, `
+var first = Module.make();
+var second = Module.make();
+var local = Module.local();
+double original = first.count;
+string label = second.label;
+first.count = 7;
+System.Console.Write($"{object.ReferenceEquals(first, second)}:{original}:{first.count}:{second.count}:{label}:{local.count}:{local.label}");
+`), "False:1.5:7:1.5:first:2.5:second");
+});
+
+test("structural initialization reads each open property in source order and stops at the first throwing getter", async () => {
+  const result = await compileReflectedSource(`
+type Item = { count:number; label:string };
+export function copy(view:Readonly<Item>):Item { return {label:view.label, count:view.count}; }
+`, ["copy"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  const input = /copy\(global::(\w+)<double, string> view\)/u.exec(artifact.text);
+  assert.ok(input);
+  assert.equal(runNative(artifact, `
+var slot = new Slot();
+var copy = Module.copy(slot);
+copy.count = 9;
+System.Console.Write($"{slot.Log}:{copy.label}:{copy.count}:");
+slot.Fail = true;
+try { Module.copy(slot); } catch (System.Exception error) { System.Console.Write($"{slot.Log}:{object.ReferenceEquals(error, slot.Failure)}"); }
+sealed class Slot : ${input[1]}<double, string> {
+  public string Log = "";
+  public bool Fail;
+  public readonly System.Exception Failure = new System.Exception();
+  public string label { get { Log += "L"; if (Fail) throw Failure; return "label"; } }
+  public double count { get { Log += "C"; return 3.5; } }
+}
+`), "LC:label:9:LCL:True");
+});
+
 test("a readonly view of a writable structural parameter retains the same native object", async () => {
   const result = await compileReflectedSource(`
 type Item = { count: number; label: string };

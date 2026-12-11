@@ -1511,7 +1511,7 @@ export function discard(): void { new Token(Trace.Argument()); }
     for (const entry of program.index.initialization.external) {
       const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === entry.definitions[0]);
       const terms = body.mir.blocks.map(block => block.terminator);
-      assert.equal(terms.some(term => term.kind === "class-allocate"), false);
+      assert.equal(terms.some(term => term.kind === "allocate-reference"), false);
       const constructors = terms.filter(term => term.kind === "call" && term.callee.kind === "direct"
         && program.index.types.signatures[term.callee.resolution.decision.completion.signature].kind === "construct");
       assert.equal(constructors.length, 1);

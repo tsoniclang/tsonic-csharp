@@ -57,6 +57,7 @@ export interface ScalarBodyNames {
   readonly methodParameters: readonly CsharpTypeParameter[];
   readonly type: (type: Type) => CsharpTypeNode | null;
   readonly readonlyView: (from: PropertyShape, to: PropertyShape) => boolean;
+  readonly objectAllocation: (shape: PropertyShape) => CsharpTypeNode | null;
   readonly receiver: Type | null;
   readonly addressWidth: 32 | 64 | null;
   readonly layoutValue: (constant: MirConstant["id"]) => bigint | undefined;
@@ -72,6 +73,7 @@ export interface ScalarBodyNames {
 }
 
 type ScalarAccess = ScalarBodyNames & {
+  readonly allocateObject: (local: MirLocal, shape: PropertyShape) => CsharpTypeNode | null;
   readonly generated: (stem: string) => string;
   readonly local: (local: MirLocal["id"], access: LocalAccess) => CsharpExpression | null;
   readonly localName: (local: MirLocal["id"]) => string;
@@ -508,6 +510,13 @@ function integerBitwiseToken(operator: string): CsharpBinaryOperatorToken | null
 function scalarStatement(statement: MirStatement, body: MirBody, types: Types, names: ScalarAccess,
   indexed: IndexedAccess | null): CsharpStatement | Refused | null {
   if (statement.kind === "storage-live" || statement.kind === "storage-dead" || statement.kind === "array-finish") return null;
+  if (statement.kind === "initialize-property") {
+    const receiver = placeOf(body, types, names, statement.receiver, "read");
+    const value = operandOf(body, types, names, statement.operand);
+    if (receiver === null || value === null || statement.slot.kind !== "property")
+      return refuse(statement.origin, "the selected native object initializer slot");
+    return assignment({ kind: "SimpleMemberAccessExpression", receiver, name: objectShapeMemberTargetName(statement.slot.name) }, value);
+  }
   if (statement.kind === "array-element" || statement.kind === "array-range") {
     if (indexed !== null) return refuse(statement.origin, "managed array check without an immediate element access");
     const start = body.blocks[statement.start]?.terminator;
@@ -714,7 +723,17 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
   switch (end.kind) {
     case "goto": return transfer(end.target);
     case "interpolate": return unwinds(end.unwind) ? transfer(end.next) : refuse(end.origin, "native interpolation failure route");
-    case "class-allocate": {
+    case "allocate-reference": {
+      const place = body.places[end.destination];
+      const carrier = place === undefined ? undefined : types.terms[place.storage];
+      if (end.formation === "literal") {
+        const local = place?.base.kind === "local" ? body.locals[place.base.local] : undefined;
+        if (carrier?.kind !== "shape" || local?.role.kind !== "temporary" || !unwinds(end.unwind)) return refuse(end.origin, "structural object allocation");
+        const type = names.allocateObject(local, carrier);
+        const destination = names.local(local.id, "location");
+        if (type === null || destination === null) return refuse(end.origin, "structural object storage");
+        return transfer(end.next, [assignment(destination, { kind: "ObjectCreationExpression", type, arguments: [] })]);
+      }
       const selected = names.classAllocation(block);
       if (selected === null || !unwinds(end.unwind)) return refuse(end.origin, "authored class allocation and placements");
       const destination = placeOf(body, types, names, end.destination, "location");
@@ -1099,7 +1118,7 @@ function expressionPrefix(body: MirBody, entry: Entry, block: MirBlock, types: T
     return true;
   };
   let destination: MirLocal["id"] | null = null;
-  const prefix: ScalarAccess = { ...names, localName, generated, staticField: () => null, field: () => null, formalField: () => null,
+  const prefix: ScalarAccess = { ...names, localName, generated, allocateObject: () => null, staticField: () => null, field: () => null, formalField: () => null,
     local(local, role) {
       if (role === "write" || role === "location") return local === destination ? name(localName(local)) : null;
       if (role !== "read") return null;
@@ -1343,7 +1362,13 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
   const usedExceptions = protection === null ? null : new Set<MirLocal["id"]>();
   const storage = protection?.storage ?? null;
   let emitting = header;
-  const access: ScalarAccess = { ...names, generated, localName: selectedLocalName, local: (local, role) => {
+  let allocatedLocals: Map<string, CsharpTypeNode> | null = null;
+  const allocatedType = (local: string) => allocatedLocals?.get(local);
+  const access: ScalarAccess = { ...names, generated, localName: selectedLocalName, allocateObject: (local, shape) => {
+    const type = names.objectAllocation(shape);
+    if (type !== null) (allocatedLocals ??= new Map()).set(selectedLocalName(local.id), type);
+    return type;
+  }, local: (local, role) => {
     if (local === receiver) return scope?.kind === "pre-base-default" || scope?.kind === "constructor-omission" ? null : name("this");
     if (prefix?.temporaries.has(local) === true) return null;
     if (body.locals[local]?.role.kind === "exception") usedExceptions?.add(local);
@@ -1454,12 +1479,16 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
   const regions = protection?.assemble(statementAt, targets, local => usedExceptions?.has(local) === true);
   const roots = protection?.root ?? physicalBlocks(body);
   const entryLabel = protection?.branchLabel(null, first) ?? blockLabel(first);
-  if (storage !== null) {
-    const crossing = storage.crossingNames();
+  if (storage !== null || allocatedLocals !== null) {
+    const crossing = storage?.crossingNames();
     let retained = 0;
-    for (const statement of variables) {
+    for (let statement of variables) {
       if (statement.kind === "LocalDeclarationStatement" && discarded?.has(statement.name) === true) continue;
-      variables[retained++] = statement.kind === "LocalDeclarationStatement" && statement.initializer === undefined && crossing.has(statement.name)
+      if (statement.kind === "LocalDeclarationStatement") {
+        const type = allocatedType(statement.name);
+        if (type !== undefined) statement = { ...statement, type };
+      }
+      variables[retained++] = statement.kind === "LocalDeclarationStatement" && statement.initializer === undefined && crossing?.has(statement.name)
         ? { ...statement, initializer: { kind: "DefaultExpression", type: statement.type, nullForgiving: true } } : statement;
     }
     variables.length = retained;

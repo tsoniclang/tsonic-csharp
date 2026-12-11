@@ -3,7 +3,7 @@ import { objectShapeMemberTargetName } from "../../../policy/types/objects/objec
 import { csharpStructuralObjectShapeIdentity } from "../../../target-model/types/object-shape-identity.js";
 import { csharpRenderShapeForTargetNamedType } from "../../../target-model/types/render-shapes.js";
 import { selectCsharpObjectShapeDisplayNames } from "../../target-ast/normalization/object-shape-names.js";
-import type { CsharpInterfaceDeclaration, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import type { CsharpClassDeclaration, CsharpInterfaceDeclaration, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import type { PropertyApplication, PropertyShape } from "./scalar-body.js";
 
 export interface PropertyContract {
@@ -14,10 +14,11 @@ export interface PropertyContract {
 }
 
 export function structuralPropertyContracts(names: Set<string>, qualify: (name: string, arguments_?: readonly CsharpTypeNode[]) => CsharpTypeNode,
-  remember: (type: CsharpTypeNode, owner: PropertyContract) => void) {
+  remember: (type: CsharpTypeNode, owner: PropertyContract) => void, storageName: (stem: string, members: Set<string>) => string) {
   const contracts = new Map<string, PropertyContract>();
   const applications = new Map<PropertyShape, PropertyApplication & { readonly contract: PropertyContract }>();
   const readonlyBases = new Map<PropertyContract, { readonly owner: PropertyContract; readonly type: CsharpTypeNode }>();
+  const storage = new Map<PropertyContract, CsharpClassDeclaration>();
   function application(shape: PropertyShape): (PropertyApplication & { readonly contract: PropertyContract }) | null {
     const existing = applications.get(shape);
     if (existing !== undefined) return existing;
@@ -81,6 +82,31 @@ export function structuralPropertyContracts(names: Set<string>, qualify: (name: 
     readonlyBases.set(source.contract, { owner: target.contract, type });
     return true;
   }
+  function allocation(shape: PropertyShape, typeOf: (type: PropertyApplication["elements"][number]["type"]) => CsharpTypeNode | null) {
+    const selected = application(shape);
+    if (selected === null) return null;
+    const arguments_: CsharpTypeNode[] = [];
+    for (const slot of selected.elements) {
+      const type = typeOf(slot.type);
+      if (type === null || slot.kind === "optional" && type.kind !== "NullableType") return null;
+      arguments_.push(type);
+    }
+    const contract = selected.contract;
+    let declaration = storage.get(contract);
+    if (declaration === undefined) {
+      const parameters = contract.declaration.typeParameters?.map(({ name }) => ({ name })) ?? [];
+      const members = contract.declaration.members.map(property => {
+        if (property.kind !== "PropertyDeclaration") throw new Error("Structural storage requires its selected property template.");
+        return { kind: property.kind, name: property.name, type: property.type, modifiers: ["public"], autoGetter: true, autoSetter: true,
+          initializer: { kind: "DefaultExpression", type: property.type, nullForgiving: true } } satisfies CsharpClassDeclaration["members"][number];
+      });
+      declaration = { kind: "ClassDeclaration", name: storageName(contract.name + "Storage", new Set(members.map(member => member.name))),
+        modifiers: ["internal"], typeParameters: parameters,
+        interfaces: [selected.apply(parameters.map(({ name }) => ({ kind: "IdentifierName", name })))], members };
+      storage.set(contract, declaration);
+    }
+    return qualify(declaration.name, arguments_);
+  }
   function* declarations(): Iterable<readonly [PropertyContract, CsharpInterfaceDeclaration]> {
     for (const owner of contracts.values()) {
       const base = readonlyBases.get(owner);
@@ -90,5 +116,5 @@ export function structuralPropertyContracts(names: Set<string>, qualify: (name: 
           ? [{ ...member, modifiers: ["new"] }] : []) }];
     }
   }
-  return { application, readonlyView, declarations };
+  return { application, readonlyView, declarations, allocation, storage: () => storage.values() };
 }

@@ -221,7 +221,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     return rows;
   };
   const usedApplications = new Map<CsharpTypeNode, AuthoredNominal | PropertyContract>();
-  const properties = structuralPropertyContracts(typeNames, qualify, (type, owner) => usedApplications.set(type, owner));
+  const properties = structuralPropertyContracts(typeNames, qualify, (type, owner) => usedApplications.set(type, owner),
+    (stem, members) => available(stem, typeNames, members));
   for (const owner of namedClasses) emitClass(owner);
   type Scope = InterfaceApplication["arguments"];
   const closed: Scope = new Map();
@@ -431,6 +432,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       formals, methodParameters: Array.from(methodParameters.values(), ({ name }) => ({ name })),
       type: locationType,
       readonlyView: properties.readonlyView,
+      objectAllocation: shape => properties.allocation(shape, locationType),
       receiver: body.tir.classReceiver?.storage ?? null,
       addressWidth,
       layoutValue(constant) {
@@ -822,7 +824,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   }
   for (const [owner, declaration] of properties.declarations()) nominalDeclarations.set(owner, declaration);
   const exposedTypes = exposedNominals(moduleDeclarations, nominalDeclarations, usedApplications, namedClasses);
-  const declarations: NativeDeclaration[] = [...moduleDeclarations];
+  const declarations: NativeDeclaration[] = [...moduleDeclarations, ...properties.storage()];
   for (const [owner, declaration] of nominalDeclarations) {
     if (owner.kind !== "property-contract" && exposedTypes.has(owner) && owner.name !== owner.originalName)
       return declined("authored public type name in its native declaring scope", owner.origin);
