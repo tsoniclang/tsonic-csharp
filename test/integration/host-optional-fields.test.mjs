@@ -12,7 +12,7 @@ class Holder {
   constructor(value?: string) { this.value = value; this.original = value; this.child = undefined; }
   replace(value?: string): void { this.value = value; }
 }
-export function echo(value: string | undefined): string | undefined {
+export function echo(value?: string): string | undefined {
   const holder = new Holder(value);
   return holder.value;
 }
