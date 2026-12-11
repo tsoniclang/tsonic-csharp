@@ -4906,6 +4906,29 @@ test("native strings preserve code units, empty storage and the single null stat
   `, { nullable: true }), "4:937:55296:10:0:True:0:fallback:absent");
 });
 
+for (const library of ["native", "es5"]) test(`source string relations use exact UTF-16 ordinal ordering (${library})`, async () => {
+  const source = `
+    export function compare(left: string, right: string): boolean[] {
+      return [left < right, left <= right, left > right, left >= right];
+    }
+    export function supplementaryPrecedesPrivateUse(): boolean { return "𐀀" < ""; }
+    export function observed(left: () => string, right: () => string): boolean { return left() < right(); }
+  `;
+  const result = await compileReflectedSource(source, ["compare", "supplementaryPrecedesPrivateUse", "observed"],
+    emitScalarTarget, [], { library });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.equal((artifact.text.match(/\bCompareOrdinal\(/gu) ?? []).length, 6);
+  assert.equal(runNative(artifact, `
+    foreach (var (left,right) in new[] {("𐀀",""),("a","a"),("b","a"),("a","ab"),("e\u0301","é")})
+      System.Console.Write(string.Join(",", Module.compare(left,right)) + ":");
+    string trace = "";
+    var observed = Module.observed(() => { trace += "L"; return "a"; }, () => { trace += "R"; return "b"; });
+    System.Console.Write($"{Module.supplementaryPrecedesPrivateUse()}:{observed}:{trace}");
+  `), "True,True,False,False:False,True,False,True:False,False,True,True:True,True,False,False:True,True,False,False:True:True:LR");
+});
+
 test("selected binary64 literals, signs and comparisons stay native in C#", async () => {
   const source = `
 export function fraction(): number { return 1.25; }

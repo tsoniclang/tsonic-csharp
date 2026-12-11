@@ -767,9 +767,9 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       return refuse(statement.origin, "the selected integer shift law");
   }
   const bitwise = shift !== null ? integerBitwiseToken(shift.operator) : integer === null ? null : integerBitwiseToken(integer.operator);
-  const comparison = operation.kind === "boolean-operator" || operation.kind === "string-operator"
+  const comparison = operation.kind === "boolean-operator"
     ? equalityToken(operation.operator)
-    : operation.kind === "native-operator" && (signedInteger(operation.carrier) || operation.carrier === "float64") ||
+    : operation.kind === "string-operator" || operation.kind === "native-operator" && (signedInteger(operation.carrier) || operation.carrier === "float64") ||
       operation.kind === "mixed-integer-comparison" && signedInteger(operation.left) && signedInteger(operation.right)
       ? numericComparisonToken(operation.operator) : null;
   const [firstType, secondType] = decision.operands;
@@ -782,6 +782,12 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   const left = operandOf(body, types, names, value.left);
   const right = operandOf(body, types, names, value.right);
   if (left === null || right === null) return refuse(statement.origin, "binary operands");
+  if (operation.kind === "string-operator" && operatorToken.kind !== "EqualsEqualsToken" && operatorToken.kind !== "ExclamationEqualsToken")
+    return assignment(destination, { kind: "BinaryExpression", operatorToken,
+      left: { kind: "InvocationExpression",
+        callee: { kind: "SimpleMemberAccessExpression", receiver: systemType("String"), name: "CompareOrdinal" },
+        arguments: [{ kind: "Argument", expression: left }, { kind: "Argument", expression: right }] },
+      right: { kind: "LiteralExpression", value: 0 } });
   const wideShift = shift?.carrier === "int64";
   const expression: CsharpExpression = { kind: "BinaryExpression", left, operatorToken,
     right: wideShift ? { kind: "UncheckedExpression", expression: { kind: "CastExpression", type: { kind: "PredefinedType", name: "int" },
