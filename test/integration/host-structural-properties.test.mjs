@@ -75,6 +75,31 @@ sealed class Observed : Input {
   assert.deepEqual(refused.diagnostics.map(row => row.code.rendered), ["TS2741"]);
 });
 
+test("an initializer callback preserves the supplied exception and the module cell's actual value", async () => {
+  const result = await compileReflectedSource(`
+interface Item { readonly first: string; last: string; }
+let visits = "";
+function mark(): string { visits += "L"; return "last"; }
+export function build(read: () => string): Item {
+  const item: Item = { first: read(), last: mark() };
+  return item;
+}
+export function trace(): string { return visits; }
+`, ["build", "trace"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.equal(runNative(artifact, `
+var failure = new System.Exception("original");
+bool original = false;
+try { Module.build(() => throw failure); }
+catch (System.Exception actual) { original = object.ReferenceEquals(failure, actual); }
+System.Console.Write($"{original}:{Module.trace()}:");
+Item value = Module.build(() => "first");
+System.Console.Write($"{value.first}:{value.last}:{Module.trace()}");
+`), "True::first:last:L");
+});
+
 for (const library of ["native", "es5"]) test(`mapped readonly arguments preserve identity and independent copies (${library})`, { timeout: 300_000 }, async () => {
   const result = await compileReflectedSource(`
 type Item = { count: number; label: string };
