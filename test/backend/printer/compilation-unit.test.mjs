@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { finalizeCsharpCompilationUnit } from "../../../dist/backend/planner/program/compilation-unit.js";
-import { printCsharpCompilationUnit } from "../../../dist/print/source/index.js";
+import { printCsharpCompilationUnit, printCsharpExpression } from "../../../dist/print/source/index.js";
 
-test("compilation-unit normalization selects exact readable multiline strings", () => {
+test("the printer selects exact readable multiline strings from their value", () => {
   const value = 'first """ line\n  ${value} 😀\n';
-  const finalized = finalizeCsharpCompilationUnit({
+  const source = printCsharpCompilationUnit({
     kind: "CompilationUnit",
     usings: [],
     members: [{
@@ -27,52 +27,20 @@ test("compilation-unit normalization selects exact readable multiline strings", 
         },
       }],
     }],
-  }, "csharp14");
-  const source = printCsharpCompilationUnit(finalized);
+  });
   assert.match(source, /return """"\n        first """ line\n          \$\{value\} 😀\n\n        """";/u);
   assert.doesNotMatch(source, /\\n/u);
 
-  const escaped = finalizeCsharpCompilationUnit({
-    kind: "CompilationUnit",
-    usings: [],
-    members: [{
-      kind: "ClassDeclaration",
-      name: "Strings",
-      modifiers: ["public"],
-      members: [{
-        kind: "FieldDeclaration",
-        name: "windows",
-        modifiers: ["public"],
-        type: { kind: "PredefinedType", name: "string" },
-        initializer: { kind: "LiteralExpression", value: "left\r\nright" },
-      }],
-    }],
-  }, "csharp14");
-  assert.match(
-    printCsharpCompilationUnit(escaped),
-    /"left\\r\\nright"/u,
-  );
-
-  const shortNewline = finalizeCsharpCompilationUnit({
-    kind: "CompilationUnit",
-    usings: [],
-    members: [{
-      kind: "ClassDeclaration",
-      name: "ShortNewline",
-      modifiers: ["public"],
-      members: [{
-        kind: "FieldDeclaration",
-        name: "value",
-        modifiers: ["public"],
-        type: { kind: "PredefinedType", name: "string" },
-        initializer: { kind: "LiteralExpression", value: "\n" },
-      }],
-    }],
-  }, "csharp14");
-  assert.match(
-    printCsharpCompilationUnit(shortNewline),
-    /"\\n"/u,
-  );
+  for (const [escaped, token] of [
+    ["left\r\nright", '"left\\r\\nright"'],
+    ["left\nright\ud800", '"left\\nright\\ud800"'],
+    ["left\nright\udc00", '"left\\nright\\udc00"'],
+    ["left\nright\u2028", '"left\\nright\\u2028"'],
+    ["\n", '"\\n"'],
+    ["one\n \t\n", '"one\\n \\t\\n"'],
+  ]) {
+    assert.equal(printCsharpExpression({ kind: "LiteralExpression", value: escaped }), token);
+  }
 });
 
 test("compilation-unit normalization retains only exact required using directives", () => {

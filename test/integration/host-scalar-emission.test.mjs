@@ -5734,6 +5734,32 @@ test("the pack's own starter source and settings build and run without an author
   assert.equal(output, "Hello from hello-csharp!");
 });
 
+test("readable strings retain exact UTF-16 through a callback and the generated executable", async () => {
+  const source = [
+    'import { Console } from "@tsonic/dotnet/System.js";',
+    "class Func {}",
+    "function apply(callback: (value: string) => string, value: string): string { return callback(value); }",
+    'const readable = `first """ line',
+    "  \\${value} 😀",
+    "`;",
+    'const escaped = "left\\r\\nright";',
+    'Console.Write(apply((value: string): string => value, readable + "|" + escaped));',
+  ].join("\n");
+  const options = { kind: "record", fields: [["outputType", "Exe"]] };
+  const result = await compileReflectedSource(source, [], emitScalarTarget, [], { options });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const projectFile = result.value.artifacts.find(artifact => artifact.kind === "project" && !artifact.path.includes("/"));
+  assert.ok(projectFile);
+  const parent = resolve(repoRoot, ".temp");
+  mkdirSync(parent, { recursive: true });
+  const project = mkdtempSync(resolve(parent, "exact-human-output-native-"));
+  writeReturnedArtifacts(project, result.value.artifacts);
+  const native = { cwd: project, encoding: "utf8", env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" } };
+  execFileSync("dotnet", ["build", projectFile.path, "--configuration", "Release", "--disable-build-servers"], native);
+  const output = execFileSync("dotnet", ["run", "--project", projectFile.path, "--configuration", "Release", "--no-build", "--no-restore"], native);
+  assert.equal(output, 'first """ line\n  ${value} 😀\n|left\r\nright');
+});
+
 test("a generated executable starts the selected module schedule, not an authored Main", async () => {
   const source = `
 import { step } from "./dependency.js";

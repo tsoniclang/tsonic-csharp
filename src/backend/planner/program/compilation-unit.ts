@@ -8,9 +8,6 @@ import {
   applyCsharpLanguageRequiredUnsafeContexts,
 } from "../safety/unsafe-marking.js";
 import {
-  applyReadableCsharpStringLiterals,
-} from "../../target-ast/normalization/readable-string-literals.js";
-import {
   applyRequiredCsharpUsings,
 } from "../../target-ast/normalization/required-usings.js";
 
@@ -22,9 +19,7 @@ export function finalizeCsharpCompilationUnit(
     unit,
     dialect,
   );
-  const normalizedUnit = applyRequiredCsharpUsings(
-    applyReadableCsharpStringLiterals(contextualizedUnit),
-  );
+  const normalizedUnit = applyRequiredCsharpUsings(contextualizedUnit);
   const aliases = collectExternAliases(normalizedUnit);
   return aliases.length === 0 ? normalizedUnit : { ...normalizedUnit, externAliases: aliases };
 }

@@ -7,18 +7,40 @@ export function indentLines(lines: readonly string[]): string[] {
 
 export function printLiteral(
   value: string | number | boolean | null,
-  stringStyle?: "raw",
 ): string {
   if (value === null) {
     return "null";
   }
   if (typeof value === "string") {
-    if (stringStyle === "raw") {
+    if (canUseMultilineRawString(value)) {
       return printRawStringLiteral(value);
     }
     return `"${escapeCsharpStringText(value, false)}"`;
   }
   return typeof value === "number" ? printNumericLiteral(value, undefined) : String(value);
+}
+
+function canUseMultilineRawString(value: string): boolean {
+  if (!value.includes("\n")) return false;
+  let linesWithText = 0;
+  let hasText = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code === 0x0a) {
+      if (hasText) linesWithText += 1;
+      hasText = false;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      index += 1;
+      hasText = true;
+    } else {
+      if (code < 0x20 && code !== 0x09 || code >= 0x7f && code <= 0x9f
+        || code >= 0xdc00 && code <= 0xdfff || code === 0x2028 || code === 0x2029) return false;
+      if (!hasText && value.charAt(index).trim() !== "") hasText = true;
+    }
+  }
+  return linesWithText + Number(hasText) >= 2;
 }
 
 function printRawStringLiteral(value: string): string {

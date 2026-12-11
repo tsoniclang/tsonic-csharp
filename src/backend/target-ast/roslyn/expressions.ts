@@ -6,7 +6,6 @@ export type CsharpExpression =
   | {
       readonly kind: "LiteralExpression";
       readonly value: string | number | boolean | null;
-      readonly stringStyle?: "raw";
     }
   | { readonly kind: "NumericLiteralExpression"; readonly value: number | string; readonly suffix?: "F" | "D" | "M" }
   | { readonly kind: "IntegerLiteralExpression"; readonly digits: string; readonly suffix: "U" | "L" | "UL" }

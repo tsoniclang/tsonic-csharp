@@ -34,7 +34,7 @@ export function printCsharpExpression(
   }
   switch (expression.kind) {
     case "LiteralExpression":
-      return printLiteral(expression.value, expression.stringStyle);
+      return printLiteral(expression.value);
     case "NumericLiteralExpression":
       return printNumericLiteral(expression.value, expression.suffix);
     case "IntegerLiteralExpression":
