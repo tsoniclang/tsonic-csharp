@@ -24,6 +24,24 @@ export function run(): boolean {
   assert.equal(runNative(artifact, "System.Console.Write(Module.run());"), "True");
 });
 
+for (const library of ["native", "es5"]) test(`object shorthand reads the lexical value at construction (${library})`, async () => {
+  const source = `
+type Item = { count: number };
+export function formal(count: number): Item { return {count}; }
+export function local(next: number): Item {
+  let count: number = next;
+  const item: Item = {count};
+  count = 0;
+  return item;
+}`;
+  const result = await compileReflectedSource(source, ["formal", "local"],
+    (program, options, target) => target.handoff(program, options), [], { library });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.formal(7).count}:{Module.local(11).count}");'), "7:11");
+});
+
 test("each structural literal allocates its own native object with its selected property storage", async () => {
   const result = await compileReflectedSource(`
 type Item = { count:number; label:string };
