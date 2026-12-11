@@ -3,13 +3,14 @@ import { sharedNoLibDeclarations, typescriptNoLibUtilityDeclarations } from "./c
 
 export const csharpSourceProfileOwnerId = csharpTargetId;
 export const csharpJsSourceProfileOwnerId = "js";
+const nativeExtentMember = "Length";
 
 const csharpProfileDeclarations = `
 ${sharedNoLibDeclarations}
 
 interface String {
   [Symbol.iterator](): IterableIterator<string>;
-  readonly Length: number;
+  readonly ${nativeExtentMember}: number;
   Split(separator: string): string[];
   StartsWith(value: string): boolean;
   EndsWith(value: string): boolean;
@@ -19,18 +20,19 @@ interface String {
 }
 
 interface Array<T> extends Iterable<T> {
-  readonly Length: number;
+  readonly ${nativeExtentMember}: number;
   [index: number]: T;
 }
 
 interface ReadonlyArray<T> extends Iterable<T> {
-  readonly Length: number;
+  readonly ${nativeExtentMember}: number;
   readonly [index: number]: T;
 }
 `.trim();
 
 export function csharpSourceProfileContributions(selectedSurfaces: readonly string[]) {
-  return { declarations: selectedSurfaces.includes(csharpJsSourceProfileOwnerId) ? [] : [
+  const javascript = selectedSurfaces.includes(csharpJsSourceProfileOwnerId);
+  return { extentMember: javascript ? "length" : nativeExtentMember, declarations: javascript ? [] : [
     { fileName: "typescript-utilities.d.ts", text: typescriptNoLibUtilityDeclarations },
     { fileName: "csharp-globals.d.ts", text: csharpProfileDeclarations },
   ] };

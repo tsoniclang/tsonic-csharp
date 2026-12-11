@@ -154,12 +154,15 @@ export function withCsharpSession<Value>(modules: CsharpSourceModules, packages:
     return changedReferences() ?? { kind: "ok", value, diagnostics: [] };
   };
   try {
-    return use({ handoff, supplySource: () => closed ? refuseCsharp(invalidOption, "The C# session is closed.", null)
-      : { kind: "ok", diagnostics: [], value: {
-        declarations: csharpSourceProfileContributions(selection.surfaceIds).declarations, nativeFacts: csharpNativeFacts(addressWidth), extensions,
+    return use({ handoff, supplySource: () => {
+      if (closed) return refuseCsharp(invalidOption, "The C# session is closed.", null);
+      const profile = csharpSourceProfileContributions(selection.surfaceIds);
+      return { kind: "ok", diagnostics: [], value: {
+        declarations: profile.declarations, nativeFacts: csharpNativeFacts(addressWidth, profile.extentMember), extensions,
         contributions: { declarationProviders, semanticModules, requiredProviderModules,
           compilerExtensions: [], safetyProviders: csharpSourceSafetyProviders, dataLayouts: [] },
-      } } });
+      } };
+    } });
   } finally {
     closed = true;
   }
