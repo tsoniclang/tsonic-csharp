@@ -46,12 +46,13 @@ test("ordinary optional and rest formals use one unambiguous public native signa
     export function sum(first: int, second?: int, ...rest: int[]): int {
       return first + (second ?? 0) + (rest.Length === 0 ? 0 : rest[0]);
     }
-  `, ["sum"]);
+    export function sourceCall(): int { return sum(3) + sum(3, 4, 5, 6); }
+  `, ["sum", "sourceCall"]);
   assert.equal((artifact.text.match(/public static int sum\(/gu) ?? []).length, 1);
   assert.match(artifact.text, /sum\(int first, int\? second = null, params int\[\] rest\)/u);
   assert.equal(runNative(artifact, `
-    System.Console.Write($"{Module.sum(10)}:{Module.sum(10, null, 3, 4)}:{Module.sum(10, 20, 30, 40)}");
-  `, { nullable: true }), "10:13:60");
+    System.Console.Write($"{Module.sum(10)}:{Module.sum(10, null, 3, 4)}:{Module.sum(10, 20, 30, 40)}:{Module.sourceCall()}");
+  `, { nullable: true }), "10:13:60:15");
 });
 
 test("written type arguments select a native callback for a literal actual without value inference", async () => {
