@@ -75,14 +75,25 @@ System.Console.Write($"{Module.read(null) is null}:{Module.coalesce(null)}:{obje
 test("authored optional access keeps the native absence of a required structural reference", async () => {
   const source = `
 type Keys = { readonly key: "chosen"; };
-export function make(): Keys { return { key: "chosen" }; }
+export function make(key: "chosen"): Keys { return { key }; }
 export function field(keys: Keys): "chosen" { return keys?.key; }
+let called = false;
+function fallback(): string { called = !called; return "none"; }
+export function state(): boolean { return called; }
+export function coalesce(keys: Keys): string { return keys?.key ?? fallback(); }
+export function literal(keys: Keys): string { return keys?.key ?? "other"; }
 `;
-  const result = await compileReflectedSource(source, ["make", "field"], (program, options, target) => target.handoff(program, options));
+  const result = await compileReflectedSource(source, ["make", "field", "state", "coalesce", "literal"],
+    (program, options, target) => target.handoff(program, options));
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
-  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.field(null!) is null}:{Module.field(Module.make())}");',
-    { nullable: true }), "True:chosen");
+  assert.equal(runNative(artifact, `
+var text = new string("chosen".ToCharArray());
+var present = Module.make(text);
+System.Console.Write($"{Module.field(null!) is null}:{Module.field(present)}:");
+System.Console.Write($"{object.ReferenceEquals(text, Module.coalesce(present))}:{Module.state()}:");
+System.Console.Write($"{Module.coalesce(null!)}:{Module.state()}:{Module.literal(present)}:{Module.literal(null!)}");`,
+    { nullable: true }), "True:chosen:True:False:none:True:chosen:other");
 
   const value = 'export function field(keys: { readonly key: boolean }): boolean { return keys?.key; }';
   const refused = await compileReflectedSource(value, ["field"], () => assert.fail("possible absence reached a required native Boolean"));

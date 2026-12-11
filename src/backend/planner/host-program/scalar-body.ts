@@ -417,7 +417,7 @@ function placeOf(body: MirBody, types: Types, names: ScalarAccess, id: MirPlace[
   const carrier = types.terms[place.storage];
   if (selected === null || carrier?.kind === "pointer") return selected;
   if (access !== "read") return null;
-  if (carrier?.kind === "string" || carrier?.kind === "callable" || carrier?.kind === "array" || carrier?.kind === "shape")
+  if (scalarTypeSpelling(types, place.storage) === "string" || carrier?.kind === "callable" || carrier?.kind === "array" || carrier?.kind === "shape")
     return nullForgiving(selected);
   if (carrier?.kind === "declared") {
     const holding = names.nominalHolding(carrier);
