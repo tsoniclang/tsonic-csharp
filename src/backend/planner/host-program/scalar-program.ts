@@ -289,6 +289,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     }, properties.application, scope);
   }
   const nominal = selectedNativeNominals(index, reflectionOf, (storage, selected) => renderType(storage, closed, selected));
+  const nominalHolding: ScalarBodyNames["nominalHolding"] = term => declaredNominal(term) === null ? nominal(term)?.holding ?? null : "by-reference";
   const tasks = selectedNativeTasks(index.types, ready.values(), storage => renderType(storage, closed, nominal));
   const scopedType = (storage: Storage, scope?: Scope) => scope === undefined || scope.size === 0
     ? tasks.type(storage) : renderType(storage, scope, nominal);
@@ -523,7 +524,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const names: ScalarBodyNames = {
       formals, methodParameters: Array.from(methodParameters.values(), ({ name }) => ({ name })),
       type: locationType,
-      nominalHolding: term => declaredNominal(term) === null ? nominal(term)?.holding ?? null : "by-reference",
+      nominalHolding,
       classTest(definition) {
         const owner = classes.get(definition);
         if (owner == null || owner.parameters.size !== 0) return null;
@@ -697,11 +698,17 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     initializers.set(entry, false);
   }
   if (!startsEntry) return declined("selected scalar entry-module initialization");
-  for (const field of definitions.values()) members.push({
-    kind: "FieldDeclaration", name: field.name,
-    modifiers: csharpTypeRequiresUnsafe(field.type) ? ["internal", "static", "unsafe"] : ["internal", "static"],
-    type: field.type,
-  });
+  for (const field of definitions.values()) {
+    const term = index.types.terms[field.storage];
+    const reference = field.type.kind === "ArrayType" || field.type.kind === "PredefinedType" && field.type.name === "string"
+      || term?.kind === "callable" || term?.kind === "declared" && nominalHolding(term) === "by-reference";
+    members.push({
+      kind: "FieldDeclaration", name: field.name,
+      modifiers: csharpTypeRequiresUnsafe(field.type) ? ["internal", "static", "unsafe"] : ["internal", "static"],
+      type: field.type,
+      ...(reference ? { initializer: { kind: "DefaultExpression", type: field.type, nullForgiving: true } } : {}),
+    });
+  }
   if (exposedStorage.length !== 0) {
     const requested = new Set(exposedStorage.map(entry => entry.definition));
     const headers = new Map<Definition, { readonly reassignable: boolean; readonly storage: Body["mir"]["result"]; readonly origin: Origin }>();
