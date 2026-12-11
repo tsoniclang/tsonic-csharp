@@ -2674,6 +2674,41 @@ sealed class External : Slot {
 }`), "True:True:SGG");
 });
 
+test("a mapped getter returns its selected nominal reference without a new allocation", async () => {
+  const result = await compileReflectedSource(`
+    interface Item { readonly value:boolean }
+    interface Model { nested:Item; tag:boolean }
+    type ReadView = Pick<Partial<Model>, "nested">;
+    export function read(view:ReadView):Item|undefined { return view.nested; }
+    export function chain(view:ReadView):boolean {
+      const selected = view.nested?.value ?? false;
+      return selected;
+    }
+  `, ["read", "chain"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  const shape = /public interface (ObjectShape_[\da-f]+)<Property0>/u.exec(artifact.text)?.[1];
+  assert.ok(shape);
+  assert.equal(runNative(artifact, `
+var view=new View();
+var absent=Module.read(view);
+var absentChain=Module.chain(view);
+var item=new Entry();
+view.nested=item;
+var present=Module.read(view);
+var presentChain=Module.chain(view);
+System.Console.Write($"{absent is null}:{object.ReferenceEquals(item,present)}:{absentChain}:{presentChain}:{view.Reads}:{item.Reads}");
+sealed class Entry : Item {
+  public int Reads;
+  public bool value {get {Reads++;return true;}}
+}
+sealed class View : ${shape}<Item?> {
+  private Item? saved;
+  public int Reads;
+  public Item? nested {get {Reads++;return saved;}set {saved=value;}}
+}`, { nullable: true }), "True:True:False:True:4:1");
+});
+
 test("an applied generic interface preserves each inherited property type for native callers", async () => {
   const result = await compileReflectedSource(`
     interface Slot<T> { value:T; echo(value:T):T; }
