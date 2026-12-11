@@ -5609,19 +5609,22 @@ test("a fresh native array uses the selected element carrier and refuses an inco
     [["TSONIC_ARRAY_CONSTRUCTION", invalid.lastIndexOf("[value]")]]);
 });
 
-test("empty generic arrays keep their uninhabited elements and fresh native allocations", async () => {
-  const source = `
+for (const [library, source] of [["es5", `
 function count<T>(values: readonly T[]): number { return values.length; }
 function select<T>(values: readonly T[]): readonly T[] { return values; }
 export function run(): boolean { return count([]) === 0 && select([]).length === 0; }
-`;
+`], ["native", `
+function inspect<T>(_values: readonly T[]): boolean { return true; }
+function select<T>(values: readonly T[]): readonly T[] { return values; }
+export function run(): boolean { return inspect([]) && inspect(select([])); }
+`]]) test(`empty generic arrays keep their uninhabited elements and fresh allocations on ${library}`, async () => {
   const outcome = await compileSource(source, ["run"], (program, options, target) => {
     const starts = program.modules.flatMap(row => row.bodies).filter(row => row.kind === "selected")
       .flatMap(row => row.mir.blocks.map(block => block.terminator).filter(term => term.kind === "array-start"));
     assert.deepEqual(starts.map(term => [term.fixedCount, term.range]), [[0, null], [0, null]]);
     assert.notEqual(starts[0].place, starts[1].place);
     return target.handoff(program, options);
-  }, defaultOptions, { library: "es5" });
+  }, defaultOptions, { library });
   assert.equal(outcome.kind, "ok", outcome.diagnostics[0]?.message);
   const artifact = outcome.value.artifacts.find(row => row.path === "Module.cs");
   const project = outcome.value.artifacts.find(row => row.kind === "project" && !row.path.includes("/"));
