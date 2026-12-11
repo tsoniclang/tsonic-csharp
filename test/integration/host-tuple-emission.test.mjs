@@ -87,6 +87,39 @@ System.Console.Write($"{Module.label(null)}:[{Module.label("")}]:{Module.enabled
   { nullable: true }), "none:[]:True:False");
 });
 
+test("checked parameter tuples materialize only their omitted trailing native slots", async () => {
+  const source = `
+    import type { int as int32 } from "@tsonic/csharp/types.js";
+    type OptionalTuple = (value: int32, label?: string, enabled?: boolean) => string;
+    type OptionalTupleParameters = Parameters<OptionalTuple>;
+    function optionalTuple(values: OptionalTupleParameters): string {
+      return \`\${values[0]}:\${values[1] ?? "none"}:\${values[2] ?? false}\`;
+    }
+    type SingleOptional = (value?: int32) => int32;
+    type SingleOptionalParameters = Parameters<SingleOptional>;
+    function singleOptional(values: SingleOptionalParameters): int32 {
+      return values[0] ?? (0 as int32);
+    }
+    export function optionalTupleSummary(): string {
+      return \`\${optionalTuple([1 as int32])}:\${singleOptional([])}\`;
+    }
+    export function presentTupleSummary(): string {
+      return \`\${optionalTuple([7 as int32, "", false])}:\${singleOptional([8 as int32])}\`;
+    }
+  `;
+  const entries = ["optionalTupleSummary", "presentTupleSummary"];
+  const result = await compileReflectedSource(source, entries, (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.optionalTupleSummary()}|{Module.presentTupleSummary()}");',
+    { nullable: true }), "1:none:False:0|7::False:8");
+
+  const missing = source.replace("optionalTuple([1 as int32])", "optionalTuple([])");
+  const refused = await compileReflectedSource(missing, entries, () => assert.fail("an omitted required tuple slot reached C#"));
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(refused.diagnostics.map(row => row.code.rendered), ["TS2345"]);
+});
+
 test("fixed string slots preserve the selected reference, optional presence and the value before replacement", async () => {
   const source = [
     'type Pair = [string,string]; function second(values:Pair):string {return values[1];}',
