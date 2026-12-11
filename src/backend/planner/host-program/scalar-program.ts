@@ -448,6 +448,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const names: ScalarBodyNames = {
       formals, methodParameters: Array.from(methodParameters.values(), ({ name }) => ({ name })),
       type: locationType,
+      nominalHolding: term => declaredNominal(term) === null ? nominal(term)?.holding ?? null : "by-reference",
       readonlyView: properties.readonlyView,
       objectAllocation: (shape, keys) => properties.allocation(shape, locationType, keys),
       propertyKeyMethod: properties.keyMethod,

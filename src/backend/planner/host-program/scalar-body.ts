@@ -56,6 +56,7 @@ export interface ScalarBodyNames {
   readonly formals: ReadonlyMap<number, string>;
   readonly methodParameters: readonly CsharpTypeParameter[];
   readonly type: (type: Type) => CsharpTypeNode | null;
+  readonly nominalHolding: (type: DeclaredType) => "by-reference" | "in-place" | null;
   readonly readonlyView: (from: PropertyShape, to: PropertyShape) => boolean;
   readonly objectAllocation: (shape: PropertyShape, keys: readonly string[] | null) => CsharpTypeNode | null;
   readonly propertyKeyMethod: (shape: PropertyShape) => string | undefined;
@@ -167,6 +168,13 @@ function optionalScalar(types: Types, type: Type): Type | null {
     || selected.payload === "string" || selected.payload === "callable") ? selected.present : null;
 }
 
+function optionalPayload(types: Types, type: Type): Type | null {
+  const term = types.terms[type];
+  const payload = term?.kind === "optional" ? types.terms[term.value] : undefined;
+  return term?.kind === "optional" && (payload?.kind === "declared" || payload?.kind === "shape")
+    ? term.value : optionalScalar(types, type);
+}
+
 function absenceType(types: Types, type: Type): boolean {
   const term = types.terms[type];
   return term?.kind === "intrinsic" && term.intrinsic === "absence";
@@ -193,10 +201,7 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeO
   let parents: { readonly type: Type; readonly term: TupleTerm | PropertyApplication; readonly elements: CsharpTypeNode[]; readonly levels: StorageLevel[] | null }[] | null = null;
   let open: Set<Type> | null = null;
   for (;;) {
-    const outer = types.terms[current];
-    const payload = outer?.kind === "optional" ? types.terms[outer.value] : undefined;
-    const present = outer?.kind === "optional" && (payload?.kind === "declared" || payload?.kind === "shape")
-      ? outer.value : optionalScalar(types, current);
+    const present = optionalPayload(types, current);
     if (present !== null && types.terms[present]?.kind !== "pointer") {
       if (levels?.length === types.terms.length || levels?.[levels.length - 1] === "pointer") return null;
       (levels ??= []).push("nullable");
@@ -364,7 +369,7 @@ function checkedOptionalSource(body: MirBody, types: Types, names: ScalarAccess,
   const view = place.base;
   if (view.kind !== "checked" || view.projection.kind !== "refined" || view.place >= id) return null;
   const parent = body.places[view.place];
-  return parent?.base.kind === "local" && optionalScalar(types, parent.storage) === place.storage
+  return parent?.base.kind === "local" && optionalPayload(types, parent.storage) === place.storage
     ? names.local(parent.base.local, "read") : null;
 }
 
@@ -385,10 +390,16 @@ function placeOf(body: MirBody, types: Types, names: ScalarAccess, id: MirPlace[
     return receiver === null ? null : { kind: "SimpleMemberAccessExpression", receiver, name: field };
   }
   const selected = checkedOptionalSource(body, types, names, id);
-  const carrier = types.terms[place.storage]?.kind;
-  if (selected === null || carrier === "pointer") return selected;
+  const carrier = types.terms[place.storage];
+  if (selected === null || carrier?.kind === "pointer") return selected;
   if (access !== "read") return null;
-  if (carrier === "string" || carrier === "callable" || carrier === "array") return nullForgiving(selected);
+  if (carrier?.kind === "string" || carrier?.kind === "callable" || carrier?.kind === "array" || carrier?.kind === "shape")
+    return nullForgiving(selected);
+  if (carrier?.kind === "declared") {
+    const holding = names.nominalHolding(carrier);
+    if (holding === null) return null;
+    if (holding === "by-reference") return nullForgiving(selected);
+  }
   return { kind: "InvocationExpression", arguments: [],
     callee: { kind: "SimpleMemberAccessExpression", receiver: selected, name: "GetValueOrDefault" } };
 }
@@ -602,7 +613,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       const conversion: CsharpExpression = { kind: "CastExpression", type: syntax, expression: operand };
       return assignment(destination, embedding.conversion === "numeric" ? { kind: "UncheckedExpression", expression: conversion } : conversion);
     }
-    const target = optionalScalar(types, to);
+    const target = optionalPayload(types, to);
     if (embedding.conversion === "optional-integer-literal" && target !== null && value.operand.kind === "constant") {
       const row = body.constants[value.operand.constant];
       const literal = row?.type === from && row.value.kind === "literal" ? row.value.value : null;

@@ -2611,6 +2611,44 @@ sealed class Input : Patch {
 }`, { nullable: true }), "True:True:True:MME");
 });
 
+test("an optional member read skips the getter only on absence and retains getter failure", async () => {
+  const source = `
+    import type { int } from "@tsonic/csharp/types.js";
+    interface Payload { readonly value:int }
+    interface Patch { readonly nested?:Payload; readonly fallback:int }
+    export function read(patch:Patch):int { return patch.nested?.value ?? patch.fallback; }
+    export function readZero(patch:Patch):int { return patch.nested?.value ?? (0 as int); }
+  `;
+  const result = await compileReflectedSource(source, ["read", "readZero"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var patch=new Input();
+System.Console.Write($"{Module.read(patch)}:{patch.Take()}|");
+System.Console.Write($"{Module.readZero(patch)}:{patch.Take()}|");
+patch.Current=new Item(patch);
+System.Console.Write($"{Module.read(patch)}:{patch.Take()}|");
+patch.Fails=true;
+try { Module.read(patch); }
+catch (System.InvalidOperationException) { System.Console.Write(patch.Take()); }
+sealed class Input : Patch {
+  public string Trace="";
+  public bool Fails;
+  public Payload? Current;
+  public Payload? nested {get {Trace+="N";return Current;}}
+  public int fallback {get {Trace+="F";return 9;}}
+  public string Take() {var value=Trace;Trace="";return value;}
+}
+sealed class Item(Input input) : Payload {
+  public int value {get {input.Trace+="V";if(input.Fails)throw new System.InvalidOperationException();return 0;}}
+}`, { nullable: true }), "9:NF|0:N|0:NV|NV");
+
+  const unsafe = await compileReflectedSource(source.replace("patch.nested?.value", "patch.nested.value"), ["read"], () =>
+    assert.fail("a source-invalid access must not reach the C# session"));
+  assert.equal(unsafe.kind, "refused");
+  assert.deepEqual(unsafe.diagnostics.map(row => row.code.rendered), ["TS18048"]);
+});
+
 test("a derived interface accesses the property declared by its native base interface", async () => {
   const result = await compileReflectedSource(`
     interface BaseSlot { value:boolean; }
