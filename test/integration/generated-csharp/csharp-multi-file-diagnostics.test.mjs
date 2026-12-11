@@ -1,80 +1,52 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { compileReflectedSource, fixtureFiles, runNative } from "../../helpers/native-source-package.mjs";
 
-import {
-  compileCsharpSource,
-} from "../../helpers/direct-csharp-session.mjs";
+const entry = `import { first } from "./first.js";
+import { second } from "./second.js";
+export function combined(): number { return first() + second(); }`;
 
-test("two independently invalid source files report both diagnostics in one build", () => {
-  const compiled = compileCsharpSource({
-    surface: "js",
-    sourceText: `
-      import "./broken-a.js";
-      import "./broken-b.js";
-      export const combined = 1;
-    `,
-    files: {
-      "broken-a.ts": `
-        function defaultValue(): number { return 1; }
-        export function firstBroken(value: number = defaultValue()): number {
-          return value;
-        }
-      `,
-      "broken-b.ts": `
-        function defaultValue(): number { return 2; }
-        export function secondBroken(value: number = defaultValue()): number {
-          return value;
-        }
-      `,
-    },
-  });
+const sources = {
+  "first.ts": `function defaultValue(): number { return 1; }
+export function first(value: number = defaultValue()): number { return value; }`,
+  "second.ts": `function defaultValue(): number { return 2; }
+export function second(value: number = defaultValue()): number { return value; }`,
+};
 
-  assert.equal(compiled.sourceDiagnosticsText, "");
-  assert.equal(
-    compiled.result.diagnostics.length,
-    2,
-    `expected one diagnostic per invalid file, got: ${compiled.result.diagnostics.map((diagnostic) => diagnostic.message).join("\n")}`,
-  );
-  for (const diagnostic of compiled.result.diagnostics) {
-    assert.equal(diagnostic.code, "CSHARP_UNSUPPORTED_AST");
-    assert.match(
-      diagnostic.message,
-      /C# parameter defaults require compile-time literal values/u,
-    );
-  }
-  assert.deepEqual(
-    compiled.result.diagnostics.map((diagnostic) =>
-      compiled.source.ast.getPath(
-        compiled.source.ast.getSourceFile(diagnostic.sourceNode),
-      )
-    ),
-    ["/project/broken-a.ts", "/project/broken-b.ts"],
-  );
-  assert.equal(compiled.artifacts.size, 0, "no artifacts may publish from a failed build");
+const emit = (program, options, target) => target.handoff(program, options);
+
+test("calls in defaults remain executable across source files", async () => {
+  const compiled = await compileReflectedSource(entry, ["combined"], emit, [], { library: "es5", sources });
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const artifact = compiled.value.artifacts.find(row => row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.equal(runNative(artifact, "System.Console.Write(Module.combined());"), "3");
 });
 
-test("a fully valid multi-file build retains existing reconstruction behavior", () => {
-  const compiled = compileCsharpSource({
-    surface: "js",
-    sourceText: `
-      import { greet } from "./valid.js";
-      export const message = greet("tsonic");
-    `,
-    files: {
-      "valid.ts": `
-        export function greet(name: string): string {
-          return "hello " + name;
-        }
-      `,
-    },
-  });
+test("two independently invalid source files report both original diagnostics before target handoff", async () => {
+  const broken = {
+    "first.ts": sources["first.ts"].replace("= defaultValue()", "= missingFirst()"),
+    "second.ts": sources["second.ts"].replace("= defaultValue()", "= missingSecond()"),
+  };
+  const compiled = await compileReflectedSource(entry, ["combined"], () =>
+    assert.fail("Invalid source reached C# emission."), [], { library: "es5", sources: broken });
+  assert.equal(compiled.kind, "refused");
+  assert.equal(Object.hasOwn(compiled, "value"), false);
+  const { loadFrontFixture } = await import(fixtureFiles("front/checked-module.mjs"));
+  const fixture = await loadFrontFixture();
+  const project = fixture.packageOf("/project");
+  const expected = [["first.ts", "missingFirst"], ["second.ts", "missingSecond"]].map(([file, name]) =>
+    ["TS2304", fixture.moduleOf(project, `src/${file}`), broken[file].indexOf(name)]);
+  assert.deepEqual(compiled.diagnostics.map(row => [row.code.rendered, row.site.origin.module, row.site.origin.start]), expected);
+});
 
-  assert.equal(compiled.sourceDiagnosticsText, "");
-  assert.equal(compiled.result.diagnostics.length, 0);
-  assert.deepEqual([...compiled.artifacts.keys()], [
-    "TsonicGenerated.csproj",
-    "src/Valid.cs",
-    "src/Index.cs",
-    "generated/TsonicModuleInitializer.cs",
-  ]);
+test("a valid multi-file build executes the imported routine from module initialization", async () => {
+  const compiled = await compileReflectedSource(`import { greet } from "./valid.js";
+export const message = greet("tsonic");`, ["message"], emit, [], { library: "es5", sources: {
+    "valid.ts": `export function greet(name: string): string { return "hello " + name; }`,
+  } });
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const artifact = compiled.value.artifacts.find(row => row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.equal(runNative(artifact, "System.Console.Write(Module.message);"), "hello tsonic");
 });
