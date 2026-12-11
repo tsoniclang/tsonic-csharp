@@ -5,7 +5,7 @@ import test from "node:test";
 import { loadPackageSourceModule } from "@tsonic/host";
 import { createCompilerSessionFromFiles, formatDiagnostics } from "@tsonic/tsts";
 import { createCsharpLanguageSemantics, createCsharpPrimitiveSemantics, csharpSourceProfileContributions } from "@tsonic/target-csharp/source";
-import { compileCsharpSession, csharpPackageInput, csharpPackageRoot } from "../../helpers/native-source-package.mjs";
+import { checkNativeSource, compileCsharpSession, csharpPackageInput, csharpPackageRoot } from "../../helpers/native-source-package.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const paths = { projectDirectory: repoRoot, targetOutputRoot: resolve(repoRoot, ".temp/selected-output"), cacheRoot: resolve(repoRoot, ".temp/selected-cache") };
@@ -69,6 +69,19 @@ test("Host checks with the selected pack's contributed native declarations, not 
     return receive(program, options, target);
   }, ["js"]);
   assert.equal(jsDeclarations.kind, "ok", jsDeclarations.diagnostics[0]?.message);
+});
+
+test("JavaScript capability globals remain absent from the native C# source profile", async () => {
+  const checked = await checkNativeSource(`
+      export const symbol = Symbol("state");
+      export const weak = new WeakMap<object, number>();
+      export const buffer = new ArrayBuffer(8);
+      export const formatter = new Intl.NumberFormat("en-US");
+      export const timer = setTimeout(() => {}, 0);
+  `);
+  const diagnostics = formatDiagnostics(checked.diagnostics);
+  for (const name of ["WeakMap", "ArrayBuffer", "Intl", "setTimeout"])
+    assert.ok(diagnostics.includes(`Cannot find name '${name}'`), name);
 });
 
 test("a package reference cannot borrow an equal primitive registration from another package root", async () => {
