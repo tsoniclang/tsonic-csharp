@@ -647,8 +647,9 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     if (embedding.conversion === "numeric" || embedding.conversion === "integer-to-float" || embedding.conversion === "exact-integer-to-float") {
       const syntax = names.type(to);
       const target = types.terms[to];
-      const lifted = embedding.conversion === "numeric" && source?.kind === "optional" && target?.kind === "optional";
-      if (syntax === null || !lifted && (source?.kind !== "primitive" || target?.kind !== "primitive"))
+      const optionalTarget = embedding.conversion === "numeric" && target?.kind === "optional"
+        && (source?.kind === "primitive" || source?.kind === "optional");
+      if (syntax === null || !optionalTarget && (source?.kind !== "primitive" || target?.kind !== "primitive"))
         return refuse(statement.origin, value.kind);
       const operand = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
       if (operand === null) return refuse(statement.origin, value.kind);

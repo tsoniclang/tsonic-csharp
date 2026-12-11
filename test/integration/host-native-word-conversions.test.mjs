@@ -26,8 +26,11 @@ for (const library of ["native", "es5"]) {
     const imports = 'import type { ushort, uint, nuint } from "@tsonic/csharp/types.js";';
     const input = `${imports}
       export function widen(value: ushort | undefined): nuint | undefined { return value; }
-      export function read(next: () => ushort | undefined): nuint | undefined { return widen(next()); }`;
-    const result = await compileReflectedSource(input, ["read", "widen"], emit, [], { library });
+      export function inject(value: ushort): nuint | undefined { return value; }
+      function keep(value: nuint | undefined): nuint | undefined { return value; }
+      export function read(next: () => ushort | undefined): nuint | undefined { return widen(next()); }
+      export function readPresent(next: () => ushort): nuint | undefined { return keep(next()); }`;
+    const result = await compileReflectedSource(input, ["read", "readPresent", "widen", "inject"], emit, [], { library });
     assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
     const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
     assert.match(artifact.text, /\(nuint\?\)value/u);
@@ -36,8 +39,10 @@ for (const library of ["native", "es5"]) {
       int calls = 0;
       nuint? present = Module.read(() => { calls++; return 65535; });
       nuint? absent = Module.read(() => { calls++; return null; });
-      System.Console.Write($"{present}:{absent is null}:{calls}");
-    `), "65535:True:2");
+      nuint? injected = Module.inject(0);
+      nuint? passed = Module.readPresent(() => { calls++; return 65534; });
+      System.Console.Write($"{present}:{absent is null}:{injected}:{passed}:{calls}");
+    `), "65535:True:0:65534:3");
 
     const refused = await compileReflectedSource(`${imports}
       export function narrow(value: uint | undefined): ushort | undefined { return value; }`, ["narrow"],
