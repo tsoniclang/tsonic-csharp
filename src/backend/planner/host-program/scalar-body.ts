@@ -199,8 +199,7 @@ function optionalScalar(types: Types, type: Type, refined: Type | null = null): 
   const term = types.terms[type];
   if (term?.kind !== "optional") return null;
   const value = types.terms[term.value];
-  if (value?.kind === "array") return term.value;
-  if (value?.kind === "primitive") return scalarTypeSpelling(types, term.value) === null ? null : term.value;
+  if (value?.kind === "array" || value?.kind === "primitive") return term.value;
   const selected = optionalValueDomainOf(term, id => types.terms[id] ?? null, () => true);
   if (selected.kind !== "optional-value" || (selected.payload !== "boolean" && selected.payload !== "pointer"
     && selected.payload !== "string" && selected.payload !== "callable")) return null;
@@ -271,6 +270,10 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeO
       syntax = container.kind === "tuple" ? csharpTupleType([]) : container.apply([]);
     } else if (term?.kind === "intrinsic" && term.intrinsic === "never" && levels?.[levels.length - 1] === "array") {
       syntax = csharpTypeFromTargetTypeRef(csharpNeverTargetType(), undefined) ?? null;
+    } else if (term?.kind === "primitive") {
+      const render = csharpSourcePrimitiveCsharpRender(term.primitive);
+      syntax = render.kind === "predefined" ? { kind: "PredefinedType", name: render.name }
+        : { kind: "AliasQualifiedName", alias: "global", name: qualifiedCsharpType(render.usingNamespace, render.name) };
     } else {
       const spelling = scalarTypeSpelling(types, current);
       if (spelling === "void" && levels?.[levels.length - 1] === "array") return null;
@@ -336,10 +339,14 @@ function signedIntegerLiteral(carrier: "int" | "long", integer: bigint): CsharpE
   return negative ? { kind: "PrefixUnaryExpression", operatorToken: { kind: "MinusToken" }, operand: expression } : expression;
 }
 
+function unsignedIntegerLiteral(integer: bigint, suffix: "U" | "UL"): CsharpExpression {
+  return { kind: "IntegerLiteralExpression", digits: integer.toString(), suffix };
+}
+
 function integerLiteral(carrier: string | null, integer: bigint, addressWidth: ScalarBodyNames["addressWidth"]): CsharpExpression | null {
   if (carrier === "int" || carrier === "long") return signedIntegerLiteral(carrier, integer);
   if (carrier === "uint" || carrier === "ulong") return integer < 0n ? null
-    : { kind: "IntegerLiteralExpression", digits: integer.toString(), suffix: carrier === "uint" ? "U" : "UL" };
+    : unsignedIntegerLiteral(integer, carrier === "uint" ? "U" : "UL");
   if (carrier === "sbyte" || carrier === "byte" || carrier === "short" || carrier === "ushort")
     return { kind: "CastExpression", type: { kind: "PredefinedType", name: carrier }, expression: signedIntegerLiteral("int", integer) };
   if (carrier !== "nint" && carrier !== "nuint") return null;
@@ -349,7 +356,7 @@ function integerLiteral(carrier: string | null, integer: bigint, addressWidth: S
   const maximum = unsigned ? 0xffff_ffff_ffff_ffffn : 0x7fff_ffff_ffff_ffffn;
   if (integer < minimum || integer > maximum || wide && addressWidth !== 64) return null;
   const expression: CsharpExpression = { kind: "CastExpression", type: { kind: "PredefinedType", name: carrier },
-    expression: unsigned ? { kind: "IntegerLiteralExpression", digits: integer.toString(), suffix: "UL" }
+    expression: unsigned ? unsignedIntegerLiteral(integer, "UL")
       : signedIntegerLiteral("long", integer) };
   return wide ? { kind: "UncheckedExpression", expression } : expression;
 }
@@ -365,9 +372,18 @@ function renderLiteral(types: Types, storage: Type, value: Extract<MirConstant["
     const parsed = value.value.negativeZero ? -0 : parseFiniteNumberLiteral(value.token);
     return parsed === undefined ? null : { kind: "NumericLiteralExpression", value: parsed, suffix: "D" };
   }
-  return value.kind === "number" && value.value.denominator === 1n
-    ? integerLiteral(carrier, value.value.numerator, addressWidth)
-    : value.kind === "bigint" ? integerLiteral(carrier, value.value, addressWidth) : null;
+  const integer = value.kind === "bigint" ? value.value
+    : value.kind === "number" && value.value.denominator === 1n ? value.value.numerator : null;
+  if (integer === null) return null;
+  const term = types.terms[storage];
+  if (term?.kind === "primitive" && (term.primitive === "int128" || term.primitive === "uint128")) {
+    const word = (value: bigint): CsharpArgument => ({
+      kind: "Argument", expression: unsignedIntegerLiteral(BigInt.asUintN(64, value), "UL"),
+    });
+    return { kind: "ObjectCreationExpression", type: systemType(csharpSourcePrimitiveCsharpRender(term.primitive).name),
+      arguments: [word(integer >> 64n), word(integer)] };
+  }
+  return integerLiteral(carrier, integer, addressWidth);
 }
 
 function usesNativeLength(value: UnaryValue, types: Types): boolean {

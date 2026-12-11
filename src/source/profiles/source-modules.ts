@@ -22,6 +22,8 @@ const csharpPrimitiveAliasDeclarations = [
   sourcePrimitive("uint", "uint32", "number", false, 32),
   sourcePrimitive("long", "int64", "bigint", true, 64),
   sourcePrimitive("ulong", "uint64", "bigint", false, 64),
+  sourcePrimitive("Int128", "int128", "bigint", true, 128),
+  sourcePrimitive("UInt128", "uint128", "bigint", false, 128),
   sourcePrimitive("nint", "native-int", "number", true),
   sourcePrimitive("nuint", "native-uint", "number", false),
   sourcePrimitive("float", "float32", "number", true, 32),
