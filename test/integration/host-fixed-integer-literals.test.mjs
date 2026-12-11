@@ -93,3 +93,34 @@ test("128-bit native literal admission rejects overflows before the C# receiver"
     assert.deepEqual(result.diagnostics.map(row => row.code.rendered), [code], `${carrier}: ${expression}`);
   }
 });
+
+test("a checked bigint assertion selects only the actual lexical value", async () => {
+  const source = `
+    import type { Int128, long } from "@tsonic/csharp/types.js";
+    export const asserted = 3n as long;
+    export const asserted128 = -170141183460469231731687303715884105728n as Int128;
+    export function stored(value: long): long { return value as Int128; }
+    export function sequenced(value: long): long {
+      const result = ((value = -2n), 7n) as long;
+      return value + result;
+    }
+  `;
+  const result = await compileReflectedSource(source, ["asserted", "asserted128", "stored", "sequenced"],
+    (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.equal(runNative(artifact, `
+    long stored = Module.stored(long.MaxValue);
+    System.Console.Write(Module.asserted == 3 && Module.asserted128 == System.Int128.MinValue
+      && stored == long.MaxValue && Module.sequenced(100) == 5);
+  `), "True");
+
+  const literal = "-170141183460469231731687303715884105729n";
+  const outside = source.replace("-170141183460469231731687303715884105728n", literal);
+  const denied = await compileReflectedSource(outside, ["asserted128"],
+    () => assert.fail("an out-of-range signed bigint assertion reached the C# receiver"));
+  assert.equal(denied.kind, "refused");
+  assert.deepEqual(denied.diagnostics.map(row => [row.code.rendered, row.site.origin.start]),
+    [["TSONIC_NATIVE_STORAGE_LITERAL_INEXACT", outside.indexOf(literal)]]);
+});
