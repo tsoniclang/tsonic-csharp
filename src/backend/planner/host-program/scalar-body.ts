@@ -455,6 +455,13 @@ function operandOf(body: MirBody, types: Types, names: ScalarAccess, operand: Mi
   if (operand.kind === "place") return placeOf(body, types, names, operand.place, "read");
   const row = body.constants[operand.constant];
   if (row === undefined) return null;
+  if (row.value.kind === "native-default") {
+    const type = names.type(row.type);
+    if (type === null) return null;
+    const annotated = type.kind === "IdentifierName" || type.kind === "QualifiedName" || type.kind === "AliasQualifiedName"
+      || type.kind === "ArrayType" || type.kind === "PredefinedType" && (type.name === "string" || type.name === "object");
+    return { kind: "DefaultExpression", type, ...(annotated ? { nullForgiving: true } : {}) };
+  }
   if (row.value.kind !== "observation") return row.value.kind === "literal"
     ? renderLiteral(types, row.type, row.value.value, names.addressWidth) : null;
   const selected = names.layoutValue(row.id);
