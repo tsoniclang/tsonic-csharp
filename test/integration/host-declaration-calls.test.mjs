@@ -83,3 +83,27 @@ test("an interface call uses the selected native slot and the actual supplied re
     sealed class Other : Reader { public string read(int value) => "other"; }
   `), "first:other:17");
 });
+
+test("a void expression evaluates its actual call before returning native absence", async () => {
+  const source = `
+    import type { ulong } from "@tsonic/csharp/types.js";
+    export function complete(observe: () => boolean): ulong | undefined { return void observe(); }
+  `;
+  const artifact = await compile(source, ["complete"]);
+  assert.equal(runNative(artifact, `
+    int calls = 0;
+    System.Func<System.Func<bool>, ulong?> complete = Module.complete;
+    var failure = new System.InvalidOperationException();
+    var absent = complete(() => { calls++; return false; });
+    bool original = false;
+    try { complete(() => { calls++; throw failure; }); }
+    catch (System.InvalidOperationException actual) { original = object.ReferenceEquals(actual, failure); }
+    System.Console.Write($"{absent is null}:{original}:{calls}");
+  `, { nullable: true }), "True:True:2");
+
+  const required = source.replace("ulong | undefined", "ulong");
+  const refused = await compileReflectedSource(required, ["complete"], () => assert.fail("an absent required value reached C#"));
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(refused.diagnostics.map(row => [row.code.rendered, row.site.origin.start]),
+    [["TS2322", required.indexOf("return void")]]);
+});
