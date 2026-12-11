@@ -16,7 +16,6 @@ import type { CsharpSourceErrorName } from "../identities/source-errors.js";
 export function csharpStringTargetType(): CsharpTargetNamedTypeRef {
   const type = csharpTargetNamedType("System.String", undefined, { kind: "predefined", name: "string" }, {
     specialType: "string",
-    typeofRuntimeKind: "string",
   });
   const charType = csharpTargetNamedType(
     "System.Char",
@@ -51,7 +50,7 @@ export function csharpJsStringTargetType(): CsharpTargetNamedTypeRef {
     "Tsonic.CSharp.Js.JsString",
     undefined,
     { kind: "predefined", name: "string" },
-    { jsStringCarrier: true, typeofRuntimeKind: "string" },
+    { jsStringCarrier: true },
   );
 }
 
@@ -90,14 +89,12 @@ export function isCsharpNeverTargetType(
 
 export function csharpBooleanTargetType(): CsharpTargetNamedTypeRef {
   return csharpTargetNamedType("System.Boolean", undefined, { kind: "predefined", name: "bool" }, {
-    typeofRuntimeKind: "boolean",
     valueType: true,
   });
 }
 
 export function csharpBigIntegerTargetType(): CsharpTargetNamedTypeRef {
   return csharpTargetNamedType("System.Numerics.BigInteger", undefined, csharpQualifiedTypeRenderShape("System.Numerics", "BigInteger"), {
-    typeofRuntimeKind: "bigint",
     valueType: true,
   });
 }
@@ -105,7 +102,6 @@ export function csharpBigIntegerTargetType(): CsharpTargetNamedTypeRef {
 export function csharpExceptionTargetType(): CsharpTargetNamedTypeRef {
   return csharpTargetNamedType("System.Exception", undefined, csharpQualifiedTypeRenderShape("System", "Exception"), {
     throwable: true,
-    typeofRuntimeKind: "object",
   });
 }
 
@@ -114,7 +110,7 @@ export function csharpRuntimeErrorTargetType(name: CsharpSourceErrorName = "Erro
     `Tsonic.CSharp.Runtime.${name}`,
     undefined,
     csharpQualifiedTypeRenderShape("Tsonic.CSharp.Runtime", name),
-    { throwable: true, typeofRuntimeKind: "object", baseType: name === "Error" ? csharpExceptionTargetType() : csharpRuntimeErrorTargetType() },
+    { throwable: true, baseType: name === "Error" ? csharpExceptionTargetType() : csharpRuntimeErrorTargetType() },
   );
 }
 

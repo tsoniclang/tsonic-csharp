@@ -30,7 +30,7 @@ export function csharpAnyTargetType(): CsharpTargetNamedTypeRef {
 
 export function csharpEmptyObjectTargetType(): CsharpTargetNamedTypeRef {
   return csharpTargetNamedType("Tsonic.CSharp.Runtime.EmptyObject", undefined,
-    csharpQualifiedTypeRenderShape("Tsonic.CSharp.Runtime", "EmptyObject"), { typeofRuntimeKind: "object" });
+    csharpQualifiedTypeRenderShape("Tsonic.CSharp.Runtime", "EmptyObject"));
 }
 
 export function isCsharpEmptyObjectTargetType(type: TargetTypeRef): boolean {
@@ -58,7 +58,6 @@ export function csharpTsUnionTargetType(): TargetTypeRef {
 export function csharpTsThrownValueExceptionTargetType(): TargetTypeRef {
   return csharpTargetNamedType("Tsonic.CSharp.Runtime.TsThrownValueException", undefined, csharpQualifiedTypeRenderShape("Tsonic.CSharp.Runtime", "TsThrownValueException"), {
     throwable: true,
-    typeofRuntimeKind: "object",
   });
 }
 

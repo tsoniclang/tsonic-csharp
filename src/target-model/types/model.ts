@@ -7,7 +7,6 @@ import type {
   Type,
 } from "@tsonic/tsts";
 
-export type CsharpTypeofRuntimeKind = "string" | "number" | "boolean" | "bigint" | "symbol" | "object" | "function" | "undefined";
 
 export type CsharpSourceMemberKey =
   | { readonly kind: "property"; readonly name: string }
@@ -190,7 +189,6 @@ export type CsharpTargetNamedTypeRef = Extract<TargetTypeRef, { readonly kind: "
   readonly csharpNullableReference?: true;
   readonly csharpRender?: CsharpTargetTypeRenderShape;
   readonly csharpThrowable?: true;
-  readonly csharpTypeofRuntimeKind?: CsharpTypeofRuntimeKind;
   readonly csharpSpecialType?: "string" | "void" | "nullable";
   readonly csharpSourceDeclarationKind?: "class" | "interface" | "enum" | "struct";
   readonly csharpBaseType?: TargetTypeRef;

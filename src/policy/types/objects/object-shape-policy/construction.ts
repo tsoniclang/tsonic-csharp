@@ -69,9 +69,8 @@ export function createStructuralObjectShapeTarget(
           absorbsNullish: true,
           jsValueCarrier: true,
           jsObjectShape: true,
-          typeofRuntimeKind: "object",
         }
-      : { typeofRuntimeKind: "object", ...(contract ? { structuralContract: true } : {}) },
+      : contract ? { structuralContract: true } : undefined,
   );
 }
 
