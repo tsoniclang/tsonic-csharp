@@ -592,7 +592,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
         && !(optional && (type?.kind === "shape" || type?.kind === "declared"))) return refuse(statement.origin, value.kind);
       return assignment(destination, type.kind === "pointer" ? operand : nullForgiving(operand));
     }
-    if (embedding.conversion === "numeric" || embedding.conversion === "integer-to-float") {
+    if (embedding.conversion === "numeric" || embedding.conversion === "integer-to-float" || embedding.conversion === "exact-integer-to-float") {
       const syntax = names.type(to);
       if (source?.kind !== "primitive" || types.terms[to]?.kind !== "primitive" || syntax === null
         || syntax.kind === "PredefinedType" && (syntax.name === "nint" || syntax.name === "nuint") && names.addressWidth === null)

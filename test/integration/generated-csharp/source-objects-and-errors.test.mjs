@@ -121,21 +121,6 @@ if (selected(2) != 3 || counter.value(2) != 12) throw new System.Exception("meth
   executeCsharpConstruction(compiled, "writable-methods");
 });
 
-for (const surface of [undefined, "js"]) {
-  test(`inline structural construction retains own keys (${surface ?? "native"})`, { timeout: 300_000 }, () => {
-    executeCsharpConstruction(compileCsharpSource({ surface, sourceText: `
-function keys(value: { count: number; label: string }): string {
-  let result = "";
-  for (const key in value) result += key + ",";
-  return result;
-}
-export function run(): boolean {
-  const count = 1;
-  return keys({ label: "first", count }) === "label,count,";
-}` }), `inline-enumeration-${surface ?? "native"}`);
-  });
-}
-
 test("constant initializer storage remains native without read-time numeric casts", { timeout: 300_000 }, () => {
   const compiled = compileCsharpSource({ sourceText: `
 const total = 1;

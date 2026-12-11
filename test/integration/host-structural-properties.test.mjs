@@ -77,6 +77,37 @@ export function run(): string {
   assert.equal((artifact.text.match(/new string\[\]/gu) ?? []).length, 2);
 });
 
+for (const library of ["native", "es5"]) test(`inline structural construction retains own keys (${library})`, async () => {
+  const result = await compileReflectedSource(`
+function keys(value: { count: number; label: string }): string {
+  let result = "";
+  for (const key in value) result += key + ",";
+  return result;
+}
+export function run(): boolean {
+  const count = 1;
+  return keys({ label: "first", count }) === "label,count,";
+}`, ["run"], (program, options, target) => target.handoff(program, options), [], { library });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.kind === "source" && row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.match(artifact.text, /\(double\)/u);
+  assert.equal(runNative(artifact, "System.Console.Write(Module.run());"), "True");
+});
+
+test("object field conversion needs an exact immutable integer value, not an integer type or initializer alone", async () => {
+  for (const declaration of ["const count = 9007199254740993;", "let count = 7;"]) {
+    let handoffs = 0;
+    const result = await compileReflectedSource(`
+function read(value: { count: number }): number { return value.count; }
+export function run(): number { ${declaration} return read({count}); }
+`, ["run"], (program, options, target) => { handoffs += 1; return target.handoff(program, options); });
+    assert.equal(result.kind, "refused", declaration);
+    assert.deepEqual(result.diagnostics.map(diagnostic => diagnostic.code.rendered), ["TSONIC_CONSTRUCTION_PART_FIT"], declaration);
+    assert.equal(handoffs, 0, declaration);
+  }
+});
+
 test("a readonly structural key view observes the original object's order", async () => {
   const result = await compileReflectedSource(`
 type Item = { a: string; z: string };
