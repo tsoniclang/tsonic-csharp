@@ -778,7 +778,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     : integer !== null && signedInteger(integer.carrier) ? integerBitwiseToken(integer.operator) : null;
   const comparison = operation.kind === "boolean-operator"
     ? equalityToken(operation.operator)
-    : operation.kind === "string-operator" || operation.kind === "native-operator" && (signedInteger(operation.carrier) || operation.carrier === "float64") ||
+    : operation.kind === "string-operator" || operation.kind === "native-operator" ||
       operation.kind === "mixed-integer-comparison" && signedInteger(operation.left) && signedInteger(operation.right)
       ? numericComparisonToken(operation.operator) : null;
   const [firstType, secondType] = decision.operands;

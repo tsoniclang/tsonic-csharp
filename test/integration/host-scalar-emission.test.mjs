@@ -701,6 +701,46 @@ catch (Exception error) { Console.Write($":{canceled.IsCanceled}:{ReferenceEqual
   "True:True:False:True:True:True:True");
 });
 
+for (const library of ["native", "es5"]) test(`native async result carriers survive imported re-exports on ${library}`, async () => {
+  const imports = 'import type { long, ulong } from "@tsonic/csharp/types.js";';
+  const source = `${imports}
+import { readSigned, readUnsigned } from "./public.js";
+export async function run(): Promise<boolean> {
+  const signed: long = await readSigned();
+  const unsigned: ulong = await readUnsigned();
+  return signed === 9007199254740993n && unsigned === 18446744073709551615n;
+}
+export function greater(left:ulong, right:ulong):boolean { return left > right; }`;
+  const sources = {
+    "producer.ts": `${imports}
+export async function signed(): Promise<long> { return 9007199254740993n; }
+export async function unsigned(): Promise<ulong> { return 18446744073709551615n; }`,
+    "public.ts": 'export { signed as readSigned, unsigned as readUnsigned } from "./producer.js";',
+  };
+  const result = await compileReflectedSource(source, ["run", "greater"], emitScalarTarget, [], { library, sources });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const project = result.value.artifacts.find(row => row.kind === "project" && !row.path.includes("/"));
+  assert.ok(project);
+  const emitted = result.value.artifacts.filter(row => row.kind === "source").map(row => row.text).join("\n");
+  assert.match(emitted, /Task<long>/u);
+  assert.match(emitted, /Task<ulong>/u);
+  assert.match(emitted, /9007199254740993L/u);
+  assert.match(emitted, /18446744073709551615UL/u);
+  assert.match(emitted, /left > right/u);
+  assert.doesNotMatch(emitted, /Task<double>|Task<[^>]*BigInteger|\.Result\b|Task\.Run/u);
+
+  const root = mkdtempSync(resolve(repoRoot, ".temp/native-async-reexport-"));
+  writeReturnedArtifacts(resolve(root, "generated"), result.value.artifacts);
+  const driver = resolve(root, "driver");
+  mkdirSync(driver);
+  writeFileSync(resolve(driver, "Driver.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
+<TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+</PropertyGroup><ItemGroup><ProjectReference Include="../generated/${project.path}" /></ItemGroup></Project>`);
+  writeFileSync(resolve(driver, "Program.cs"), `System.Console.Write($"{await Module.run()}:{Module.greater(ulong.MaxValue, 0)}:{Module.greater(0, ulong.MaxValue)}");`);
+  assert.equal(execFileSync("dotnet", ["run", "--configuration", "Release", "--disable-build-servers"],
+    { cwd: driver, encoding: "utf8" }).trim(), "True:True:False");
+});
+
 test("selected string and Boolean equality and ordered string cases use their native operands", async () => {
   const source = `let reached:boolean = false;
 function later():string { reached = true; return "later"; }
