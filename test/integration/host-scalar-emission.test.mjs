@@ -5445,6 +5445,22 @@ test("a fresh native array uses the selected element carrier and refuses an inco
     [["TSONIC_ARRAY_CONSTRUCTION", invalid.lastIndexOf("[value]")]]);
 });
 
+test("a rejected array return and initializer retain their original source errors and notes", async () => {
+  const source = `import type { long } from "@tsonic/csharp/types.js";
+export function returned(flag: boolean): long[] { return [flag]; }
+export function initialized(text: string): long[] { const result: long[] = [text]; return result; }`;
+  const checked = await checkNativeSource(source);
+  assert.deepEqual(checked.diagnostics.map(row => row.code), [2322, 2322]);
+  const denied = await compileReflectedSource(source, ["returned", "initialized"],
+    () => assert.fail("Rejected source writes must not reach the native receiver."));
+  assert.equal(denied.kind, "refused");
+  assert.deepEqual(denied.diagnostics.map(row => [row.code.rendered, row.site.origin.start, row.site.origin.length]),
+    [["TS2322", source.indexOf("[flag]") + 1, "flag".length], ["TS2322", source.indexOf("[text]") + 1, "text".length]]);
+  assert.deepEqual(denied.diagnostics.map(row => row.related.map(note => note.code.number)),
+    checked.diagnostics.map(row => row.relatedInformation.map(note => note.code)));
+  assert.equal(denied.diagnostics.every(row => row.related.length !== 0), true);
+});
+
 test("a provider collection constructor consumes the actual native array without an adapter", async () => {
   const imports = 'import { List } from "@tsonic/dotnet/System.Collections.Generic.js";';
   const source = `${imports}
