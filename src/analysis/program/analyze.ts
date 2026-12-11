@@ -276,13 +276,6 @@ export function analyzeCsharpTargetProgram(
     attributeApplications,
     safetyApplications,
   });
-  if (moduleInitialization.issues.length > 0) {
-    return rejectedTargetStage(moduleInitialization.issues.map((issue) => ({
-      ...issue,
-      category: "error" as const,
-      source: "tsonic-csharp",
-    })));
-  }
   const classFactories = analyzeCsharpClassFactories(source, analysis.typeSystem.projectTypes.catalog, analysis.sourceEvidence, analysis.storage, names);
   if (classFactories.issues.length > 0) return rejectedTargetStage(classFactories.issues.map(issue => ({
     code: issue.code, category: "error" as const, source: "tsonic-csharp", sourceNode: issue.node, message: issue.message,
@@ -326,7 +319,7 @@ export function analyzeCsharpTargetProgram(
     expectedTypes: analysis.expectedTypes,
     storage: analysis.storage,
     sourceModuleConstructions: sourceModuleConstructions.index,
-    moduleInitialization: moduleInitialization.index,
+    moduleInitialization,
     ...(binaryExecutionDriver === undefined
       ? {}
       : { binaryExecutionDriver }),

@@ -5253,6 +5253,36 @@ System.Console.WriteLine($"{Module.equal(1)}:{Module.equal(0)}:{Module.huge(0)}:
   assert.equal(output, "True:False:False:True:False:True:False");
 });
 
+test("a cyclic import uses the completed Host schedule and only refuses an actual early read", async () => {
+  const entry = (returned) => `
+import { previous } from "./provider.js";
+export function inspect(value: boolean): boolean { return ${returned}; }
+export const current: boolean = previous;
+`;
+  const provider = `
+import { inspect } from "./main.js";
+export const previous: boolean = inspect(true);
+`;
+  const sources = { "provider.ts": provider };
+  const accepted = await compileReflectedSource(entry("value"), ["current", "inspect"], emitScalarTarget, [], { sources });
+  assert.equal(accepted.kind, "ok", accepted.diagnostics[0]?.message);
+  assert.equal(runNative(accepted.value.artifacts[0], `using System;
+public class Entry {
+  public static void Main() { Console.WriteLine($"{Module.current}:{Module.inspect(false)}"); }
+}`), "True:False");
+
+  const earlier = entry("current");
+  const refused = await compileReflectedSource(earlier, ["current", "inspect"], () =>
+    assert.fail("a source read before initialization must not reach the C# receiver"), [], { sources });
+  assert.equal(refused.kind, "refused");
+  assert.equal(Object.hasOwn(refused, "value"), false);
+  assert.deepEqual(refused.diagnostics.map(row => row.code.rendered), ["TSONIC_STATIC_READ_BEFORE_INITIALIZATION"]);
+  const [diagnostic] = refused.diagnostics;
+  assert.equal(diagnostic.source, "initialization");
+  assert.equal(diagnostic.site.kind, "source");
+  assert.equal(earlier.slice(diagnostic.site.origin.start, diagnostic.site.origin.start + diagnostic.site.origin.length), "current");
+});
+
 test("the C# receiver uses eager scalar dependencies in the completed Host module order", async () => {
   const program = `
 import { read } from "./values.js";

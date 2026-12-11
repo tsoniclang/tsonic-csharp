@@ -266,39 +266,6 @@ test("direct C# library translation rejects asynchronous module initialization w
   assert.deepEqual([...compiled.artifacts], []);
 });
 
-test("direct C# translation rejects runtime ES module cycles before publishing artifacts", () => {
-  const compiled = compileCsharpSource({
-    sourceText: `
-      import type { int } from "@tsonic/csharp/types.js";
-      import { valueB } from "./b.js";
-      export function valueA(): int { return valueB() + 1; }
-    `,
-    files: {
-      "b.ts": `
-        import type { int } from "@tsonic/csharp/types.js";
-        import { valueA } from "./index.js";
-        export function valueB(): int { return valueA() + 1; }
-      `,
-    },
-  });
-
-  assert.equal(compiled.sourceDiagnosticsText, "");
-  assert.deepEqual(compiled.extensionDiagnostics, []);
-  assert.deepEqual(compiled.targetDiagnostics, [{
-    code: "CSHARP_UNSUPPORTED_RUNTIME_MODULE_CYCLE",
-    category: "error",
-    source: "tsonic-csharp",
-    message:
-      "Runtime ES module dependency cycle 'index.ts -> b.ts -> index.ts' cannot be lowered to C# module initialization without finalized live-binding and TDZ support.",
-    evidence: [
-      "TSTS selected a runtime project-source import/export dependency cycle.",
-      "C# emission must fail closed rather than reading uninitialized default target values.",
-      "Implement provider-backed ESM live bindings/TDZ facts before enabling cyclic runtime module graphs.",
-    ],
-  }]);
-  assert.deepEqual([...compiled.artifacts], []);
-});
-
 function cleanCompile(options) {
   const compiled = compileCsharpSource(options);
   assert.equal(compiled.sourceDiagnosticsText, "");

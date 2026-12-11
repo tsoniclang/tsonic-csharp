@@ -222,10 +222,7 @@ export function materializeObjectShapeDeclarations(
 export function planCsharpObjectShapeSourceFile(
   input: CsharpPlanningContext,
   diagnostics: TargetDiagnostic[],
-): {
-  readonly source: CsharpOutputSourceFile;
-  readonly requiresUnsafe: boolean;
-} | undefined {
+): CsharpOutputSourceFile | undefined {
   const declarations = materializeObjectShapeDeclarations(input, diagnostics);
   if (declarations.length === 0) {
     return undefined;
@@ -243,13 +240,7 @@ export function planCsharpObjectShapeSourceFile(
     unit,
     input.program.configuration.languageDialect,
   );
-  return {
-    source: {
-      path: "generated/TsonicObjectShapes.cs",
-      unit: finalized.unit,
-    },
-    requiresUnsafe: finalized.requiresUnsafe,
-  };
+  return { path: "generated/TsonicObjectShapes.cs", unit: finalized };
 }
 
 function renderObjectShapeDeclaration(

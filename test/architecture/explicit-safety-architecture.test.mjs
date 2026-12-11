@@ -17,18 +17,18 @@ test("explicit safety reaches the planner through target-owned policy only", () 
   );
 });
 
-test("C# unsafe permission uses typed syntax traversal", () => {
-  const permission = product("src/backend/planner/safety/unsafe-requires.ts");
+test("C# places unsafe syntax without performing a project-permission scan", () => {
+  const unit = product("src/backend/planner/program/compilation-unit.ts");
   const members = product("src/backend/planner/safety/unsafe-members.ts");
   const expressions = product("src/backend/planner/safety/unsafe-expressions.ts");
+  const statements = product("src/backend/planner/safety/unsafe-statements.ts");
 
-  assert.match(permission, /memberRequiresUnsafePermission/u);
+  assert.match(unit, /applyCsharpLanguageRequiredUnsafeContexts/u);
+  assert.doesNotMatch(`${unit}\n${members}\n${expressions}\n${statements}`, /RequiresUnsafePermission|compilationUnitRequiresUnsafe|CsharpUnsafeScanMode/u);
+  assert.equal(existsSync(new URL("../../src/backend/planner/safety/unsafe-requires.ts", import.meta.url)), false);
   assert.match(members, /switch \(member\.kind\)/u);
   assert.match(expressions, /switch \(expression\.kind\)/u);
-  assert.doesNotMatch(
-    permission,
-    /Object\.(?:values|entries|keys)|WeakSet|Record<string, unknown>|\bunknown\b/u,
-  );
+  assert.match(statements, /switch \(statement\.kind\)/u);
 });
 
 test("C# never restores compilation-wide or containing-type unsafe inference", () => {

@@ -75,7 +75,6 @@ export interface PlannedCsharpSourceFile {
   readonly fileName: string;
   readonly moduleClassName: string;
   readonly unit: CsharpCompilationUnit;
-  readonly requiresUnsafe: boolean;
   readonly hasModuleInitializer: boolean;
   readonly asyncModuleInitializer: boolean;
 }
@@ -340,8 +339,7 @@ export function planSourceFile(
   return {
     fileName,
     moduleClassName,
-    unit: finalized.unit,
-    requiresUnsafe: finalized.requiresUnsafe,
+    unit: finalized,
     hasModuleInitializer,
     asyncModuleInitializer,
   };

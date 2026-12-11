@@ -8,7 +8,7 @@ import type {
 } from "../../target-ast/roslyn/index.js";
 import {
   csharpTypeRequiresUnsafe,
-} from "../types/target-types.js";
+} from "../types/target-type-unsafe.js";
 
 export function typeParametersRequireUnsafe(typeParameters: readonly CsharpTypeParameter[] | undefined): boolean {
   return (typeParameters ?? []).some((typeParameter) => (typeParameter.constraints ?? []).some(genericConstraintRequiresUnsafe));

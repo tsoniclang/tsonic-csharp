@@ -1,4 +1,4 @@
-import { relative, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { Node, SourceFile } from "@tsonic/tsts";
 import type { TargetSourceProgram } from "@tsonic/target-api/source";
 import {
@@ -24,9 +24,7 @@ import type {
   CsharpSafetyApplicationFactIndex,
 } from "../safety/application-index.js";
 import type {
-  CsharpModuleInitializationAnalysis,
   CsharpModuleInitializationIndex,
-  CsharpModuleInitializationIssue,
 } from "./model.js";
 
 interface CsharpModuleInitializationAnalysisInput {
@@ -47,7 +45,7 @@ interface ModuleInitializationEntry {
 
 export function analyzeCsharpModuleInitialization(
   input: CsharpModuleInitializationAnalysisInput,
-): CsharpModuleInitializationAnalysis {
+): CsharpModuleInitializationIndex {
   const entries = new Map<string, ModuleInitializationEntry>();
   const directCallables = new WeakMap<Node, "public" | "internal">();
   for (const sourceFile of input.sourceFiles) {
@@ -73,7 +71,6 @@ export function analyzeCsharpModuleInitialization(
       directRuntimeEffects: sourceFileHasDirectRuntimeEffects(sourceFile, input),
     }));
   }
-  const issues = diagnoseRuntimeModuleCycles(input, entries);
   const requiredByFile = new Map<string, boolean>();
   const asyncByFile = new Map<string, boolean>();
   for (const fileName of entries.keys()) {
@@ -107,10 +104,7 @@ export function analyzeCsharpModuleInitialization(
       return directCallables.get(declaration);
     },
   });
-  return Object.freeze({
-    index,
-    issues: Object.freeze(issues),
-  });
+  return index;
 }
 
 function sourceFileHasDirectRuntimeEffects(
@@ -240,107 +234,6 @@ function moduleRequiresAsyncInitialization(
   return async;
 }
 
-function diagnoseRuntimeModuleCycles(
-  input: CsharpModuleInitializationAnalysisInput,
-  entries: ReadonlyMap<string, ModuleInitializationEntry>,
-): CsharpModuleInitializationIssue[] {
-  const issues: CsharpModuleInitializationIssue[] = [];
-  const visiting = new Set<string>();
-  const visited = new Set<string>();
-  const stack: string[] = [];
-  const reportedCycles = new Set<string>();
-  for (const fileName of entries.keys()) {
-    visitModule(
-      fileName,
-      input,
-      entries,
-      visiting,
-      visited,
-      stack,
-      reportedCycles,
-      issues,
-    );
-  }
-  return issues;
-}
-
-function visitModule(
-  fileName: string,
-  input: CsharpModuleInitializationAnalysisInput,
-  entries: ReadonlyMap<string, ModuleInitializationEntry>,
-  visiting: Set<string>,
-  visited: Set<string>,
-  stack: string[],
-  reportedCycles: Set<string>,
-  issues: CsharpModuleInitializationIssue[],
-): void {
-  if (visited.has(fileName)) {
-    return;
-  }
-  const activeIndex = stack.indexOf(fileName);
-  if (activeIndex >= 0) {
-    reportRuntimeModuleCycle(
-      input,
-      stack.slice(activeIndex),
-      fileName,
-      reportedCycles,
-      issues,
-    );
-    return;
-  }
-  if (visiting.has(fileName)) {
-    return;
-  }
-  const entry = entries.get(fileName);
-  if (entry === undefined) {
-    return;
-  }
-  visiting.add(fileName);
-  stack.push(fileName);
-  for (const dependency of entry.dependencies) {
-    visitModule(
-      normalizedFileName(input, dependency),
-      input,
-      entries,
-      visiting,
-      visited,
-      stack,
-      reportedCycles,
-      issues,
-    );
-  }
-  stack.pop();
-  visiting.delete(fileName);
-  visited.add(fileName);
-}
-
-function reportRuntimeModuleCycle(
-  input: CsharpModuleInitializationAnalysisInput,
-  cycle: readonly string[],
-  closingFileName: string,
-  reportedCycles: Set<string>,
-  issues: CsharpModuleInitializationIssue[],
-): void {
-  const canonicalKey = [...new Set(cycle)].sort().join("\0");
-  if (reportedCycles.has(canonicalKey)) {
-    return;
-  }
-  reportedCycles.add(canonicalKey);
-  const cycleText = [...cycle, closingFileName]
-    .map((fileName) => projectRelativeFileName(input.projectRoot, fileName))
-    .join(" -> ");
-  issues.push(Object.freeze({
-    code: "CSHARP_UNSUPPORTED_RUNTIME_MODULE_CYCLE",
-    message:
-      `Runtime ES module dependency cycle '${cycleText}' cannot be lowered to C# module initialization without finalized live-binding and TDZ support.`,
-    evidence: Object.freeze([
-      "TSTS selected a runtime project-source import/export dependency cycle.",
-      "C# emission must fail closed rather than reading uninitialized default target values.",
-      "Implement provider-backed ESM live bindings/TDZ facts before enabling cyclic runtime module graphs.",
-    ]),
-  }));
-}
-
 function normalizedFileName(
   input: CsharpModuleInitializationAnalysisInput,
   sourceFile: SourceFile,
@@ -350,16 +243,6 @@ function normalizedFileName(
 
 function normalizedPath(path: string): string {
   return path.split("\\").join("/");
-}
-
-function projectRelativeFileName(projectRoot: string, fileName: string): string {
-  const normalizedProjectRoot = normalizedPath(resolve(projectRoot));
-  const normalizedFileName = normalizedPath(resolve(fileName));
-  const relativeName = normalizedPath(relative(normalizedProjectRoot, normalizedFileName));
-  return relativeName.length > 0 && relativeName !== "." &&
-      !relativeName.startsWith("../") && relativeName !== ".."
-    ? relativeName
-    : normalizedFileName;
 }
 
 const emptySourceFiles: readonly SourceFile[] = Object.freeze([]);

@@ -8,12 +8,10 @@ import type {
 } from "../../target-ast/roslyn/index.js";
 import {
   csharpTypeRequiresUnsafe,
-} from "../types/target-types.js";
+} from "../types/target-type-unsafe.js";
 import {
   expressionRequiresUnsafe,
-  expressionRequiresUnsafePermission,
   optionalExpressionRequiresUnsafe,
-  optionalExpressionRequiresUnsafePermission,
 } from "./unsafe-expressions.js";
 import {
   optionalTypeRequiresUnsafe,
@@ -25,166 +23,118 @@ export function optionalBlockRequiresUnsafe(block: CsharpBlock | undefined): boo
 
 export function blockRequiresUnsafe(block: CsharpBlock): boolean {
   return block.statements.some((statement) =>
-    statementContainsUnsafe(statement, "context")
+    statementRequiresUnsafe(statement)
   );
 }
 
-export function blockRequiresUnsafePermission(block: CsharpBlock): boolean {
-  return block.statements.some((statement) =>
-    statementContainsUnsafe(statement, "permission")
-  );
-}
-
-type CsharpUnsafeScanMode = "context" | "permission";
-
-function statementContainsUnsafe(
+function statementRequiresUnsafe(
   statement: CsharpStatement,
-  mode: CsharpUnsafeScanMode,
 ): boolean {
   switch (statement.kind) {
     case "ReturnStatement":
-      return optionalExpressionContainsUnsafe(statement.expression, mode);
+      return optionalExpressionContainsUnsafe(statement.expression);
     case "YieldReturnStatement":
-      return expressionContainsUnsafe(statement.expression, mode);
+      return expressionContainsUnsafe(statement.expression);
     case "YieldBreakStatement":
       return false;
     case "ExpressionStatement":
-      return expressionContainsUnsafe(statement.expression, mode);
+      return expressionContainsUnsafe(statement.expression);
     case "LocalDeclarationStatement":
-      return (mode === "context" && csharpTypeRequiresUnsafe(statement.type)) ||
-        optionalExpressionContainsUnsafe(statement.initializer, mode);
+      return csharpTypeRequiresUnsafe(statement.type) ||
+        optionalExpressionContainsUnsafe(statement.initializer);
     case "Block":
-      return blockContainsUnsafe(statement.body, mode);
+      return blockRequiresUnsafe(statement.body);
     case "UnsafeStatement":
-      return mode === "permission";
+      return false;
     case "ThrowStatement":
-      return optionalExpressionContainsUnsafe(statement.expression, mode);
+      return optionalExpressionContainsUnsafe(statement.expression);
     case "LabeledStatement":
-      return statementContainsUnsafe(statement.statement, mode);
+      return statementRequiresUnsafe(statement.statement);
     case "SwitchStatement":
-      return expressionContainsUnsafe(statement.expression, mode) ||
+      return expressionContainsUnsafe(statement.expression) ||
         statement.sections.some((section) =>
-          switchSectionContainsUnsafe(section, mode)
+          switchSectionContainsUnsafe(section)
         );
     case "TryStatement":
-      return blockContainsUnsafe(statement.tryBody, mode) ||
-        optionalCatchContainsUnsafe(statement.catchClause, mode) ||
-        optionalBlockContainsUnsafe(statement.finallyBody, mode);
+      return blockRequiresUnsafe(statement.tryBody) ||
+        optionalCatchContainsUnsafe(statement.catchClause) ||
+        optionalBlockRequiresUnsafe(statement.finallyBody);
     case "ForEachStatement":
-      return (mode === "context" && csharpTypeRequiresUnsafe(
-        statement.itemType,
-      )) || expressionContainsUnsafe(statement.collection, mode) ||
-        blockContainsUnsafe(statement.body, mode);
+      return csharpTypeRequiresUnsafe(statement.itemType) || expressionContainsUnsafe(statement.collection) ||
+        blockRequiresUnsafe(statement.body);
     case "LocalFunctionStatement":
-      return (mode === "context" && (
-        csharpTypeRequiresUnsafe(statement.returnType) ||
-        statement.parameters.some((parameter) =>
-          csharpTypeRequiresUnsafe(parameter.type)
-        )
-      )) || blockContainsUnsafe(statement.body, mode);
+      return csharpTypeRequiresUnsafe(statement.returnType) ||
+        statement.parameters.some(parameter => csharpTypeRequiresUnsafe(parameter.type)) || blockRequiresUnsafe(statement.body);
     case "IfStatement":
-      return expressionContainsUnsafe(statement.condition, mode) ||
-        blockContainsUnsafe(statement.thenBody, mode) ||
-        optionalBlockContainsUnsafe(statement.elseBody, mode);
+      return expressionContainsUnsafe(statement.condition) ||
+        blockRequiresUnsafe(statement.thenBody) ||
+        optionalBlockRequiresUnsafe(statement.elseBody);
     case "WhileStatement":
-      return expressionContainsUnsafe(statement.condition, mode) ||
-        blockContainsUnsafe(statement.body, mode);
+      return expressionContainsUnsafe(statement.condition) ||
+        blockRequiresUnsafe(statement.body);
     case "DoStatement":
-      return blockContainsUnsafe(statement.body, mode) ||
-        expressionContainsUnsafe(statement.condition, mode);
+      return blockRequiresUnsafe(statement.body) ||
+        expressionContainsUnsafe(statement.condition);
     case "ForStatement":
-      return optionalForInitializerContainsUnsafe(statement.initializer, mode) ||
-        optionalExpressionContainsUnsafe(statement.condition, mode) ||
-        (statement.incrementors ?? []).some(expression => expressionContainsUnsafe(expression, mode)) ||
-        blockContainsUnsafe(statement.body, mode);
+      return optionalForInitializerContainsUnsafe(statement.initializer) ||
+        optionalExpressionContainsUnsafe(statement.condition) ||
+        (statement.incrementors ?? []).some(expression => expressionContainsUnsafe(expression)) ||
+        blockRequiresUnsafe(statement.body);
     case "GotoSwitchStatement":
-      return switchLabelContainsUnsafe(statement.label, mode);
+      return switchLabelContainsUnsafe(statement.label);
     case "BreakStatement":
     case "ContinueStatement":
     case "GotoStatement":
+    case "EmptyStatement":
       return false;
   }
 }
 
-function blockContainsUnsafe(
-  block: CsharpBlock,
-  mode: CsharpUnsafeScanMode,
-): boolean {
-  return mode === "context"
-    ? blockRequiresUnsafe(block)
-    : blockRequiresUnsafePermission(block);
-}
-
-function optionalBlockContainsUnsafe(
-  block: CsharpBlock | undefined,
-  mode: CsharpUnsafeScanMode,
-): boolean {
-  return block !== undefined && blockContainsUnsafe(block, mode);
-}
-
 function expressionContainsUnsafe(
   expression: Parameters<typeof expressionRequiresUnsafe>[0],
-  mode: CsharpUnsafeScanMode,
 ): boolean {
-  return mode === "context"
-    ? expressionRequiresUnsafe(expression, blockRequiresUnsafe)
-    : expressionRequiresUnsafePermission(
-        expression,
-        blockRequiresUnsafePermission,
-      );
+  return expressionRequiresUnsafe(expression, blockRequiresUnsafe);
 }
 
 function optionalExpressionContainsUnsafe(
   expression: Parameters<typeof optionalExpressionRequiresUnsafe>[0],
-  mode: CsharpUnsafeScanMode,
 ): boolean {
-  return mode === "context"
-    ? optionalExpressionRequiresUnsafe(expression, blockRequiresUnsafe)
-    : optionalExpressionRequiresUnsafePermission(
-        expression,
-        blockRequiresUnsafePermission,
-      );
+  return optionalExpressionRequiresUnsafe(expression, blockRequiresUnsafe);
 }
 
 function switchSectionContainsUnsafe(
   section: CsharpSwitchSection,
-  mode: CsharpUnsafeScanMode,
 ): boolean {
-  return switchLabelContainsUnsafe(section.label, mode) ||
+  return switchLabelContainsUnsafe(section.label) ||
     section.statements.some((statement) =>
-      statementContainsUnsafe(statement, mode)
+      statementRequiresUnsafe(statement)
     );
 }
 
 function switchLabelContainsUnsafe(
   label: CsharpSwitchLabel,
-  mode: CsharpUnsafeScanMode,
 ): boolean {
   return label.kind === "CaseSwitchLabel" &&
-    expressionContainsUnsafe(label.expression, mode);
+    expressionContainsUnsafe(label.expression);
 }
 
 function optionalCatchContainsUnsafe(
   catchClause: CsharpCatchClause | undefined,
-  mode: CsharpUnsafeScanMode,
 ): boolean {
   return catchClause !== undefined &&
-    ((mode === "context" && optionalTypeRequiresUnsafe(
-      catchClause.variableType,
-    )) || blockContainsUnsafe(catchClause.body, mode));
+    (optionalTypeRequiresUnsafe(catchClause.variableType) || blockRequiresUnsafe(catchClause.body));
 }
 
 function optionalForInitializerContainsUnsafe(
   initializer: CsharpForInitializer | undefined,
-  mode: CsharpUnsafeScanMode,
 ): boolean {
   if (initializer === undefined) {
     return false;
   }
   return initializer.kind === "Expression"
-    ? expressionContainsUnsafe(initializer.expression, mode)
+    ? expressionContainsUnsafe(initializer.expression)
     : initializer.locals.some((local) =>
-      (mode === "context" && csharpTypeRequiresUnsafe(local.type)) ||
-        optionalExpressionContainsUnsafe(local.initializer, mode)
+      csharpTypeRequiresUnsafe(local.type) ||
+        optionalExpressionContainsUnsafe(local.initializer)
     );
 }

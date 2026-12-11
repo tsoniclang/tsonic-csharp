@@ -1,6 +1,2 @@
 export { analyzeCsharpModuleInitialization } from "./analyze.js";
-export type {
-  CsharpModuleInitializationAnalysis,
-  CsharpModuleInitializationIndex,
-  CsharpModuleInitializationIssue,
-} from "./model.js";
+export type { CsharpModuleInitializationIndex } from "./model.js";

@@ -7,7 +7,7 @@ import { finalizeCsharpCompilationUnit } from "../program/compilation-unit.js";
 import { readNamespace } from "../project/project-artifacts.js";
 
 export function planCsharpSourceUnionFile(input: CsharpPlanningContext):
-  { readonly source: CsharpOutputSourceFile; readonly requiresUnsafe: boolean } | undefined {
+  CsharpOutputSourceFile | undefined {
   const declarations: CsharpStructDeclaration[] = [];
   for (const definition of input.program.typeDefinitions.sourceUnions()) {
     const parameters = definition.carrier.typeArguments ?? [];
@@ -81,5 +81,5 @@ export function planCsharpSourceUnionFile(input: CsharpPlanningContext):
   const finalized = finalizeCsharpCompilationUnit({ kind: "CompilationUnit", usings: [],
     members: [{ kind: "NamespaceDeclaration", name: readNamespace(input), members: declarations }],
   }, input.program.configuration.languageDialect);
-  return { source: { path: "generated/TsonicSourceUnions.cs", unit: finalized.unit }, requiresUnsafe: finalized.requiresUnsafe };
+  return { path: "generated/TsonicSourceUnions.cs", unit: finalized };
 }
