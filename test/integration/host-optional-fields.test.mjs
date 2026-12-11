@@ -54,3 +54,43 @@ test("a readonly optional field keeps its original outside-constructor diagnosti
   assert.deepEqual(refused.diagnostics.map(row => [row.code.rendered, row.site.origin.start, row.site.origin.length]),
     [["TS2540", invalid.indexOf("original = value", invalid.indexOf("export function clear")), "original".length]]);
 });
+
+for (const library of ["native", "es5"]) test(`fresh class fields retain native absence through placement and stores on ${library}`, async () => {
+  const source = `
+export class Holder { value?: string; explicit: string | undefined; }
+export function placed(): string | undefined { const holder = new Holder(); return holder.value; }
+export function direct(): string | undefined { return new Holder().explicit; }
+export function choose(write: boolean, value: string): string | undefined {
+  const holder = new Holder();
+  if (write) holder.value = value;
+  return holder.value;
+}
+function create(update: (holder: Holder) => void): Holder {
+  const holder = new Holder();
+  update(holder);
+  return holder;
+}
+export function opened(update: (holder: Holder) => void): string | undefined {
+  const holder = create(update);
+  return holder.value;
+}`;
+  const compiled = await compileReflectedSource(source, ["Holder", "placed", "direct", "choose", "opened"], emit, [], { library });
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const artifact = compiled.value.artifacts.find(row => row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.match(artifact.text, /public string\? value;/u);
+  assert.match(artifact.text, /public string\? @explicit;/u);
+  assert.doesNotMatch(artifact.text, /\.(?:value|@explicit) = (?:null|default)\b/u);
+  assert.equal(runNative(artifact, `
+    var value = new string(new[] { 's', 'a', 'v', 'e', 'd' });
+    System.Console.Write($"{Module.placed() is null}:{Module.direct() is null}:{Module.choose(false, value) is null}:" +
+      $"{object.ReferenceEquals(Module.choose(true, value), value)}:{Module.opened(holder => {}) is null}:" +
+      $"{object.ReferenceEquals(Module.opened(holder => holder.value = value), value)}");`, { nullable: true }), "True:True:True:True:True:True");
+
+  const required = `export class Holder { value: string; }
+    export function read(): string { const holder = new Holder(); return holder.value; }`;
+  const refused = await compileReflectedSource(required, ["Holder", "read"], () => assert.fail("uninitialized required storage reached C#"), [], { library });
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(refused.diagnostics.map(row => [row.code.rendered, required.slice(row.site.origin.start, row.site.origin.start + row.site.origin.length)]),
+    [["TSONIC_READ_BEFORE_INITIALIZATION", "holder.value"]]);
+});
