@@ -2653,6 +2653,63 @@ sealed class Item(Input input) : Payload {
   assert.deepEqual(unsafe.diagnostics.map(row => row.code.rendered), ["TS18048"]);
 });
 
+test("an optional physical field uses one saved receiver and the original native field", async () => {
+  const source = `
+    import type { int } from "@tsonic/csharp/types.js";
+    class Payload { constructor(public value:int) {} }
+    class Holder { constructor(public payload:Payload|undefined) {} }
+    class Derived extends Payload { constructor(value:int) { super(value); } }
+    let calls:int = 0;
+    let fallbacks:int = 0;
+    function remember(value:Payload|undefined):Payload|undefined { calls = calls + 1; return value; }
+    function fallback():int { fallbacks = fallbacks + 1; return 9; }
+    export function direct(value:Payload|undefined):int { return value?.value ?? fallback(); }
+    export function fromCall(value:Payload|undefined):int { return remember(value)?.value ?? fallback(); }
+    export function fromField(holder:Holder):int { return holder.payload?.value ?? fallback(); }
+    export function inherited(value:Derived|undefined):int { return value?.value ?? fallback(); }
+    export function counts():int { return calls * 10 + fallbacks; }
+    export function fromSource(value:Payload|undefined):int { return direct(value); }
+  `;
+  const reads = ["direct", "fromCall", "fromField", "inherited"];
+  const result = await compileReflectedSource(source, [...reads, "counts", "fromSource"], (program, options, target) => {
+    const bodies = program.modules.flatMap(module => module.bodies);
+    for (const name of reads) {
+      const owner = program.index.initialization.external.find(row => row.name === name).definitions[0];
+      const entry = bodies.find(row => row.kind === "selected" && row.tir.owner === owner);
+      assert.ok(entry, name);
+      const { places, blocks } = entry.mir;
+      const field = places.find(place => place.base.kind === "place" && place.base.projection.kind === "field"
+        && places[place.base.place].base.kind === "checked");
+      assert.ok(field, name);
+      const view = places[field.base.place];
+      const guard = blocks.find(block => block.terminator.kind === "absence-test" && block.terminator.operand.kind === "place"
+        && block.terminator.operand.place === view.base.place)?.terminator;
+      assert.ok(guard, name);
+      const readsField = block => block.statements.some(statement => statement.kind === "assign"
+        && (statement.value.kind === "use" || statement.value.kind === "convert")
+        && statement.value.operand.kind === "place" && statement.value.operand.place === field.id);
+      assert.equal(readsField(blocks[guard.present]), true, name);
+      assert.equal(readsField(blocks[guard.absent]), false, name);
+      assert.equal(blocks.some(block => block.terminator.kind === "check"), false, name);
+    }
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var zero = new Payload(0);
+System.Console.Write($"{Module.direct(zero)}:{Module.direct(null)}|");
+System.Console.Write($"{Module.fromCall(zero)}:{Module.fromCall(null)}|");
+System.Console.Write($"{Module.fromField(new Holder(new Payload(4)))}:{Module.fromField(new Holder(null))}|");
+System.Console.Write($"{Module.inherited(new Derived(8))}:{Module.inherited(null)}|");
+System.Console.Write($"{Module.fromSource(null)}:{Module.counts()}");
+`, { nullable: true }), "0:9|0:9|4:9|8:9|9:25");
+
+  const refused = await compileReflectedSource(source.replace("return value?.value", "return value.value"), ["direct"], () =>
+    assert.fail("an unguarded optional field must not reach the native receiver"));
+  assert.deepEqual(refused.diagnostics.map(row => row.code.rendered), ["TS18048"]);
+});
+
 test("a derived interface accesses the property declared by its native base interface", async () => {
   const result = await compileReflectedSource(`
     interface BaseSlot { value:boolean; }
