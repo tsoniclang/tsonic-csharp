@@ -12,7 +12,7 @@ import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { sameCsharpType } from "../types/csharp-type-equality.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
-import { planNativeFieldInitializer, planScalarBody, scalarType } from "./scalar-body.js";
+import { isManagedReferenceStorage, planNativeFieldInitializer, planScalarBody, scalarType } from "./scalar-body.js";
 import type { NativeFieldInitializer, NativeJoinedPlacement, ScalarBodyNames, ScalarBodyPlan } from "./scalar-body.js";
 import { authoredConstruction, constructorSignatureFailure, inheritedConstructorParameters } from "./authored-construction.js";
 import { authoredProperty, exposedNominals, implementInterfaceFields, interfaceDeclaration, interfaceLineage, prepareAuthoredNominals } from "./authored-class.js";
@@ -434,7 +434,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     candidates.set(identity, entries);
   }
 
-  const definitions = new Map<Definition, { readonly name: string; readonly storage: Body["mir"]["result"]; readonly type: CsharpTypeNode }>();
+  const nativeStaticOutputs = new Set(index.nativeStaticOutputs);
+  const definitions = new Map<Definition, { readonly name: string; readonly storage: Body["mir"]["result"]; readonly type: CsharpTypeNode;
+    readonly nativeOutput: boolean }>();
   for (const body of ready.values()) {
     for (const place of body.mir.places) {
       if (place.base.kind !== "static") continue;
@@ -448,7 +450,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       const type = tasks.type(place.storage);
       if (type === null || type.kind === "PredefinedType" && type.name === "void")
         return rejected({ kind: "unsupported", operation: "scalar static storage", origin: place.origin });
-      definitions.set(declaration, { name: available("field", used), storage: place.storage, type });
+      const nativeOutput = nativeStaticOutputs.has(declaration)
+        && isManagedReferenceStorage(index.types.terms[place.storage], type, nominalHolding);
+      definitions.set(declaration, { name: available("field", used), storage: place.storage, type, nativeOutput });
     }
   }
 
@@ -699,19 +703,18 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   }
   if (!startsEntry) return declined("selected scalar entry-module initialization");
   for (const field of definitions.values()) {
-    const term = index.types.terms[field.storage];
-    const reference = field.type.kind === "ArrayType" || field.type.kind === "PredefinedType" && field.type.name === "string"
-      || term?.kind === "callable" || term?.kind === "declared" && nominalHolding(term) === "by-reference";
+    const reference = !field.nativeOutput && isManagedReferenceStorage(index.types.terms[field.storage], field.type, nominalHolding);
     members.push({
       kind: "FieldDeclaration", name: field.name,
       modifiers: csharpTypeRequiresUnsafe(field.type) ? ["internal", "static", "unsafe"] : ["internal", "static"],
-      type: field.type,
+      type: field.nativeOutput ? { kind: "NullableType", inner: field.type } : field.type,
       ...(reference ? { initializer: { kind: "DefaultExpression", type: field.type, nullForgiving: true } } : {}),
     });
   }
   if (exposedStorage.length !== 0) {
     const requested = new Set(exposedStorage.map(entry => entry.definition));
-    const headers = new Map<Definition, { readonly reassignable: boolean; readonly storage: Body["mir"]["result"]; readonly origin: Origin }>();
+    const headers = new Map<Definition, { readonly reassignable: boolean; readonly inferred: boolean;
+      readonly storage: Body["mir"]["result"]; readonly origin: Origin }>();
     for (const module of program.modules) {
       if (module.tree.kind !== "ready-root") continue;
       for (const statement of module.tree.root.statements.nodes) {
@@ -721,7 +724,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         for (const declaration of list.declarations.nodes) {
           const binding = declaration.tsonic;
           if (!("declaration" in binding) || binding.declaration.kind !== "definition" || !requested.has(binding.declaration.definition)) continue;
-          headers.set(binding.declaration.definition, { reassignable: !list.flags.includes("Const"), storage: binding.storage, origin: declaration.origin });
+          headers.set(binding.declaration.definition, { reassignable: !list.flags.includes("Const"), inferred: declaration.type === null,
+            storage: binding.storage, origin: declaration.origin });
         }
       }
     }
@@ -732,7 +736,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         return declined("original selected static export cell", header?.origin);
       const location = member(field.name);
       holderOf(module).members.push({
-        kind: "PropertyDeclaration", name, type: field.type,
+        kind: "PropertyDeclaration", name, type: field.nativeOutput && header.inferred ? { kind: "NullableType", inner: field.type } : field.type,
         modifiers: csharpTypeRequiresUnsafe(field.type) ? ["public", "static", "unsafe"] : ["public", "static"],
         getter: { kind: "Block", statements: [{ kind: "ReturnStatement", expression: location }] },
         ...(header.reassignable ? { setterModifiers: ["internal"], setter: { kind: "Block", statements: [{

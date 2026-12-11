@@ -84,6 +84,12 @@ export interface ScalarBodyNames {
     receiver: CsharpExpression | null) => CsharpExpression | null;
 }
 
+export function isManagedReferenceStorage(term: Types["terms"][number] | undefined, type: CsharpTypeNode,
+  nominalHolding: ScalarBodyNames["nominalHolding"]): boolean {
+  return type.kind !== "NullableType" && (type.kind === "ArrayType" || type.kind === "PredefinedType" && type.name === "string"
+    || term?.kind === "callable" || term?.kind === "declared" && nominalHolding(term) === "by-reference");
+}
+
 type ScalarAccess = ScalarBodyNames & {
   readonly allocateObject: (local: MirLocal, storage: Type, receiver: MirPlace["id"], at: MirBlock["terminator"]["tir"]) => CsharpTypeNode | null;
   readonly initializationField: (receiver: MirPlace["id"], declaration: DeclaredType["definition"]) => string | null;
@@ -1514,7 +1520,9 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
   if (carrier === null || (asynchronous && !placedAsync ? names.taskCompletion(declaredResult) : declaredResult) !== body.result
     || constructor && (carrier.kind !== "PredefinedType" || carrier.name !== "void"))
     return refuse(header.origin, "scalar return type");
-  const result = asyncModule ? nativeTaskType(carrier) : carrier;
+  const nullableResult = selected.inferredResultMayBeAbsent === true
+    && isManagedReferenceStorage(types.terms[declaredResult], carrier, names.nominalHolding);
+  const result: CsharpTypeNode = asyncModule ? nativeTaskType(carrier) : nullableResult ? { kind: "NullableType", inner: carrier } : carrier;
   const formals = new Map<number, CsharpParameter>();
   const captures: (CsharpParameter | undefined)[] = [];
   let joinedLocations: Map<MirLocal["id"], CsharpExpression> | null = null;
@@ -1556,7 +1564,9 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
     } else if (local.role.kind === "returned-location") {
       if (!isReturnedLocationLocal(local)) return refuse(local.origin, "managed result location mode");
     } else if (local.mode === "local") {
-      variables.push({ kind: "LocalDeclarationStatement", name: selectedLocalName(local.id), type });
+      const nullable = nullableResult && local.storage === declaredResult && (local.role.kind === "temporary" || local.role.kind === "return");
+      variables.push({ kind: "LocalDeclarationStatement", name: selectedLocalName(local.id),
+        type: nullable ? { kind: "NullableType", inner: type } : type });
     } else return refuse(local.origin, "scalar local passing mode");
   }
   if ((receiver === null) !== (names.receiver === null)) return refuse(header.origin, "authored class receiver");
@@ -1659,9 +1669,8 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
         const base = body.places[argument.place]?.base;
         const local = base?.kind === "local" ? body.locals[base.local] : undefined;
         if (local?.mode !== "local") continue;
-        const term = types.terms[local.storage];
-        if (term?.kind === "string" || term?.kind === "array" || term?.kind === "callable"
-          || term?.kind === "declared" && names.nominalHolding(term) === "by-reference")
+        const type = names.type(local.storage);
+        if (type !== null && isManagedReferenceStorage(types.terms[local.storage], type, names.nominalHolding))
           (nullableOutputs ??= new Set()).add(selectedLocalName(local.id));
       }
     }
