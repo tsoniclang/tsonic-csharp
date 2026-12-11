@@ -720,7 +720,7 @@ export function count(): int { return executions; }`;
   const result = await compileReflectedSource(source, ["run", "count"], emitScalarTarget);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
-  assert.equal((artifact.text.match(/\{\s*var ignoredTask\d+ = [^;]+;\s*\}/gu) ?? []).length, 3);
+  assert.equal((artifact.text.match(/\{\s*var ignoredCall\d+ = [^;]+;\s*\}/gu) ?? []).length, 3);
   assert.doesNotMatch(artifact.text, /Task\.Run|TaskCompletionSource|#pragma warning disable CS4014/u);
   assert.equal(runNative(artifact, `using System.Threading.Tasks;
 var signal = new TaskCompletionSource<bool>();
@@ -728,6 +728,18 @@ var pending = Module.run(false, signal.Task);
 System.Console.Write($"{pending.IsCompleted}:{Module.count()}:");
 signal.SetResult(true);
 System.Console.Write(await pending);`), "False:4:True");
+});
+
+test("a reflected task result is discarded without an authored task carrier", async () => {
+  const source = `import { Task } from "@tsonic/dotnet/System.Threading.Tasks.js";
+export async function run(signal: Promise<boolean>): Promise<boolean> { Task.Delay(1); return await signal; }`;
+  const result = await compileReflectedSource(source, ["run"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /var ignoredCall\d+ = global::System\.Threading\.Tasks\.Task\.Delay\([^;]+;/u);
+  assert.equal((artifact.text.match(/\bawait\b/gu) ?? []).length, 1);
+  assert.doesNotMatch(artifact.text, /#pragma warning disable CS4014/u);
+  assert.equal(runNative(artifact, "System.Console.Write(await Module.run(System.Threading.Tasks.Task.FromResult(true)));"), "True");
 });
 
 for (const library of ["native", "es5"]) test(`native async result carriers survive imported re-exports on ${library}`, async () => {
@@ -3781,6 +3793,7 @@ public static class Api {
        return ref left;
     }
     public static ref readonly bool ReadOnly() => ref left;
+    public static ref bool BorrowEmpty() { borrows++; return ref System.Runtime.CompilerServices.Unsafe.NullRef<bool>(); }
     public static bool Change(bool value) { useRight = true; return value; }
     public static void Write(ref bool destination, bool value) { destination = value; }
     public static bool Check(in bool source) => source;
@@ -3797,8 +3810,9 @@ export function update(perform: boolean, choose: boolean): boolean {
   Api.Write(Api.Borrow(), Api.Change(choose) ? Api.Change(true) : Api.Change(false));
   return Api.WroteLeft();
 }
-export function observe(): boolean { return Api.Check(Api.ReadOnly()); }`;
-  const result = await compileReflectedSource(authored, ["update", "observe"], (program, options, target) => {
+export function observe(): boolean { return Api.Check(Api.ReadOnly()); }
+export function discard(): boolean { Api.Reset(); Api.BorrowEmpty(); return !Api.NoBorrow(); }`;
+  const result = await compileReflectedSource(authored, ["update", "observe", "discard"], (program, options, target) => {
     const reflection = reflectedOwner("@tsonic/dotnet/LocationFixture.js", ["Api"], [assembly]);
     for (const [name, mode, passing] of [["update", "byref-readwrite", "byref-readwrite"], ["observe", "byref-readonly", "byref-readonly"]]) {
       const entry = program.index.initialization.external.find(row => row.name === name);
@@ -3829,10 +3843,11 @@ export function observe(): boolean { return Api.Check(Api.ReadOnly()); }`;
   assert.ok(artifact.text.indexOf(".Api.Change(", slot.index) > slot.index);
   assert.ok(artifact.text.includes(`.Api.Write(ref ${slot[1]},`));
   assert.match(artifact.text, /ref readonly bool local\d+ = ref global::LocationFixture\.Api\.ReadOnly\(\)/u);
+  assert.match(artifact.text, /^\s*global::LocationFixture\.Api\.BorrowEmpty\(\);$/mu);
   assert.doesNotMatch(artifact.text, /\bunsafe\b|Unsafe\./u);
   assert.equal(runNative(artifact, `using System;
-    Console.Write($"{Module.update(false, true)}:{Module.update(true, false)}:{Module.update(true, true)}:{Module.observe()}");`,
-  { reference: assembly }), "True:False:True:True");
+    Console.Write($"{Module.update(false, true)}:{Module.update(true, false)}:{Module.update(true, true)}:{Module.observe()}:{Module.discard()}");`,
+  { reference: assembly }), "True:False:True:True:True");
 
   const readonly = await compileReflectedSource(authored.replace("Api.Write(Api.Borrow()", "Api.Write(Api.ReadOnly()"), ["update"],
     () => assert.fail("A readonly returned location cannot reach native emission as writable."), [assembly]);

@@ -595,14 +595,14 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           const declaration = actual.slot.decision.advertised.declaration;
           if (owner?.kind === "interface") {
             const selected = interfaceMember(owner, declaration, actual.slot.decision.bindings);
-            return selected?.slot.declaration.kind !== "MethodSignature" ? null : { kind: "receiver-invoke", name: selected.slot.name,
+            return selected?.slot.declaration.kind !== "MethodSignature" ? null : { kind: "receiver-invoke", name: selected.slot.name, returnsLocation: false,
               ...(selected.qualifier === undefined ? {} : { declaringReceiver: selected.qualifier }), typeArguments: [] };
           }
           const declaring = owner === null ? null : declaringClass(owner, candidate => candidate.callables.has(declaration));
           const selected = declaring?.callables.get(declaration);
           if (selected?.kind !== "method") return null;
           const typeArguments = callTypeArguments(selected, actual.slot.decision.bindings);
-          return typeArguments === null ? null : { kind: "receiver-invoke", name: selected.name, typeArguments };
+          return typeArguments === null ? null : { kind: "receiver-invoke", name: selected.name, typeArguments, returnsLocation: false };
         }
         if (actual.kind === "accessor") {
           const place = call.receiver?.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
@@ -654,7 +654,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
             return type === null ? null : { kind: "pre-base-default", member: { kind: "SimpleMemberAccessExpression", receiver: type, name: target.member.name } };
           }
           const typeArguments = instance.bindings.kind === "instantiated" ? callTypeArguments(target.member, instance.bindings.bindings) : null;
-          return typeArguments === null ? null : { kind: "receiver-invoke", name: target.member.name, typeArguments };
+          return typeArguments === null ? null : { kind: "receiver-invoke", name: target.member.name, typeArguments, returnsLocation: false };
         }
         if (actual.kind === "direct" && call.receiver !== null) {
           const base = placement?.owner.base;
@@ -669,7 +669,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           return typeArguments === null ? null : { kind: "base-invoke", name: target.member.name, typeArguments };
         }
         const selected = entryOf(instance, provided);
-        return selected === null ? null : { kind: "invoke", member: selected };
+        return selected === null ? null : { kind: "invoke", member: selected, returnsLocation: false };
       },
       delegateEntry(instance, provided, receiver) {
         if (receiver === null) return entryOf(instance, provided);

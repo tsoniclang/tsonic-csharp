@@ -100,13 +100,13 @@ export interface NativeArrayInputView {
 }
 
 export type ScalarCallTarget = (
-  | { readonly kind: "invoke"; readonly member: CsharpExpression; readonly defaults?: readonly CsharpArgument[];
+  | { readonly kind: "invoke"; readonly member: CsharpExpression; readonly returnsLocation: boolean; readonly defaults?: readonly CsharpArgument[];
       readonly argumentNames?: readonly string[] }
   | { readonly kind: "joined-initializer"; readonly render: (scope: NativeJoinedPlacement) => ScalarBodyPlan }
   | { readonly kind: "construct"; readonly type: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
   | { readonly kind: "base-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[] }
   | { readonly kind: "pre-base-default"; readonly member: CsharpExpression }
-  | { readonly kind: "receiver-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[];
+  | { readonly kind: "receiver-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[]; readonly returnsLocation: boolean;
       readonly declaringReceiver?: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
   | { readonly kind: "member"; readonly receiver: CsharpTypeNode | null; readonly name: string; readonly declaringReceiver?: CsharpTypeNode;
       readonly invocation: { readonly operation: "property-get" } |
@@ -1014,6 +1014,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
         if (!rest) provided += 1;
       }
       let expression: CsharpExpression;
+      let returnsLocation = false;
       if (end.callee.kind === "indirect") {
         if (end.receiver !== null) return refuse(end.origin, "scalar indirect receiver");
         const callee = operandOf(body, types, names, end.callee.operand);
@@ -1033,6 +1034,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       } else {
         const target = names.callee(end, provided);
         if (target === null) return refuse(end.origin, "scalar direct callee");
+        returnsLocation = (target.kind === "invoke" || target.kind === "receiver-invoke") && target.returnsLocation;
         if (target.kind === "joined-initializer") {
           const destination = end.destination === null ? null : placeOf(body, types, names, end.destination, "location");
           const receiver = end.receiver === null ? null : operandOf(body, types, names, end.receiver);
@@ -1100,9 +1102,11 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       if (destination !== null) return transfer(end.next, [assignment(destination, expression)]);
       const selected = end.callee.kind === "direct" || end.callee.kind === "indirect" ? end.callee.resolution.decision
         : end.callee.kind === "virtual" ? end.callee.slot.decision : null;
-      if (expression.kind === "InvocationExpression" && selected !== null && names.taskCompletion(selected.result) !== undefined)
+      const result = selected === null ? undefined : types.terms[selected.result];
+      if (expression.kind === "InvocationExpression" && !returnsLocation && result !== undefined
+        && (result.kind !== "intrinsic" || result.intrinsic !== "void"))
         return transfer(end.next, [{ kind: "Block", body: content([{ kind: "LocalDeclarationStatement",
-          name: names.generated(`ignoredTask${block.id}`), type: { kind: "IdentifierName", name: "var" }, initializer: expression }]) }]);
+          name: names.generated(`ignoredCall${block.id}`), type: { kind: "IdentifierName", name: "var" }, initializer: expression }]) }]);
       return transfer(end.next, [{ kind: "ExpressionStatement", expression }]);
     }
     case "invoke": {

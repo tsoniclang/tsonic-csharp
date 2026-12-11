@@ -353,7 +353,7 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
         }
         const member = forward(targetMember, typeArguments, generated => forwardNativeMember(generated,
           targetMember, binding.typeParameters ?? [], { kind: "construction", declaring }));
-        return member === null ? null : { kind: "invoke", member, ...arrayInputs, ...(defaults === undefined ? {} : { defaults }) };
+        return member === null ? null : { kind: "invoke", member, returnsLocation: false, ...arrayInputs, ...(defaults === undefined ? {} : { defaults }) };
       }
     }
     return { kind: "construct", type: instance.type, ...arrayInputs, ...(defaults === undefined ? {} : { defaults }) };
@@ -365,7 +365,8 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
     if (invocation !== undefined || declaresNativeConstraints(targetMember.typeParameters ?? [])) return null;
     const receiver = match.inheritedReceiver === undefined ? undefined : csharpQualifiedStaticOwner(declaring);
     if (match.inheritedReceiver !== undefined && receiver === undefined) return null;
-    return { kind: "receiver-invoke", name, typeArguments: arguments_.map(argument => argument.syntax), ...arrayInputs,
+    return { kind: "receiver-invoke", name, typeArguments: arguments_.map(argument => argument.syntax),
+      returnsLocation: targetMember.csharpReturnPassing !== undefined, ...arrayInputs,
       ...(receiver === undefined ? {} : { declaringReceiver: receiver }), ...(defaults === undefined ? {} : { defaults }) };
   }
   const receiver = csharpQualifiedStaticOwner(declaring);
@@ -381,7 +382,8 @@ function selectedNativeCallee(index: Index, body: Body, call: Call, decision: De
     ? forward(targetMember, typeArguments, generated => forwardNativeMember(generated, targetMember, targetMember.typeParameters ?? [],
       { kind: "declaring-type", declaring, methodStart: 0, name }))
     : { kind: "SimpleMemberAccessExpression", receiver, name, ...(typeArguments.length === 0 ? {} : { typeArguments }) } satisfies CsharpExpression;
-  return member === null ? null : { kind: "invoke", member, ...arrayInputs, ...(defaults === undefined ? {} : { defaults }) };
+  return member === null ? null : { kind: "invoke", member, returnsLocation: targetMember.csharpReturnPassing !== undefined,
+    ...arrayInputs, ...(defaults === undefined ? {} : { defaults }) };
 }
 
 function directNativeMember(member: NativeMember): boolean {
@@ -446,7 +448,8 @@ function selectedStaticAdapter(index: Index, body: Body, call: Call, signature: 
         argumentNames.push(name);
       }
     }
-    return { kind: "invoke", member: { kind: "SimpleMemberAccessExpression", receiver, name: method }, ...arrayInputs,
+    return { kind: "invoke", member: { kind: "SimpleMemberAccessExpression", receiver, name: method },
+      returnsLocation: targetMember.csharpReturnPassing !== undefined, ...arrayInputs,
       ...(defaults === undefined ? {} : { defaults }), ...(argumentNames === undefined ? {} : { argumentNames }) };
   }
   if (targetSlots !== undefined) return null;
@@ -463,7 +466,8 @@ function selectedStaticAdapter(index: Index, body: Body, call: Call, signature: 
   const member = forward(targetMember, actual.map(argument => argument.syntax), generated =>
     forwardNativeMember(generated, targetMember, binders,
       { kind: dispatch ? "constrained-slot" : "declaring-type", declaring, methodStart: declaringBinders.length, name: method }));
-  return member === null ? null : { kind: "invoke", member, ...arrayInputs, ...(defaults === undefined ? {} : { defaults }) };
+  return member === null ? null : { kind: "invoke", member, returnsLocation: targetMember.csharpReturnPassing !== undefined,
+    ...arrayInputs, ...(defaults === undefined ? {} : { defaults }) };
 }
 
 function forwardNativeMember(name: string, member: NativeMember, binders: readonly TargetTypeParameter[],
