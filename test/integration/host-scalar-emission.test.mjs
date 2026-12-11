@@ -4935,6 +4935,36 @@ for (const library of ["native", "es5"]) test(`source string relations use exact
     [["TS2365", incompatible.indexOf("left < right"), "left < right".length]]);
 });
 
+test("optional scalar comparisons use native lifted equality without extra runtime checks", async () => {
+  const source = `import type { int, long, ulong } from "@tsonic/csharp/types.js";
+    export function flag(value: boolean | undefined): int {
+      switch (value) { case false: return 1; case true: return 2; default: return 0; }
+    }
+    export function truth(left: boolean | undefined, right: boolean | undefined): boolean { return left !== right; }
+    export function text(left: string | undefined, right: string | undefined): boolean { return left === right; }
+    export function signed(left: long | undefined, right: long): boolean { return left === right; }
+    export function unsigned(left: ulong, right: ulong | undefined): boolean { return left === right; }
+    export function number(left: number | undefined, right: number | undefined): boolean { return left === right; }
+    export function zero(value: number | undefined): boolean { return value === 0; }
+    export function floatCase(value: number | undefined): int {
+      switch (value) { case 0: return 1; case undefined: return 2; default: return 0; }
+    }
+  `;
+  const result = await compileReflectedSource(source, ["flag", "truth", "text", "signed", "unsigned", "number", "zero", "floatCase"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.doesNotMatch(artifact.text, /\.Value\b|\.HasValue\b|GetValueOrDefault|Boxing|NullReferenceException/u);
+  assert.equal(runNative(artifact, `
+    System.Console.Write($"{Module.flag(null)}:{Module.flag(false)}:{Module.flag(true)}:{Module.truth(null,null)}:{Module.truth(false,null)}:");
+    System.Console.Write($"{Module.text(null,null)}:{Module.text(null,\"\")}:{Module.text(\"e\u0301\",\"é\")}:");
+    System.Console.Write($"{Module.signed(9007199254740993L,9007199254740993L)}:{Module.signed(9007199254740992L,9007199254740993L)}:");
+    System.Console.Write($"{Module.unsigned(ulong.MaxValue,ulong.MaxValue)}:{Module.unsigned(0UL,null)}:");
+    System.Console.Write($"{Module.number(double.NaN,double.NaN)}:{Module.number(-0.0,0.0)}:{Module.number(null,null)}:");
+    System.Console.Write($"{Module.zero(-0.0)}:{Module.zero(null)}:{Module.floatCase(-0.0)}:{Module.floatCase(null)}:{Module.floatCase(double.NaN)}");
+  `, { nullable: true }), "0:1:2:False:True:True:False:False:True:False:True:False:False:True:True:True:False:1:2:0");
+});
+
 test("selected binary64 literals, signs and comparisons stay native in C#", async () => {
   const source = `
 export function fraction(): number { return 1.25; }

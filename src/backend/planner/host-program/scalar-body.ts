@@ -777,7 +777,8 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     (optionalScalar(types, firstType) !== null && absenceType(types, secondType) ||
       optionalScalar(types, secondType) !== null && absenceType(types, firstType));
   const operatorToken: CsharpBinaryOperatorToken | null = wrapping ?? floating ?? bitwise
-    ?? (presence ? { kind: operation.negated ? "ExclamationEqualsToken" : "EqualsEqualsToken" } : comparison);
+    ?? (presence || operation.kind === "optional-scalar-equality"
+      ? { kind: operation.negated ? "ExclamationEqualsToken" : "EqualsEqualsToken" } : comparison);
   if (operatorToken === null) return refuse(statement.origin, "binary operation");
   const left = operandOf(body, types, names, value.left);
   const right = operandOf(body, types, names, value.right);
