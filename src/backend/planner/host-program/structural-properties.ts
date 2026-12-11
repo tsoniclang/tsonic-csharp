@@ -16,8 +16,9 @@ export interface PropertyContract {
 export function structuralPropertyContracts(names: Set<string>, qualify: (name: string, arguments_?: readonly CsharpTypeNode[]) => CsharpTypeNode,
   remember: (type: CsharpTypeNode, owner: PropertyContract) => void) {
   const contracts = new Map<string, PropertyContract>();
-  const applications = new Map<PropertyShape, PropertyApplication>();
-  function application(shape: PropertyShape): PropertyApplication | null {
+  const applications = new Map<PropertyShape, PropertyApplication & { readonly contract: PropertyContract }>();
+  const readonlyBases = new Map<PropertyContract, { readonly owner: PropertyContract; readonly type: CsharpTypeNode }>();
+  function application(shape: PropertyShape): (PropertyApplication & { readonly contract: PropertyContract }) | null {
     const existing = applications.get(shape);
     if (existing !== undefined) return existing;
     if (shape.members.length === 0 || shape.indexes.length !== 0 || shape.calls.length !== 0 || shape.constructs.length !== 0) return null;
@@ -58,7 +59,7 @@ export function structuralPropertyContracts(names: Set<string>, qualify: (name: 
       contracts.set(identity, owner);
     }
     const contract = owner;
-    const selected: PropertyApplication = { kind: "property-contract",
+    const selected: PropertyApplication & { readonly contract: PropertyContract } = { kind: "property-contract", contract,
       elements: template.values.map(property => ({ kind: property.optional ? "optional" : "required", type: property.storage })),
       apply: arguments_ => {
         const type = qualify(contract.name, arguments_);
@@ -68,5 +69,26 @@ export function structuralPropertyContracts(names: Set<string>, qualify: (name: 
     applications.set(shape, selected);
     return selected;
   }
-  return { application, declarations: () => contracts.values() };
+  function readonlyView(from: PropertyShape, to: PropertyShape): boolean {
+    const source = application(from);
+    const target = application(to);
+    if (source === null || target === null || source.contract === target.contract) return false;
+    const existing = readonlyBases.get(source.contract);
+    if (existing !== undefined) return existing.owner === target.contract;
+    const parameters = source.contract.declaration.typeParameters;
+    if (parameters === undefined) return false;
+    const type = target.apply(parameters.map(parameter => ({ kind: "IdentifierName", name: parameter.name })));
+    readonlyBases.set(source.contract, { owner: target.contract, type });
+    return true;
+  }
+  function* declarations(): Iterable<readonly [PropertyContract, CsharpInterfaceDeclaration]> {
+    for (const owner of contracts.values()) {
+      const base = readonlyBases.get(owner);
+      const declaration = owner.declaration;
+      yield [owner, base === undefined ? declaration : { ...declaration, interfaces: [base.type],
+        members: declaration.members.flatMap(member => member.kind === "PropertyDeclaration" && member.writable
+          ? [{ ...member, modifiers: ["new"] }] : []) }];
+    }
+  }
+  return { application, readonlyView, declarations };
 }

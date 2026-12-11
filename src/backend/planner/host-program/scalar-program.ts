@@ -430,6 +430,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const names: ScalarBodyNames = {
       formals, methodParameters: Array.from(methodParameters.values(), ({ name }) => ({ name })),
       type: locationType,
+      readonlyView: properties.readonlyView,
       receiver: body.tir.classReceiver?.storage ?? null,
       addressWidth,
       layoutValue(constant) {
@@ -819,7 +820,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       ...(owner.parameters.size === 0 ? {} : { typeParameters: Array.from(owner.parameters.values(), ({ name }) => ({ name })) }),
       ...(baseApplication === null ? {} : { baseType: baseApplication.type }), ...(implemented.length === 0 ? {} : { interfaces: implemented }), members: placed });
   }
-  for (const owner of properties.declarations()) nominalDeclarations.set(owner, owner.declaration);
+  for (const [owner, declaration] of properties.declarations()) nominalDeclarations.set(owner, declaration);
   const exposedTypes = exposedNominals(moduleDeclarations, nominalDeclarations, usedApplications, namedClasses);
   const declarations: NativeDeclaration[] = [...moduleDeclarations];
   for (const [owner, declaration] of nominalDeclarations) {

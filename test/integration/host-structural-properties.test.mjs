@@ -2,6 +2,30 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { compileReflectedSource, runNative } from "../helpers/native-source-package.mjs";
 
+test("a readonly view of a writable structural parameter retains the same native object", async () => {
+  const result = await compileReflectedSource(`
+type Item = { count: number; label: string };
+export function view(value: Item): Readonly<Item> { return value; }
+export function held(value: Item): Readonly<Item> { const view: Readonly<Item> = value; return view; }
+`, ["view", "held"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  const writable = /public interface (ObjectShape_\w+)<Property0, Property1> :/u.exec(artifact.text);
+  assert.ok(writable, "the reached conversion selects native interface inheritance");
+  assert.equal(runNative(artifact, `
+var original = new Item();
+var view = Module.view(original);
+var held = Module.held(original);
+original.count = 7.5;
+System.Console.Write($"{object.ReferenceEquals(original, view)}:{object.ReferenceEquals(original, held)}:{original.Reads}:{held.count}:{original.Reads}");
+sealed class Item : ${writable[1]}<double, string> {
+  private double stored;
+  public int Reads;
+  public double count { get { Reads++; return stored; } set => stored = value; }
+  public string label { get; set; } = "";
+}`, { nullable: true }), "True:True:0:7.5:1");
+});
+
 test("mapped property parameters use the original native interface reference and selected slot types", async () => {
   const source = `
 import type { int } from "@tsonic/csharp/types.js";

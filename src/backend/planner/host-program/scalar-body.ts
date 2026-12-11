@@ -56,6 +56,7 @@ export interface ScalarBodyNames {
   readonly formals: ReadonlyMap<number, string>;
   readonly methodParameters: readonly CsharpTypeParameter[];
   readonly type: (type: Type) => CsharpTypeNode | null;
+  readonly readonlyView: (from: PropertyShape, to: PropertyShape) => boolean;
   readonly receiver: Type | null;
   readonly addressWidth: 32 | 64 | null;
   readonly layoutValue: (constant: MirConstant["id"]) => bigint | undefined;
@@ -564,6 +565,13 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       return refuse(statement.origin, value.kind);
     const { from, to, embedding } = operation;
     const source = types.terms[from];
+    if (embedding.conversion === "readonly") {
+      const target = types.terms[to];
+      if (source?.kind !== "shape" || target?.kind !== "shape" || !names.readonlyView(source, target))
+        return refuse(statement.origin, "readonly property view");
+      const operand = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
+      return operand === null ? refuse(statement.origin, value.kind) : assignment(destination, operand);
+    }
     if (embedding.conversion === "optional-reference-view") {
       const operand = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
       const type = types.terms[to];
