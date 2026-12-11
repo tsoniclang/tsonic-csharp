@@ -1623,6 +1623,7 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
       : { kind: "complete", parameters, typeParameters: names.methodParameters, returnType: result, block: content([]), unsafe, async: "none", initializer };
   }
   let awaiting = false;
+  let nullableOutputs: Set<string> | null = null;
   let interpolations: Map<MirBlock["id"], NativeInterpolation<MirBlock["id"]>> | null = null;
   const statements = new Map<MirBlock["id"], { readonly incomingIndex: MirPlace["id"] | null; readonly emitted: readonly CsharpStatement[];
     readonly successors: ScalarTransfer["successors"]; readonly awaiting: boolean }>();
@@ -1652,6 +1653,18 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
     const end = scalarEnd(block, body, types, access, protection, next, indexed, placedResult);
     if ("kind" in end) return end;
     const stage = block.terminator;
+    if (stage.kind === "call" && stage.callee.kind === "direct" && stage.callee.resolution.activation === null) {
+      for (const argument of stage.arguments) {
+        if (argument.kind !== "place" || argument.passing !== "byref-writeonly-must-init") continue;
+        const base = body.places[argument.place]?.base;
+        const local = base?.kind === "local" ? body.locals[base.local] : undefined;
+        if (local?.mode !== "local") continue;
+        const term = types.terms[local.storage];
+        if (term?.kind === "string" || term?.kind === "array" || term?.kind === "callable"
+          || term?.kind === "declared" && names.nominalHolding(term) === "by-reference")
+          (nullableOutputs ??= new Set()).add(selectedLocalName(local.id));
+      }
+    }
     if (stage.kind === "interpolate") {
       const fragment = body.constants[stage.stage === "start" ? stage.head : stage.tail]?.value;
       if (fragment?.kind !== "literal" || fragment.value.kind !== "string") return refuse(stage.origin, "native interpolation text");
@@ -1723,14 +1736,17 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
   const regions = protection?.assemble(statementAt, targets, local => usedExceptions?.has(local) === true);
   const roots = protection?.root ?? physicalBlocks(body);
   const entryLabel = protection?.branchLabel(null, first) ?? labelOf(blockLabel(first));
-  if (storage !== null || allocatedLocals !== null) {
+  if (storage !== null || allocatedLocals !== null || nullableOutputs !== null) {
     const crossing = storage?.crossingNames();
     let retained = 0;
     for (let statement of variables) {
       if (statement.kind === "LocalDeclarationStatement" && discarded?.has(statement.name) === true) continue;
       if (statement.kind === "LocalDeclarationStatement") {
-        const type = allocatedType(statement.name);
-        if (type !== undefined) statement = { ...statement, type };
+        const allocated = allocatedType(statement.name);
+        const type = allocated ?? statement.type;
+        if (nullableOutputs?.has(statement.name) === true && type.kind !== "NullableType")
+          statement = { ...statement, type: { kind: "NullableType", inner: type } };
+        else if (allocated !== undefined) statement = { ...statement, type: allocated };
       }
       variables[retained++] = statement.kind === "LocalDeclarationStatement" && statement.initializer === undefined && crossing?.has(statement.name)
         ? { ...statement, initializer: { kind: "DefaultExpression", type: statement.type, nullForgiving: true } } : statement;
