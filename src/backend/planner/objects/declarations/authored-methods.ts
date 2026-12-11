@@ -1,18 +1,12 @@
 import type { Node } from "@tsonic/tsts";
 import type { TargetDiagnostic } from "@tsonic/target-api/artifacts";
 import type { CsharpObjectShapeFact, TargetTypeRef } from "../../../../target-model/types/model.js";
-import type { CsharpExpression, CsharpObjectInitializerAssignment, CsharpTypeMember } from "../../../target-ast/roslyn/index.js";
+import type { CsharpExpression, CsharpObjectInitializerAssignment } from "../../../target-ast/roslyn/index.js";
 import type { CsharpPlanningContext } from "../../context.js";
-import { createCsharpMemberPlanningContext, createCsharpThisBindingPlanningContext } from "../../context.js";
-import { planMethodDeclaration } from "../../declarations/classes/methods.js";
-import { csharpTypeFromTargetTypeRef } from "../../types/target-types.js";
-import { csharpTypeFromObjectShapeFact } from "../planning.js";
 import { requireCsharpIdentifier, unsupportedNodeDiagnostic } from "../../diagnostics.js";
 import type { DestructuringPlannerState } from "../../bindings/binding-state.js";
 import { getCsharpLocalBindingName } from "../../bindings/binding-state.js";
 import { csharpCapturedBindingExpression, csharpCaptureFrameExpression } from "../../bindings/capture-storage.js";
-import { objectShapeStorageMemberName } from "../object-shape-storage.js";
-import { csharpObjectShapeMethodDeclaration } from "../../../../target-model/types/method-values.js";
 
 interface ObjectCaptureField {
   readonly name: string;
@@ -43,55 +37,6 @@ function objectCaptureFields(shape: CsharpObjectShapeFact, input: CsharpPlanning
     }
   }
   return fields;
-}
-
-export function renderCsharpAuthoredObjectMethods(
-  shape: CsharpObjectShapeFact, input: CsharpPlanningContext, diagnostics: TargetDiagnostic[],
-): readonly CsharpTypeMember[] | undefined {
-  const implementation = shape.methodImplementation;
-  if (implementation === undefined) return [];
-  const members: CsharpTypeMember[] = [];
-  const capturedBindings = new Map<Node, CsharpExpression>();
-  const captureFrames = new Map<Node, CsharpExpression>();
-  for (const field of objectCaptureFields(shape, input)) {
-    const type = csharpTypeFromTargetTypeRef(field.type, input.scope.typeParameterNames);
-    if (type === undefined) return undefined;
-    const frame = field.frameScope === undefined ? undefined : input.program.captureStorage.frame(field.frameScope);
-    if (frame !== undefined && csharpTypeFromObjectShapeFact(input, frame.shape, diagnostics, implementation.declaration) === undefined) return undefined;
-    members.push({ kind: "FieldDeclaration", name: field.name, type, modifiers: ["public", "required"] });
-    const receiver: CsharpExpression = { kind: "SimpleMemberAccessExpression", receiver: { kind: "IdentifierName", name: "this" }, name: field.name };
-    if (field.frameScope !== undefined) captureFrames.set(field.frameScope, receiver);
-    for (const binding of field.declarations) capturedBindings.set(binding.declaration, binding.member === undefined ? receiver
-      : { kind: "SimpleMemberAccessExpression", receiver, name: binding.member });
-  }
-  const context = createCsharpThisBindingPlanningContext({ ...input, scope: { ...input.scope, capturedBindings, captureFrames } }, "this", shape.targetType);
-  for (const member of shape.members) {
-    if (member.memberKind !== "method" || member.methodValueContract === undefined || member.methodStorageType !== undefined) continue;
-    const declaration = csharpObjectShapeMethodDeclaration(shape, member);
-    if (declaration === undefined) {
-      if (member.optional === true) continue;
-      diagnostics.push(unsupportedNodeDiagnostic(implementation.declaration, "A native object method requires its exact authored implementation."));
-      return undefined;
-    }
-    const sourceFile = input.program.source.ast.getSourceFile(declaration);
-    if (sourceFile === undefined) {
-      diagnostics.push(unsupportedNodeDiagnostic(declaration, "A native object method requires its exact checked source file."));
-      return undefined;
-    }
-    const methodContext = createCsharpMemberPlanningContext(context);
-    const method = planMethodDeclaration(declaration, sourceFile, methodContext, diagnostics);
-    members.push({ ...method, name: member.targetName });
-    members.push(...methodContext.scope.generatedMethods?.values() ?? []);
-    if (input.artifacts.objectShapeHasCapability(shape, "method-values")) {
-      const type = csharpTypeFromTargetTypeRef(shape.targetType, input.scope.typeParameterNames);
-      if (type === undefined) return undefined;
-      members.push({ kind: "PropertyDeclaration", name: objectShapeStorageMemberName(shape, member),
-        modifiers: ["public"], type,
-        getter: { kind: "Block", statements: [{ kind: "ReturnStatement", expression: { kind: "IdentifierName", name: "this" } }] },
-      });
-    }
-  }
-  return members;
 }
 
 export function planCsharpObjectCaptureAssignments(
