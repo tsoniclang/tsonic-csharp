@@ -48,6 +48,36 @@ sealed class Slot : ${input[1]}<double, string> {
 `), "LC:label:9:LCL:True");
 });
 
+for (const library of ["native", "es5"]) test(`a returned spread copies in operand order and relays getter exceptions (${library})`, async () => {
+  const result = await compileReflectedSource(`
+type Item = { z:number; a:string };
+function clone(view:Readonly<Item>):Item { return {...view}; }
+export function copy(view:Readonly<Item>):Item { return clone(view); }
+`, ["copy"], (program, options, target) => target.handoff(program, options), [], { library });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  const input = /copy\(global::(\w+)<string, double> view\)/u.exec(artifact.text);
+  assert.ok(input);
+  assert.equal(runNative(artifact, `
+var source = new Source();
+var first = Module.copy(source);
+var second = Module.copy(source);
+first.z = 9;
+bool distinct = !object.ReferenceEquals(first, second) && !object.ReferenceEquals(source, first);
+source.Fail = true;
+bool original = false;
+try { Module.copy(source); } catch (System.Exception error) { original = object.ReferenceEquals(error, source.Error); }
+System.Console.Write($"{source.Order}:{first.z}:{second.z}:{second.a}:{distinct}:{original}");
+sealed class Source : ${input[1]}<string, double> {
+  public string Order = "";
+  public bool Fail;
+  public readonly System.Exception Error = new();
+  public double z { get { Order += "Z"; if (Fail) throw Error; return 2.5; } }
+  public string a { get { Order += "A"; return "label"; } }
+}
+`), "ZAZAZ:9:2.5:label:True:True");
+});
+
 test("a readonly view of a writable structural parameter retains the same native object", async () => {
   const result = await compileReflectedSource(`
 type Item = { count: number; label: string };
