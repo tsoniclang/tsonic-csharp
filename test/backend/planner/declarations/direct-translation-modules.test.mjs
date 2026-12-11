@@ -12,13 +12,17 @@ function artifactOf(result) {
 }
 
 test("namespace-imported project functions reach their actual emitted owner", async () => {
-  const result = await compileReflectedSource(`import * as Store from "./store.js";
-export function read(): number { return Store.get(); }`, ["read"], emit, [], { sources: {
-    "store.ts": "export function get(): number { return 1; }",
-  } });
-  const artifact = artifactOf(result);
-  assert.doesNotMatch(artifact.text, /\bStore\b/u);
-  assert.equal(runNative(artifact, "System.Console.Write(Module.read());"), "1");
+  const source = `import * as Store from "./store.js";
+export function read(): number { return Store.get(); }`;
+  for (const [leaf, expected] of [
+    ["export function get(): number { return 1; }", "1"],
+    ["function actual(): number { return 2; } export { actual as get };", "2"],
+  ]) {
+    const result = await compileReflectedSource(source, ["read"], emit, [], { sources: { "store.ts": leaf } });
+    const artifact = artifactOf(result);
+    assert.doesNotMatch(artifact.text, /\bStore\b/u);
+    assert.equal(runNative(artifact, "System.Console.Write(Module.read());"), expected);
+  }
 });
 
 test("an exported class and its module function use the same native static storage", async () => {
