@@ -1097,7 +1097,13 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
         return transfer(end.next, [{ kind: "LocalDeclarationStatement", name: names.localName(location.id), type,
           initializer: expression, refKind: location.mode === "byref-readonly" ? "ref-readonly" : "ref" }]);
       }
-      return transfer(end.next, [destination === null ? { kind: "ExpressionStatement", expression } : assignment(destination, expression)]);
+      if (destination !== null) return transfer(end.next, [assignment(destination, expression)]);
+      const selected = end.callee.kind === "direct" || end.callee.kind === "indirect" ? end.callee.resolution.decision
+        : end.callee.kind === "virtual" ? end.callee.slot.decision : null;
+      if (expression.kind === "InvocationExpression" && selected !== null && names.taskCompletion(selected.result) !== undefined)
+        return transfer(end.next, [{ kind: "Block", body: content([{ kind: "LocalDeclarationStatement",
+          name: names.generated(`ignoredTask${block.id}`), type: { kind: "IdentifierName", name: "var" }, initializer: expression }]) }]);
+      return transfer(end.next, [{ kind: "ExpressionStatement", expression }]);
     }
     case "invoke": {
       const { operation, execution, result } = end.operation.decision;

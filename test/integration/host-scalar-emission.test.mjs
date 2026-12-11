@@ -701,6 +701,35 @@ catch (Exception error) { Console.Write($":{canceled.IsCanceled}:{ReferenceEqual
   "True:True:False:True:True:True:True");
 });
 
+test("an intentionally discarded task runs eagerly without capturing an authored underscore", async () => {
+  const source = `import type { int } from "@tsonic/csharp/types.js";
+let argumentsSeen: int = 0;
+let executions: int = 0;
+function argument(): boolean { argumentsSeen++; return argumentsSeen === 2; }
+async function produce(value: boolean): Promise<boolean> { executions++; return value; }
+export async function run(_: boolean, pending: Promise<boolean>): Promise<boolean> {
+  produce(argument());
+  (produce(argument()));
+  void produce(argument());
+  const retained = produce(argument());
+  const before = executions === 4 && argumentsSeen === 4;
+  const supplied = await pending;
+  return !(_ || await retained) && before && supplied;
+}
+export function count(): int { return executions; }`;
+  const result = await compileReflectedSource(source, ["run", "count"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal((artifact.text.match(/\{\s*var ignoredTask\d+ = [^;]+;\s*\}/gu) ?? []).length, 3);
+  assert.doesNotMatch(artifact.text, /Task\.Run|TaskCompletionSource|#pragma warning disable CS4014/u);
+  assert.equal(runNative(artifact, `using System.Threading.Tasks;
+var signal = new TaskCompletionSource<bool>();
+var pending = Module.run(false, signal.Task);
+System.Console.Write($"{pending.IsCompleted}:{Module.count()}:");
+signal.SetResult(true);
+System.Console.Write(await pending);`), "False:4:True");
+});
+
 for (const library of ["native", "es5"]) test(`native async result carriers survive imported re-exports on ${library}`, async () => {
   const imports = 'import type { long, ulong } from "@tsonic/csharp/types.js";';
   const source = `${imports}
