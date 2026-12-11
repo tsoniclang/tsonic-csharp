@@ -71,3 +71,22 @@ var cell = new Cell(text);
 System.Console.Write($"{Module.read(null) is null}:{Module.coalesce(null)}:{object.ReferenceEquals(text, Module.read(cell))}:[{Module.coalesce(new Cell(""))}]");
 `, { nullable: true }), "True:none:True:[]");
 });
+
+test("authored optional access keeps the native absence of a required structural reference", async () => {
+  const source = `
+type Keys = { readonly key: "chosen"; };
+export function make(): Keys { return { key: "chosen" }; }
+export function field(keys: Keys): "chosen" { return keys?.key; }
+`;
+  const result = await compileReflectedSource(source, ["make", "field"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.field(null!) is null}:{Module.field(Module.make())}");',
+    { nullable: true }), "True:chosen");
+
+  const value = 'export function field(keys: { readonly key: boolean }): boolean { return keys?.key; }';
+  const refused = await compileReflectedSource(value, ["field"], () => assert.fail("possible absence reached a required native Boolean"));
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(refused.diagnostics.map(row => [row.code.rendered, row.site.origin.start]),
+    [["TSONIC_INCOMPATIBLE_NATIVE_FLOW", value.indexOf("keys?.key")]]);
+});

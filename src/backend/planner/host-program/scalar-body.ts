@@ -629,7 +629,8 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       const optional = source?.kind === "optional" && source.value === to;
       if (operand === null || !(optional || source?.kind === "intrinsic" && source.intrinsic === "absence") ||
         type?.kind !== "string" && type?.kind !== "pointer" && type?.kind !== "callable" && type?.kind !== "array"
-        && !(optional && (type?.kind === "shape" || type?.kind === "declared"))) return refuse(statement.origin, value.kind);
+        && !(optional && (type?.kind === "shape" || type?.kind === "declared"
+          || type?.kind === "literal" && scalarTypeSpelling(types, to) === "string"))) return refuse(statement.origin, value.kind);
       return assignment(destination, type.kind === "pointer" ? operand : nullForgiving(operand));
     }
     if (embedding.conversion === "numeric" || embedding.conversion === "integer-to-float" || embedding.conversion === "exact-integer-to-float") {
