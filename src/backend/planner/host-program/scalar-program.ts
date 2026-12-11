@@ -22,6 +22,8 @@ import { selectedNativeMembers } from "./native-call.js";
 import { selectedNativeNominals } from "./native-nominal.js";
 import type { SelectedNominalOf } from "./native-nominal.js";
 import { selectedNativeTasks } from "./native-task.js";
+import { structuralPropertyContracts } from "./structural-properties.js";
+import type { PropertyContract } from "./structural-properties.js";
 
 type Body = Exclude<HostProgram["modules"][number]["bodies"][number], { readonly kind: "template" }>;
 type Origin = Body["mir"]["blocks"][number]["origin"];
@@ -218,7 +220,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     requiredTypes.add(owner);
     return rows;
   };
-  const usedApplications = new Map<CsharpTypeNode, AuthoredNominal>();
+  const usedApplications = new Map<CsharpTypeNode, AuthoredNominal | PropertyContract>();
+  const properties = structuralPropertyContracts(typeNames, qualify, (type, owner) => usedApplications.set(type, owner));
   for (const owner of namedClasses) emitClass(owner);
   type Scope = InterfaceApplication["arguments"];
   const closed: Scope = new Map();
@@ -251,7 +254,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     return scalarType(index.types, storage, term => {
       const owner = declaredNominal(term);
       return owner === null ? nativeOf(term)?.type ?? null : appliedTerm(owner, term, scope, nativeOf)?.type ?? null;
-    }, scope);
+    }, properties.application, scope);
   }
   const nominal = selectedNativeNominals(index, reflectionOf, (storage, selected) => renderType(storage, closed, selected));
   const tasks = selectedNativeTasks(index.types, ready.values(), storage => renderType(storage, closed, nominal));
@@ -706,7 +709,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const moduleDeclarations: CsharpClassDeclaration[] = Array.from(holders.values(), holder => ({
     kind: "ClassDeclaration", name: holder.name, modifiers: ["public", "static"], members: holder.members,
   }));
-  const nominalDeclarations = new Map<AuthoredNominal, NativeDeclaration>();
+  const nominalDeclarations = new Map<AuthoredNominal | PropertyContract, NativeDeclaration>();
   for (const owner of requiredTypes) {
     const scope = owner.parameters;
     if (owner.kind === "interface") {
@@ -816,10 +819,11 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       ...(owner.parameters.size === 0 ? {} : { typeParameters: Array.from(owner.parameters.values(), ({ name }) => ({ name })) }),
       ...(baseApplication === null ? {} : { baseType: baseApplication.type }), ...(implemented.length === 0 ? {} : { interfaces: implemented }), members: placed });
   }
+  for (const owner of properties.declarations()) nominalDeclarations.set(owner, owner.declaration);
   const exposedTypes = exposedNominals(moduleDeclarations, nominalDeclarations, usedApplications, namedClasses);
   const declarations: NativeDeclaration[] = [...moduleDeclarations];
   for (const [owner, declaration] of nominalDeclarations) {
-    if (exposedTypes.has(owner) && owner.name !== owner.originalName)
+    if (owner.kind !== "property-contract" && exposedTypes.has(owner) && owner.name !== owner.originalName)
       return declined("authored public type name in its native declaring scope", owner.origin);
     declarations.push(exposedTypes.has(owner) ? { ...declaration, modifiers: ["public"] } : declaration);
   }

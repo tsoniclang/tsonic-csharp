@@ -33,7 +33,14 @@ type Types = HostProgram["index"]["types"];
 type Signature = Types["signatures"][number];
 type Origin = MirBlock["origin"];
 type DeclaredType = Extract<Types["terms"][number], { readonly kind: "declared" }>;
+export type PropertyShape = Extract<Types["terms"][number], { readonly kind: "shape" }>;
+export interface PropertyApplication {
+  readonly kind: "property-contract";
+  readonly elements: readonly { readonly kind: "required" | "optional"; readonly type: Type }[];
+  readonly apply: (arguments_: readonly CsharpTypeNode[]) => CsharpTypeNode;
+}
 type DeclaredSyntaxOf = (type: DeclaredType) => CsharpTypeNode | null;
+type ShapeOf = (shape: PropertyShape) => PropertyApplication | null;
 type TypeArguments = ReadonlyMap<DeclaredType["definition"], CsharpTypeNode>;
 type PlaceProjection = Extract<MirPlace["base"], { readonly kind: "place" }>["projection"];
 type FormalField = Extract<PlaceProjection, { readonly kind: "initialization-field" }>;
@@ -159,8 +166,8 @@ function absenceType(types: Types, type: Type): boolean {
   return term?.kind === "intrinsic" && term.intrinsic === "absence";
 }
 
-export function scalarType(types: Types, type: Type, nominal: DeclaredSyntaxOf, parameters?: TypeArguments): CsharpTypeNode | null {
-  return storageType(types, type, nominal, true, parameters);
+export function scalarType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, parameters?: TypeArguments): CsharpTypeNode | null {
+  return storageType(types, type, nominal, shapeOf, true, parameters);
 }
 
 type StorageLevel = "pointer" | "array" | "nullable";
@@ -174,14 +181,15 @@ function wrappedStorage(syntax: CsharpTypeNode, levels: StorageLevel[] | null): 
   return syntax;
 }
 
-function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, delegate: boolean, parameters?: TypeArguments): CsharpTypeNode | null {
+function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, delegate: boolean, parameters?: TypeArguments): CsharpTypeNode | null {
   let current = type;
   let levels: StorageLevel[] | null = null;
-  let parents: { readonly type: Type; readonly term: TupleTerm; readonly elements: CsharpTypeNode[]; readonly levels: StorageLevel[] | null }[] | null = null;
+  let parents: { readonly type: Type; readonly term: TupleTerm | PropertyApplication; readonly elements: CsharpTypeNode[]; readonly levels: StorageLevel[] | null }[] | null = null;
   let open: Set<Type> | null = null;
   for (;;) {
     const outer = types.terms[current];
-    const present = outer?.kind === "optional" && types.terms[outer.value]?.kind === "declared"
+    const payload = outer?.kind === "optional" ? types.terms[outer.value] : undefined;
+    const present = outer?.kind === "optional" && (payload?.kind === "declared" || payload?.kind === "shape")
       ? outer.value : optionalScalar(types, current);
     if (present !== null && types.terms[present]?.kind !== "pointer") {
       if (levels?.length === types.terms.length || levels?.[levels.length - 1] === "pointer") return null;
@@ -197,25 +205,27 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, delega
       continue;
     }
     let syntax: CsharpTypeNode | null;
-    if (term?.kind === "tuple") {
+    if (term?.kind === "tuple" || term?.kind === "shape") {
       if (open?.has(current) === true) return null;
-      const first = term.elements[0];
+      const container = term.kind === "tuple" ? term : levels?.includes("pointer") ? null : shapeOf(term);
+      if (container === null) return null;
+      const first = container.elements[0];
       if (first !== undefined) {
         if (first.kind !== "required" && first.kind !== "optional") return null;
-        (parents ??= []).push({ type: current, term, elements: [], levels });
+        (parents ??= []).push({ type: current, term: container, elements: [], levels });
         (open ??= new Set()).add(current);
         levels = null;
         current = first.type;
         continue;
       }
-      syntax = csharpTupleType([]);
+      syntax = container.kind === "tuple" ? csharpTupleType([]) : container.apply([]);
     } else {
       const spelling = scalarTypeSpelling(types, current);
       if (spelling === "void" && levels?.[levels.length - 1] === "array") return null;
       syntax = spelling === null
         ? levels?.includes("pointer") ? null : term?.kind === "declared" ? nominal(term)
           : term?.kind === "param" ? parameters?.get(term.parameter) ?? null
-          : delegate ? managedDelegateType(types, current, nominal, parameters) : null
+          : delegate ? managedDelegateType(types, current, nominal, shapeOf, parameters) : null
         : { kind: "PredefinedType", name: spelling };
       if (syntax === null) return null;
     }
@@ -234,14 +244,14 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, delega
         current = next.type;
         break;
       }
-      syntax = wrappedStorage(csharpTupleType(parent.elements), parent.levels);
+      syntax = wrappedStorage(parent.term.kind === "tuple" ? csharpTupleType(parent.elements) : parent.term.apply(parent.elements), parent.levels);
       open?.delete(parent.type);
       parents?.pop();
     }
   }
 }
 
-function managedDelegateType(types: Types, type: Type, nominal: DeclaredSyntaxOf, parameters?: TypeArguments): CsharpTypeNode | null {
+function managedDelegateType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, parameters?: TypeArguments): CsharpTypeNode | null {
   const callable = types.terms[type];
   if (callable?.kind !== "callable" || callable.calls.length !== 1 || callable.constructs.length !== 0) return null;
   const [endpoint] = callable.calls;
@@ -252,12 +262,12 @@ function managedDelegateType(types: Types, type: Type, nominal: DeclaredSyntaxOf
   for (const formal of signature.parameters) {
     if ((formal.kind !== "required" && formal.kind !== "optional") || formal.passing !== "by-value" || formal.initializer !== null
       || (formal.kind === "required" && formal.acceptsOmission)) return null;
-    const type = storageType(types, formal.type, nominal, false, parameters);
+    const type = storageType(types, formal.type, nominal, shapeOf, false, parameters);
     if (type === null || type.kind === "PredefinedType" && type.name === "void" || csharpTypeRequiresUnsafe(type)) return null;
     if (formal.kind === "optional" && type.kind !== "NullableType") return null;
     arguments_.push(type);
   }
-  const result = storageType(types, signature.result, nominal, false, parameters);
+  const result = storageType(types, signature.result, nominal, shapeOf, false, parameters);
   if (result === null || csharpTypeRequiresUnsafe(result)) return null;
   const returnsVoid = result.kind === "PredefinedType" && result.name === "void";
   if (!returnsVoid) arguments_.push(result);

@@ -342,13 +342,13 @@ export function implementInterfaceFields(application: InterfaceApplication, decl
   return true;
 }
 
-export function exposedNominals(holders: readonly CsharpClassDeclaration[], declarations: ReadonlyMap<AuthoredNominal, NativeDeclaration>,
-  applications: ReadonlyMap<CsharpTypeNode, AuthoredNominal>, namedClasses: ReadonlySet<AuthoredClass>) {
-  const byType = new Map<CsharpTypeNode, AuthoredNominal>(applications);
+export function exposedNominals<Owner extends { readonly type: CsharpTypeNode }>(holders: readonly CsharpClassDeclaration[], declarations: ReadonlyMap<Owner, NativeDeclaration>,
+  applications: ReadonlyMap<CsharpTypeNode, Owner>, namedClasses: ReadonlySet<Owner>) {
+  const byType = new Map(applications);
   for (const owner of declarations.keys()) byType.set(owner.type, owner);
   const pending: CsharpTypeNode[] = [];
   for (const owner of namedClasses) pending.push(owner.type);
-  const exposed = new Set<AuthoredNominal>();
+  const exposed = new Set<Owner>();
   function signature(member: CsharpTypeMember): void {
     if (member.kind === "StaticConstructorDeclaration" || !member.modifiers.includes("public") && !member.modifiers.includes("protected")) return;
     if (member.kind === "PropertyDeclaration" || member.kind === "FieldDeclaration") { pending.push(member.type); return; }

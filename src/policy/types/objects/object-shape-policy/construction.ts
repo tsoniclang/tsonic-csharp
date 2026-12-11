@@ -9,7 +9,7 @@ import { canUseCsharpJsValueObjectShapeCarrier } from "../../../../target-model/
 import { createHash } from "node:crypto";
 import { csharpTargetNamedType } from "../../../../target-model/types/factories.js";
 import { csharpEmptyObjectTargetType, csharpTsValueTargetType } from "../../../../target-model/types/runtime-carriers.js";
-import { isPlainCsharpIdentifier } from "../../../../target-model/names/identifiers.js";
+import { tryCsharpIdentifier } from "../../../../target-model/names/identifiers.js";
 import { targetTypeRefKey } from "../../../../target-model/types/equality.js";
 import { csharpObjectShapeTypeParameters } from "../../../../target-model/types/generic-references.js";
 import type { CsharpObjectShapeFact, CsharpObjectShapeMemberFact, CsharpSourceMemberKey, TargetTypeRef } from "../../../../target-model/types/model.js";
@@ -77,9 +77,7 @@ export function createStructuralObjectShapeTarget(
 
 
 export function objectShapeMemberTargetName(sourceName: string): string {
-  return isPlainCsharpIdentifier(sourceName)
-    ? sourceName
-    : `__tsonic_member_${
+  return tryCsharpIdentifier(sourceName) ?? `__tsonic_member_${
       createHash("sha256").update(sourceName).digest("hex")
     }`;
 }

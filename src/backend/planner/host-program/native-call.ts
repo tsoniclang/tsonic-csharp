@@ -47,7 +47,7 @@ type ForwardingScope = {
 };
 
 function nativeStorageType(index: Index, type: Type, nominal: SelectedNominalOf): CsharpTypeNode | null {
-  return scalarType(index.types, type, term => nominal(term)?.type ?? null);
+  return scalarType(index.types, type, term => nominal(term)?.type ?? null, () => null);
 }
 
 function nativeBindings(bindings: Decision["bindings"], receiver: Type | null, instance: SelectedNominal | null): boolean {
