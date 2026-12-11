@@ -329,7 +329,7 @@ function planCsharpModuleInitializationStatement(
 ): CsharpStatement {
   const initialization = moduleInitializerCall(source);
   if (source.asyncModuleInitializer && driver !== undefined) {
-    return binaryExecutionDriverStatement(driver, driver.declaringType, initialization);
+    return binaryExecutionDriverStatement(driver.declaringType, driver.runWithEntrypointMethodName, initialization);
   }
   return {
     kind: "ExpressionStatement",
@@ -355,7 +355,7 @@ function planStandaloneBinaryExecutionDriver(
   ) {
     return [];
   }
-  return [binaryExecutionDriverStatement(driver, driver.declaringType)];
+  return [binaryExecutionDriverStatement(driver.declaringType, driver.runMethodName)];
 }
 
 function moduleInitializerCall(

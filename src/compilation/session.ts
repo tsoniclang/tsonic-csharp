@@ -141,6 +141,10 @@ export function withCsharpSession<Value>(modules: CsharpSourceModules, packages:
       configuration.project.kind === "user-owned" ? { kind: "user-owned" } : configuration.outputType === "Exe"
         ? { kind: "generated-executable", driver: inputs.value.target.binaryExecutionDriver } : { kind: "generated-library" });
     if (plan.kind === "unsupported") return refuseCsharp(unsupported, `C# scalar emission does not support ${plan.operation}.`, plan.origin);
+    if (plan.kind === "async-startup-refused") return plan.mode === "generated-library"
+      ? refuseCsharp("CSHARP_ASYNC_LIBRARY_MODULE_INITIALIZATION_UNSUPPORTED",
+        "C# library output cannot preserve TypeScript top-level await during automatic module initialization because CLR module initializers must be synchronous.", plan.origin)
+      : refuseCsharp(unsupported, "An asynchronous source initializer requires a generated executable startup.", plan.origin);
     if (plan.kind === "provider-refused") return { kind: "refused", diagnostics: [providerDiagnostic(plan.diagnostic, plan.origin)] };
     const startupObject = plan.startupType === null ? null : configuration.namespace === undefined
       ? plan.startupType : `${configuration.namespace}.${plan.startupType}`;

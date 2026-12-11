@@ -7,6 +7,11 @@ type Types = HostProgram["index"]["types"];
 type Type = Body["mir"]["result"];
 type Render = (type: Type) => CsharpTypeNode | null;
 
+export function nativeTaskType(completion: CsharpTypeNode): CsharpTypeNode {
+  const arguments_ = completion.kind === "PredefinedType" && completion.name === "void" ? [] : [completion];
+  return { kind: "AliasQualifiedName", alias: "global", name: qualifiedCsharpType("System.Threading.Tasks", "Task", arguments_) };
+}
+
 export function selectedNativeTasks(types: Types, bodies: Iterable<Body>, scalar: Render): {
   readonly type: Render;
   readonly completion: (storage: Type) => Type | undefined;
@@ -23,9 +28,7 @@ export function selectedNativeTasks(types: Types, bodies: Iterable<Body>, scalar
     if (destination === null ? !isVoid : completion !== destination) return;
     const inner = scalar(completion);
     if (inner === null) return;
-    const syntax: CsharpTypeNode = { kind: "AliasQualifiedName", alias: "global",
-      name: qualifiedCsharpType("System.Threading.Tasks", "Task", isVoid ? [] : [inner]) };
-    tasks.set(storage, { completion, syntax });
+    tasks.set(storage, { completion, syntax: nativeTaskType(inner) });
   }
   for (const body of bodies) {
     if (!body.tir.asynchronous || body.tir.generator) continue;

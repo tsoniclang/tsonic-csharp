@@ -13,7 +13,7 @@ import { sameCsharpType } from "../types/csharp-type-equality.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
 import { planNativeFieldInitializer, planScalarBody, scalarType } from "./scalar-body.js";
-import type { NativeFieldInitializer, ScalarBodyNames, ScalarBodyPlan } from "./scalar-body.js";
+import type { NativeFieldInitializer, NativeJoinedPlacement, ScalarBodyNames, ScalarBodyPlan } from "./scalar-body.js";
 import { authoredConstruction, constructorSignatureFailure, inheritedConstructorParameters } from "./authored-construction.js";
 import { authoredProperty, exposedNominals, implementInterfaceFields, interfaceDeclaration, interfaceLineage, prepareAuthoredNominals } from "./authored-class.js";
 import { sourceFileModuleClassName } from "../names/module-holder.js";
@@ -21,7 +21,7 @@ import type { AuthoredClass, AuthoredClassField, AuthoredInterface, ClassEntry, 
 import { selectedNativeMembers } from "./native-call.js";
 import { selectedNativeNominals } from "./native-nominal.js";
 import type { SelectedNominalOf } from "./native-nominal.js";
-import { selectedNativeTasks } from "./native-task.js";
+import { nativeTaskType, selectedNativeTasks } from "./native-task.js";
 import { structuralPropertyContracts } from "./structural-properties.js";
 import type { PropertyContract } from "./structural-properties.js";
 
@@ -96,6 +96,7 @@ type EntryMode = { readonly kind: "user-owned" | "generated-library" }
 
 export type ScalarProgramPlan =
   | { readonly kind: "complete"; readonly syntax: CsharpCompilationUnit; readonly startupType: string | null }
+  | { readonly kind: "async-startup-refused"; readonly mode: "generated-library" | "user-owned"; readonly origin: Origin }
   | { readonly kind: "provider-refused"; readonly origin: Origin; readonly diagnostic: ExtensionDiagnostic }
   | (Omit<Rejected, "origin"> & { readonly origin: Origin | null });
 
@@ -224,16 +225,22 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const properties = structuralPropertyContracts(typeNames, qualify, (type, owner) => usedApplications.set(type, owner),
     (stem, members) => available(stem, typeNames, members));
   let keyViewBases: (readonly [Storage, Storage])[] | null = null;
-  for (const body of ready.values()) for (const block of body.mir.blocks) for (const statement of block.statements) {
-    if (statement.kind !== "assign" || statement.value.kind !== "unary" && statement.value.kind !== "convert") continue;
-    const { operation, operands } = statement.value.operation.decision;
-    if (operation.kind === "conversion" && operation.embedding.kind === "conversion" && operation.embedding.conversion === "readonly")
-      (keyViewBases ??= []).push([operation.from, operation.to]);
-    if (operation.kind !== "property-key-view") continue;
-    const receiver = operands[0];
-    const shape = receiver === undefined ? undefined : index.types.terms[receiver];
-    if (shape?.kind !== "shape" || properties.requireKeys(shape) === null)
-      return declined("property-key traversal of a generated structural receiver", statement.origin);
+  let joinedInitializers: Set<string> | null = null;
+  for (const body of ready.values()) for (const block of body.mir.blocks) {
+    const end = block.terminator;
+    if (end.kind === "call" && end.callee.kind === "body" && end.callee.completion === "join")
+      (joinedInitializers ??= new Set()).add(instanceKey(end.callee.instance));
+    for (const statement of block.statements) {
+      if (statement.kind !== "assign" || statement.value.kind !== "unary" && statement.value.kind !== "convert") continue;
+      const { operation, operands } = statement.value.operation.decision;
+      if (operation.kind === "conversion" && operation.embedding.kind === "conversion" && operation.embedding.conversion === "readonly")
+        (keyViewBases ??= []).push([operation.from, operation.to]);
+      if (operation.kind !== "property-key-view") continue;
+      const receiver = operands[0];
+      const shape = receiver === undefined ? undefined : index.types.terms[receiver];
+      if (shape?.kind !== "shape" || properties.requireKeys(shape) === null)
+        return declined("property-key traversal of a generated structural receiver", statement.origin);
+    }
   }
   if (properties.hasKeyDemand() && keyViewBases !== null) for (const [from, to] of keyViewBases) {
     const source = index.types.terms[from];
@@ -401,7 +408,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     return null;
   }
   const construction = authoredConstruction(classes, classAt, (instance, provided) => memberCandidate(instance, provided)?.placement);
-  function bodyOf({ body, entry, placement }: Candidate): ScalarBodyPlan | NativeFieldInitializer {
+  function bodyOf({ body, entry, placement }: Candidate, joined: NativeJoinedPlacement | null = null): ScalarBodyPlan | NativeFieldInitializer {
     const owner = body.kind === "declaration" ? placement?.owner : undefined;
     const openReceiver = owner === undefined ? null : applyNominal(owner, parameter => owner.parameters.get(parameter) ?? null);
     const formals = formalNames(body, placement?.member.kind === "setter");
@@ -541,6 +548,16 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         if (instance === null) return actual.kind === "direct"
           ? native.callee(body.mir, call, actual.resolution.decision)
           : null;
+        if (actual.kind === "body" && actual.completion === "join") {
+          const target = candidateOf(instance, provided);
+          if (target === undefined || !target.body.tir.asynchronous || target.body.tir.root.kind === "SourceFile"
+            || target.body.tir.root.kind === "Block") return null;
+          return { kind: "joined-initializer", render: selected => {
+            const result = bodyOf(target, selected);
+            return result.kind !== "field-initializer" ? result
+              : { kind: "unsupported", operation: "joined lexical initializer placement", origin: call.origin };
+          } };
+        }
         if (actual.kind === "body" && call.receiver !== null) {
           const target = memberCandidate(instance, provided)?.placement;
           const receiver = call.receiver.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
@@ -579,12 +596,12 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     if (placement?.member.kind === "initializer" && placement.owner.base !== null)
       return planNativeFieldInitializer(body.mir, entry, signature, index.types, names);
     return planScalarBody(body, entry, signature, index.types, names, constructor, base,
-      placement?.member.kind === "initializer" ? { kind: "initializer", field: placement.member.field.name, enclosingFormals: placement.owner.constructorFormals }
+      joined ?? (placement?.member.kind === "initializer" ? { kind: "initializer", field: placement.member.field.name, enclosingFormals: placement.owner.constructorFormals }
       : omission ? { kind: "constructor-omission" }
-      : placement?.member.kind === "placed-initializer" && placement.member.beforeBase ? { kind: "pre-base-default" } : null);
+      : placement?.member.kind === "placed-initializer" && placement.member.beforeBase ? { kind: "pre-base-default" } : null));
   }
 
-  const initializers = new Map<Candidate, boolean>();
+  const initializers = new Map<Candidate, false | "sync" | "async">();
   const openConstructors = new Map<CsharpConstructorDeclaration, Body>();
   let startsEntry = false;
   for (const execution of index.initialization.modules) {
@@ -640,6 +657,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       if (continuations !== undefined) yield* continuations.values();
     }
     for (const row of renderEntries()) {
+      if (joinedInitializers?.has(instanceKey(row.body.instance)) === true) continue;
       if (row.placement !== null && row.body.kind !== "declaration"
         && (row.placement.owner.parameters.size !== 0 || row.placement.member.kind === "method" && row.placement.member.parameters.size !== 0
           || openMembers.has(row.body.instance.body))) {
@@ -661,11 +679,14 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       if (plan.kind === "field-initializer") return declined("authored field initializer placement", row.body.mir.blocks[0]?.origin);
       const initializer = initializers.has(row);
       if (initializer) {
-        if (plan.returnType.kind !== "PredefinedType" || plan.returnType.name !== "void" || plan.parameters.length !== 0)
+        const result = index.types.terms[row.body.mir.result];
+        if (result?.kind !== "intrinsic" || result.intrinsic !== "void" || plan.parameters.length !== 0)
           return declined("scalar module completion", row.body.mir.blocks[0]?.origin);
         const [statement] = plan.block.statements;
         if (plan.block.statements.length === 1 && statement?.kind === "ReturnStatement" && statement.expression === undefined) continue;
-        initializers.set(row, true);
+        if (plan.async !== "none" && entryMode.kind !== "generated-executable")
+          return { kind: "async-startup-refused", mode: entryMode.kind, origin: row.body.tir.root.origin };
+        initializers.set(row, plan.async === "none" ? "sync" : "async");
       }
       if (row.placement === null)
         holderOf(row.exterior ?? home).members.push(method(row, plan, row.exterior === null ? "internal" : "public"));
@@ -709,9 +730,12 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     }
   }
   const startup: CsharpStatement[] = [];
-  for (const [entry, needed] of initializers) if (needed) startup.push({ kind: "ExpressionStatement", expression: {
-    kind: "InvocationExpression", callee: member(entry.name), arguments: [],
-  } });
+  let startupAsync = false;
+  for (const [entry, mode] of initializers) if (mode !== false) {
+    const call: CsharpExpression = { kind: "InvocationExpression", callee: member(entry.name), arguments: [] };
+    startupAsync ||= mode === "async";
+    startup.push({ kind: "ExpressionStatement", expression: mode === "async" ? { kind: "AwaitExpression", expression: call } : call });
+  }
   if (startup.length !== 0) {
     if (entryMode.kind === "generated-library") members.push(moduleInitializerMethod(available("initializeModule", used), startup));
     else if (entryMode.kind === "user-owned") {
@@ -852,6 +876,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       return declined("authored public type name in its native declaring scope", owner.origin);
     declarations.push(exposedTypes.has(owner) ? { ...declaration, modifiers: ["public"] } : declaration);
   }
+  let entryStatements: readonly CsharpStatement[] = startup;
+  const entryMethods: CsharpTypeMember[] = [];
+  const voidType: CsharpTypeNode = { kind: "PredefinedType", name: "void" };
   if (entryMode.kind === "generated-executable" && entryMode.driver !== undefined) {
     const { driver } = entryMode;
     const type = driver.declaringType;
@@ -863,14 +890,20 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       arguments_.push(syntax);
     }
     const owner = csharpQualifiedStaticOwner(type, arguments_);
-    const method = tryCsharpIdentifier(driver.runMethodName);
+    const method = tryCsharpIdentifier(startupAsync ? driver.runWithEntrypointMethodName : driver.runMethodName);
     if (owner === undefined || method === undefined) return declined("the provider binary execution driver's entrypoint");
-    startup.push(binaryExecutionDriverStatement({ runMethodName: method, runWithEntrypointMethodName: driver.runWithEntrypointMethodName }, owner));
+    if (startupAsync) {
+      const name = "runSelectedModules";
+      entryMethods.push({ kind: "MethodDeclaration", name, modifiers: ["private", "static", "async"],
+        returnType: nativeTaskType(voidType), parameters: [], body: { kind: "Block", statements: startup } });
+      entryStatements = [binaryExecutionDriverStatement(owner, method, { kind: "InvocationExpression", callee: identifier(name), arguments: [] })];
+      startupAsync = false;
+    } else startup.push(binaryExecutionDriverStatement(owner, method));
   }
   if (startupType !== null) declarations.push({ kind: "ClassDeclaration", name: startupType, modifiers: ["internal", "static"], members: [{
-    kind: "MethodDeclaration", name: "Main", modifiers: ["private", "static"], returnType: { kind: "PredefinedType", name: "void" },
-    parameters: [], body: { kind: "Block", statements: startup },
-  }] });
+    kind: "MethodDeclaration", name: "Main", modifiers: startupAsync ? ["private", "static", "async"] : ["private", "static"],
+    returnType: startupAsync ? nativeTaskType(voidType) : voidType, parameters: [], body: { kind: "Block", statements: entryStatements },
+  }, ...entryMethods] });
   return { kind: "complete", startupType, syntax: { kind: "CompilationUnit", usings: [],
     members: namespace === null ? declarations : [{ kind: "NamespaceDeclaration", name: namespace, members: declarations }] } };
 }

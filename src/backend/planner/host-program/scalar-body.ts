@@ -13,6 +13,7 @@ import { objectShapeMemberTargetName } from "../../../policy/types/objects/objec
 import { assembleNativeBlocks, blockLabel, cleanupLabel, jumpTo, nativeProtectionOf } from "./protected-control.js";
 import type { LocalAccess, NativeProtection } from "./protected-control.js";
 import { emitInterpolation } from "./interpolation.js";
+import { nativeTaskType } from "./native-task.js";
 import type { NativeInterpolation } from "./interpolation.js";
 import type {
   CsharpArgument, CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode, CsharpTypeParameter,
@@ -78,6 +79,8 @@ export interface ScalarBodyNames {
 type ScalarAccess = ScalarBodyNames & {
   readonly allocateObject: (local: MirLocal, shape: PropertyShape, receiver: MirPlace["id"]) => CsharpTypeNode | null;
   readonly generated: (stem: string) => string;
+  readonly labelOf: (name: string) => string;
+  readonly placementPrefix: (block: MirBlock["id"]) => string;
   readonly local: (local: MirLocal["id"], access: LocalAccess) => CsharpExpression | null;
   readonly localName: (local: MirLocal["id"]) => string;
 };
@@ -85,6 +88,7 @@ type ScalarAccess = ScalarBodyNames & {
 export type ScalarCallTarget =
   | { readonly kind: "invoke"; readonly member: CsharpExpression; readonly defaults?: readonly CsharpArgument[];
       readonly argumentNames?: readonly string[] }
+  | { readonly kind: "joined-initializer"; readonly render: (scope: NativeJoinedPlacement) => ScalarBodyPlan }
   | { readonly kind: "construct"; readonly type: CsharpTypeNode; readonly defaults?: readonly CsharpArgument[] }
   | { readonly kind: "base-invoke"; readonly name: string; readonly typeArguments: readonly CsharpTypeNode[] }
   | { readonly kind: "pre-base-default"; readonly member: CsharpExpression }
@@ -110,6 +114,19 @@ export type ScalarBodyPlan =
       readonly initializer: { readonly kind: "base"; readonly arguments: readonly CsharpArgument[]; readonly beforeFields: readonly CsharpTypeNode[] | null }
         | { readonly kind: "this"; readonly arguments: readonly CsharpArgument[]; readonly next: Entry } | null }
   | Refused;
+
+export interface NativeJoinedPlacement {
+  readonly kind: "joined-initializer";
+  readonly prefix: string;
+  readonly captures: readonly CsharpArgument[];
+  readonly receiver: CsharpExpression | null;
+  readonly destination: CsharpExpression;
+}
+
+interface PlacedResult {
+  readonly destination: CsharpExpression;
+  readonly done: string;
+}
 
 const name = (value: string): CsharpExpression => ({ kind: "IdentifierName", name: value });
 const number = (value: number): CsharpExpression => ({ kind: "NumericLiteralExpression", value });
@@ -728,13 +745,15 @@ interface ScalarTransfer {
   readonly statements: readonly CsharpStatement[];
   readonly successors: readonly MirBlock["id"][];
   readonly indexed?: { readonly target: MirBlock["id"]; readonly access: IndexedAccess };
+  readonly awaiting?: boolean;
+  readonly unsafe?: boolean;
 }
 
 function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAccess,
   protection: NativeProtection | null, next: MirBlock["id"] | undefined, indexed: IndexedAccess | null,
-  initializerField: string | null): ScalarTransfer | Refused {
+  placement: PlacedResult | null): ScalarTransfer | Refused {
   const end = block.terminator;
-  const jump = (target: MirBlock["id"]) => jumpTo(protection?.branchLabel(block, target) ?? blockLabel(target));
+  const jump = (target: MirBlock["id"]) => jumpTo(protection?.branchLabel(block, target) ?? names.labelOf(blockLabel(target)));
   const transfer = (target: MirBlock["id"], before: readonly CsharpStatement[] = []): ScalarTransfer => ({
     statements: target === next ? before : [...before, jump(target)], successors: [target],
   });
@@ -801,7 +820,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       if (part?.kind !== "finally" || protection?.regionAt(part.region)?.cleanup !== end.entry)
         return refuse(end.origin, "selected cleanup resumption");
       return protection.resume(block, end.entry) ?? {
-        statements: next === undefined ? [] : [jumpTo(cleanupLabel(part.region))], successors: [],
+        statements: next === undefined ? [] : [jumpTo(names.labelOf(cleanupLabel(part.region)))], successors: [],
       };
     }
     case "cleanup-discard": return block.tryPart !== null && protection?.routed(end.entry) === true
@@ -827,14 +846,13 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       return transfer(end.next, begin);
     }
     case "return": {
-      if (end.value === null) return initializerField === null ? { statements: [{ kind: "ReturnStatement" }], successors: [] }
-        : refuse(end.origin, "authored field initializer result");
+      if (end.value === null) return placement === null ? { statements: [{ kind: "ReturnStatement" }], successors: [] }
+        : refuse(end.origin, "placed initializer result");
       const operand = operandOf(body, types, names, end.value);
       if (operand === null) return refuse(end.origin, "return operand");
-      if (initializerField === null) return { statements: [{ kind: "ReturnStatement", expression: operand }], successors: [] };
-      const field: CsharpExpression = { kind: "SimpleMemberAccessExpression", receiver: name("this"), name: initializerField };
-      const store = assignment(field, operand);
-      return { statements: next === undefined ? [store] : [store, jumpTo("initializerDone")], successors: [] };
+      if (placement === null) return { statements: [{ kind: "ReturnStatement", expression: operand }], successors: [] };
+      const store = assignment(placement.destination, operand);
+      return { statements: next === undefined ? [store] : [store, jumpTo(placement.done)], successors: [] };
     }
     case "await": {
       if (end.route !== "native-promise" || !unwinds(end.unwind)) return refuse(end.origin, "native task await transfer");
@@ -951,6 +969,17 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       } else {
         const target = names.callee(end, provided);
         if (target === null) return refuse(end.origin, "scalar direct callee");
+        if (target.kind === "joined-initializer") {
+          const destination = end.destination === null ? null : placeOf(body, types, names, end.destination, "location");
+          const receiver = end.receiver === null ? null : operandOf(body, types, names, end.receiver);
+          if (destination === null || end.receiver !== null && receiver === null)
+            return refuse(end.origin, "joined initializer destination or receiver");
+          const placed = target.render({ kind: "joined-initializer", prefix: names.placementPrefix(block.id),
+            destination, receiver, captures: arguments_ });
+          if (placed.kind !== "complete") return placed;
+          const continued = transfer(end.next, [{ kind: "Block", body: placed.block }]);
+          return { ...continued, awaiting: placed.async === "with-await", unsafe: placed.unsafe };
+        }
         if ("defaults" in target && target.defaults !== undefined) arguments_.push(...target.defaults);
         if (target.kind === "invoke" && target.argumentNames !== undefined) {
           if (arguments_.length !== target.argumentNames.length) return refuse(end.origin, "selected native named argument count");
@@ -1146,7 +1175,8 @@ function expressionPrefix(body: MirBody, entry: Entry, block: MirBlock, types: T
     return true;
   };
   let destination: MirLocal["id"] | null = null;
-  const prefix: ScalarAccess = { ...names, localName, generated, allocateObject: () => null, staticField: () => null, field: () => null, formalField: () => null,
+  const prefix: ScalarAccess = { ...names, localName, generated, labelOf: name => name, placementPrefix: block => `joined${block}_`,
+    allocateObject: () => null, staticField: () => null, field: () => null, formalField: () => null,
     local(local, role) {
       if (role === "write" || role === "location") return local === destination ? name(localName(local)) : null;
       if (role !== "read") return null;
@@ -1299,21 +1329,32 @@ function omissionInitializer(body: MirBody, entry: Entry, signature: Signature, 
 
 export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind: "template" }>, entry: Entry, signature: Signature, types: Types,
   names: ScalarBodyNames, constructor: boolean, base: NativeBasePlacement | null, scope: { readonly kind: "initializer"; readonly field: string;
-    readonly enclosingFormals: ReadonlySet<string> } | { readonly kind: "pre-base-default" | "constructor-omission" } | null): ScalarBodyPlan {
+    readonly enclosingFormals: ReadonlySet<string> } | { readonly kind: "pre-base-default" | "constructor-omission" } | NativeJoinedPlacement | null): ScalarBodyPlan {
   const { mir: body, tir } = selected;
   const { asynchronous } = tir;
   const header = body.blocks[0];
   if (header === undefined) throw new Error("A selected body must carry its entry.");
   const fixed = fixedFormalCount(signature);
+  const joined = scope?.kind === "joined-initializer" ? scope : null;
   const initializerField = scope?.kind === "initializer" ? scope.field : null;
   const reserved = new Set(names.formals.values());
   if (scope?.kind === "initializer") for (const formal of scope.enclosingFormals) reserved.add(formal);
   for (const parameter of names.methodParameters) reserved.add(parameter.name);
   const generated = (stem: string): string => {
-    let candidate = initializerField === null ? stem : `initial_${stem}`;
+    let candidate = joined !== null ? joined.prefix + stem : initializerField === null ? stem : `initial_${stem}`;
     while (reserved.has(candidate)) candidate += "_";
     return candidate;
   };
+  const labelOf = (label: string): string => joined === null ? label : joined.prefix + label;
+  const placementPrefix = (block: MirBlock["id"]): string => {
+    let prefix = labelOf(`joined${block}_`);
+    while ([...reserved].some(name => name.replace(/^@/u, "").startsWith(prefix))) prefix += "_";
+    return prefix;
+  };
+  const placedResult: PlacedResult | null = joined !== null ? { destination: joined.destination, done: labelOf("initializerDone") }
+    : initializerField === null ? null : {
+      destination: { kind: "SimpleMemberAccessExpression", receiver: name("this"), name: initializerField }, done: "initializerDone",
+    };
   const selectedLocalName = (id: MirLocal["id"]): string => {
     const role = body.locals[id]?.role;
     return (role?.kind === "parameter" ? names.formals.get(role.index) : undefined) ?? generated(localName(id));
@@ -1326,15 +1367,22 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
   if (initializerField !== null && (names.receiver === null || asynchronous || constructor || entry.provided !== 0
     || signature.parameters.length !== 0 || body.tryRegions.length !== 0))
     return refuse(header.origin, "authored field initializer entry");
+  if (joined !== null && (!asynchronous || tir.generator || constructor || base !== null || fixed !== 0 || signature.parameters.length !== 0
+    || entry.provided !== 0 || joined.captures.length !== tir.captures.length || (joined.receiver === null) !== (names.receiver === null)))
+    return refuse(header.origin, "joined lexical initializer entry");
   if (entry.provided > fixed || !constructor && signature.kind !== "call" || signature.receiver !== null)
     return refuse(header.origin, "scalar call signature");
   const declaredResult = constructor ? body.result : signature.result;
-  const result = names.type(declaredResult);
-  if (result === null || (asynchronous ? names.taskCompletion(declaredResult) : declaredResult) !== body.result
-    || constructor && (result.kind !== "PredefinedType" || result.name !== "void"))
+  const carrier = names.type(declaredResult);
+  const asyncModule = asynchronous && tir.root.kind === "SourceFile";
+  const placedAsync = asyncModule || joined !== null;
+  if (carrier === null || (asynchronous && !placedAsync ? names.taskCompletion(declaredResult) : declaredResult) !== body.result
+    || constructor && (carrier.kind !== "PredefinedType" || carrier.name !== "void"))
     return refuse(header.origin, "scalar return type");
+  const result = asyncModule ? nativeTaskType(carrier) : carrier;
   const formals = new Map<number, CsharpParameter>();
   const captures: (CsharpParameter | undefined)[] = [];
+  let joinedLocations: Map<MirLocal["id"], CsharpExpression> | null = null;
   const variables: CsharpStatement[] = [];
   let unsafe = csharpTypeRequiresUnsafe(result);
   let receiver: MirLocal["id"] | null = null;
@@ -1362,7 +1410,14 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
       else return refuse(local.origin, "scalar omitted formal storage");
     } else if (local.role.kind === "capture" && (local.mode === "captured-value" || local.mode === "captured-location")) {
       const name = selectedLocalName(local.id);
-      captures[local.role.index] = local.mode === "captured-location" ? { name, type, passing: "ref" } : { name, type };
+      if (joined === null) captures[local.role.index] = local.mode === "captured-location" ? { name, type, passing: "ref" } : { name, type };
+      else {
+        const input = joined.captures[local.role.index];
+        if (input === undefined || input.passing !== (local.mode === "captured-location" ? "ref" : undefined))
+          return refuse(local.origin, "joined lexical capture");
+        if (local.mode === "captured-location") (joinedLocations ??= new Map()).set(local.id, input.expression);
+        else variables.push({ kind: "LocalDeclarationStatement", name, type, initializer: input.expression });
+      }
     } else if (local.role.kind === "returned-location") {
       if (!isReturnedLocationLocal(local)) return refuse(local.origin, "managed result location mode");
     } else if (local.mode === "local") {
@@ -1386,7 +1441,7 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
     parameters.push(rest);
   }
   const targets = new Set<string>();
-  const protection = body.tryRegions.length === 0 ? null : nativeProtectionOf(body, selectedLocalName, generated);
+  const protection = body.tryRegions.length === 0 ? null : nativeProtectionOf(body, selectedLocalName, generated, labelOf);
   const usedExceptions = protection === null ? null : new Set<MirLocal["id"]>();
   const storage = protection?.storage ?? null;
   let emitting = header;
@@ -1408,15 +1463,18 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
     } else prior[directPart] = key;
   }
   const allocatedType = (local: string) => allocatedLocals?.get(local);
-  const access: ScalarAccess = { ...names, generated, localName: selectedLocalName, allocateObject: (local, shape, receiver) => {
+  const access: ScalarAccess = { ...names, generated, labelOf, placementPrefix, localName: selectedLocalName, allocateObject: (local, shape, receiver) => {
     const keys = orderedProperties?.get(receiver);
     if (keys != null) for (const key of keys) if (key === undefined) return null;
     const type = names.objectAllocation(shape, keys ?? null);
     if (type !== null) (allocatedLocals ??= new Map()).set(selectedLocalName(local.id), type);
     return type;
   }, local: (local, role) => {
-    if (local === receiver) return scope?.kind === "pre-base-default" || scope?.kind === "constructor-omission" ? null : name("this");
+    if (local === receiver) return scope?.kind === "pre-base-default" || scope?.kind === "constructor-omission" ? null
+      : joined === null ? name("this") : joined.receiver;
     if (prefix?.temporaries.has(local) === true) return null;
+    const alias = joinedLocations?.get(local);
+    if (alias !== undefined) return alias;
     if (body.locals[local]?.role.kind === "exception") usedExceptions?.add(local);
     storage?.note(emitting, local, role);
     return name(selectedLocalName(local));
@@ -1429,7 +1487,7 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
   let awaiting = false;
   let interpolations: Map<MirBlock["id"], NativeInterpolation<MirBlock["id"]>> | null = null;
   const statements = new Map<MirBlock["id"], { readonly incomingIndex: MirPlace["id"] | null; readonly emitted: readonly CsharpStatement[];
-    readonly successors: ScalarTransfer["successors"] }>();
+    readonly successors: ScalarTransfer["successors"]; readonly awaiting: boolean }>();
   const pending: { readonly id: MirBlock["id"]; readonly indexed: IndexedAccess | null }[] = [{ id: first, indexed: null }];
   for (let work = pending.pop(); work !== undefined; work = pending.pop()) {
     const { id } = work;
@@ -1453,7 +1511,7 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
       }
     }
     const next = protection === null ? body.blocks[id + 1]?.id : protection.next(id);
-    const end = scalarEnd(block, body, types, access, protection, next, indexed, initializerField);
+    const end = scalarEnd(block, body, types, access, protection, next, indexed, placedResult);
     if ("kind" in end) return end;
     const stage = block.terminator;
     if (stage.kind === "interpolate") {
@@ -1472,7 +1530,9 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
         group.parts.set(id, { ...position, value, destination, textType });
       }
     }
-    if (block.terminator.kind === "await") awaiting = true;
+    const suspends = stage.kind === "await" || end.awaiting === true;
+    awaiting ||= suspends;
+    unsafe ||= end.unsafe === true;
     if (block.terminator.kind === "invoke") {
       const { kind } = block.terminator.operation.decision.operation;
       unsafe ||= kind === "pointer-read" || kind === "pointer-write";
@@ -1489,7 +1549,7 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
         if (branch.kind === "GotoStatement") targets.add(branch.label);
       }
     }
-    statements.set(id, { incomingIndex, emitted, successors: end.successors });
+    statements.set(id, { incomingIndex, emitted, successors: end.successors, awaiting: suspends });
     for (const successor of end.successors) pending.push({ id: successor, indexed: end.indexed?.target === successor ? end.indexed.access : null });
     const region = protection?.regionAt(block.id);
     if (region?.handler != null) pending.push({ id: region.handler, indexed: null });
@@ -1503,7 +1563,7 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
       const seen = new Set<MirBlock["id"]>();
       for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
         if (seen.has(current) || group.parts.get(current)?.destination != null) continue;
-        if (body.blocks[current]?.terminator.kind === "await") return true;
+        if (statements.get(current)?.awaiting === true) return true;
         seen.add(current);
         for (const successor of statements.get(current)?.successors ?? []) pending.push(successor);
       }
@@ -1524,7 +1584,7 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
   };
   const regions = protection?.assemble(statementAt, targets, local => usedExceptions?.has(local) === true);
   const roots = protection?.root ?? physicalBlocks(body);
-  const entryLabel = protection?.branchLabel(null, first) ?? blockLabel(first);
+  const entryLabel = protection?.branchLabel(null, first) ?? labelOf(blockLabel(first));
   if (storage !== null || allocatedLocals !== null) {
     const crossing = storage?.crossingNames();
     let retained = 0;
@@ -1539,9 +1599,9 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
     }
     variables.length = retained;
   }
-  for (const statement of assembleNativeBlocks(roots, entryLabel, statementAt, targets, regions)) variables.push(statement);
-  if (targets.has("initializerDone"))
-    variables.push({ kind: "LabeledStatement", name: "initializerDone", statement: { kind: "EmptyStatement" } });
+  for (const statement of assembleNativeBlocks(roots, entryLabel, statementAt, targets, regions, labelOf)) variables.push(statement);
+  if (placedResult !== null && targets.has(placedResult.done))
+    variables.push({ kind: "LabeledStatement", name: placedResult.done, statement: { kind: "EmptyStatement" } });
   return { kind: "complete", parameters, typeParameters: names.methodParameters, returnType: result, block: content(variables), unsafe, initializer: prefix === null ? null : { kind: "base", ...prefix.initializer },
     async: !asynchronous ? "none" : awaiting ? "with-await" : "without-await" };
 }

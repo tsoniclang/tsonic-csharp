@@ -65,13 +65,13 @@ function throwPending(expression: CsharpExpression): CsharpStatement {
 }
 
 export function* assembleNativeBlocks(positions: Iterable<Position>, entryLabel: string, statements: StatementsOf, targets: Set<string>,
-  regions: ReadonlyMap<BlockId, CsharpStatement> | undefined): Generator<CsharpStatement> {
+  regions: ReadonlyMap<BlockId, CsharpStatement> | undefined, labelOf: (name: string) => string): Generator<CsharpStatement> {
   let entered = false;
   for (const position of positions) {
     const rows = typeof position === "number" ? statements(position) : undefined;
     const region = typeof position !== "number" ? regions?.get(position.region) : undefined;
     if (rows === undefined && region === undefined) continue;
-    const label = typeof position === "number" ? blockLabel(position) : regionLabel(position.region);
+    const label = labelOf(typeof position === "number" ? blockLabel(position) : regionLabel(position.region));
     if (!entered) {
       entered = true;
       if (entryLabel !== label) {
@@ -89,7 +89,8 @@ function blockOf(statements: readonly CsharpStatement[]): CsharpBlock {
   return { kind: "Block", statements };
 }
 
-export function nativeProtectionOf(body: Body, localName: (local: LocalId) => string, generated: (stem: string) => string): NativeProtection {
+export function nativeProtectionOf(body: Body, localName: (local: LocalId) => string, generated: (stem: string) => string,
+  labelOf: (name: string) => string): NativeProtection {
   const pendingException = (cleanup: BlockId): string => generated(`pendingException${cleanup}`);
   const pendingTarget = (cleanup: BlockId): string => generated(`pendingTarget${cleanup}`);
   const root: Position[] = [];
@@ -193,7 +194,7 @@ export function nativeProtectionOf(body: Body, localName: (local: LocalId) => st
   }
   function branchLabel(from: Block | null, target: BlockId): string {
     const part = from === null ? null : nativePart(from.tryPart);
-    return regions.has(target) && !(part?.region === target && part.kind === "try") ? regionLabel(target) : blockLabel(target);
+    return labelOf(regions.has(target) && !(part?.region === target && part.kind === "try") ? regionLabel(target) : blockLabel(target));
   }
   function unwinds(block: Block, unwind: Unwind): boolean {
     if (unwind.kind === "escape") return true;
@@ -222,7 +223,7 @@ export function nativeProtectionOf(body: Body, localName: (local: LocalId) => st
     if (route === undefined) return null;
     return { statements: [
       ...(route.resumes && route.continuations.size > 1 ? [assign(variable(pendingTarget(cleanup)), literalNumber(continuation))] : []),
-      jumpTo(blockLabel(cleanup)),
+      jumpTo(labelOf(blockLabel(cleanup))),
     ], successors: [] };
   }
   function resume(block: Block, cleanup: BlockId): RoutedTransfer | null {
@@ -254,7 +255,8 @@ export function nativeProtectionOf(body: Body, localName: (local: LocalId) => st
     for (const region of [...regions.values()].reverse()) {
       const { parts, entry, handler, cleanup } = region;
       if (statements(entry) === undefined) continue;
-      const render = (kind: Part["kind"], start: BlockId) => [...assembleNativeBlocks(parts[kind], blockLabel(start), statements, targets, native)];
+      const render = (kind: Part["kind"], start: BlockId) =>
+        [...assembleNativeBlocks(parts[kind], labelOf(blockLabel(start)), statements, targets, native, labelOf)];
       const tryBody = blockOf(render("try", entry));
       let catchClause: CsharpCatchClause | undefined;
       if (handler !== null) {
@@ -289,7 +291,7 @@ export function nativeProtectionOf(body: Body, localName: (local: LocalId) => st
           native.set(entry, { kind: "Block", body: blockOf(outside) });
           continue;
         }
-        const end = cleanupLabel(entry);
+        const end = labelOf(cleanupLabel(entry));
         if (targets.has(end)) rows.push(labelAt(end));
         finallyBody = blockOf(rows);
       }

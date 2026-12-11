@@ -68,8 +68,8 @@ test("installed policy selects the actual checked signature, not a peer with the
             { source: identity("refused"), diagnostic }, { source: identity("flip", "not_the_issued_name"), diagnostic },
             { source: staticIdentity("refused"), diagnostic },
             { source: { ...staticIdentity("flip"), memberKey: { kind: "property-key", name: "keep" } }, diagnostic },
-          ]),
-          runtime: { artifacts: [{ kind: "source", path: "PolicyOps.cs", text: 'namespace PolicyFixture; public static class Ops { public static bool Same(bool x) => x; public static bool Opposite(bool x) => !x; public static bool Permute(bool one, bool two) => one && !two; }' }] }
+          ], { id: "fixture.driver", declaringType, runMethodName: "Run", runWithEntrypointMethodName: "RunEntrypoint" }),
+          runtime: { artifacts: [{ kind: "source", path: "PolicyOps.cs", text: 'namespace PolicyFixture; public static class Ops { public static bool Same(bool x) => x; public static bool Opposite(bool x) => !x; public static bool Permute(bool one, bool two) => one && !two; public static void Run() => System.Console.Write(":driver"); public static void RunEntrypoint(System.Threading.Tasks.Task entry) { entry.GetAwaiter().GetResult(); System.Console.Write(":driver completed entry"); } }' }] }
         });
       }`);
     const request = { package: fixture.packageOf(packageRoot), packageName, packageRoot, entry };
@@ -78,9 +78,11 @@ test("installed policy selects the actual checked signature, not a peer with the
     const selection = { providerId: "csharp-provider", capabilityIds: [packageName], surfaceIds: [],
       target: { id: "csharp", surfaces: [], options: { kind: "record", fields: [["assemblyName", "Policy"]] } } };
     const paths = { projectDirectory: repo, targetOutputRoot: resolve(root, "generated"), cacheRoot: resolve(repo, ".temp/selected-cache") };
-    const compile = (source, entries) => compileCsharpSession({ limits: analysisLimits(), targetModule: fixture.packageOf(csharpPackageRoot),
-      capabilityModules: [request.package], selection }, paths, () =>
-      fixture.captureProject({ libraries: [], sourceFiles: { "main.ts": source },
+    const compile = (source, entries, { libraries = [], executable = false } = {}) => compileCsharpSession({ limits: analysisLimits(),
+      targetModule: fixture.packageOf(csharpPackageRoot), capabilityModules: [request.package], selection: executable
+        ? { ...selection, target: { ...selection.target, options: { kind: "record", fields: [["assemblyName", "Policy"], ["outputType", "Exe"]] } } }
+        : selection }, paths, () =>
+      fixture.captureProject({ libraries, sourceFiles: { "main.ts": source },
         providerPackages: [csharpPackageInput(), { root: packageRoot, name: packageName, version: "1.0.0", pluginEntry: entry }],
         externalEntries: entries.map(name => ({ module: fixture.moduleOf(fixture.packageOf("/project"), "src/main.ts"), name })) }),
     (program, options, target) => target.handoff(program, options), loaded.value);
@@ -130,6 +132,28 @@ export function ordered(value:boolean):boolean { return permute(left(value), rig
     writeFileSync(resolve(runner, "Program.cs"), 'System.Console.Write($"{PolicyFixture.Ops.Same(true)}:"); System.Console.Write($"{Module.first(true)}:{Module.second(true)}:{Module.firstMember(true)}:{Module.secondMember(true)}:"); System.Console.Write(Module.ordered(true));');
     assert.equal(execFileSync("dotnet", ["run", "--project", "Runner.csproj", "--disable-build-servers"],
       { cwd: runner, encoding: "utf8" }), "initialized:True:True:False:False:True:left:right:False");
+
+    const startup = `import { Console } from "@tsonic/dotnet/System.js";
+async function read():Promise<boolean> { return true; }
+const flag:boolean = await read();
+if (flag) Console.Write("selected store");`;
+    const libraries = fixture.sdk.getBundledLibraryClosure(["lib.es5.d.ts"]);
+    for (const [text, invocation, expected] of [
+      [startup, /global::PolicyFixture\.Ops\.RunEntrypoint\(runSelectedModules\(\)\)/u, "selected store:driver completed entry"],
+      [startup.replace("await read()", "true"), /global::PolicyFixture\.Ops\.Run\(\)/u, "selected store:driver"],
+    ]) {
+      const executable = compile(text, [], { libraries, executable: true });
+      assert.equal(executable.kind, "ok", executable.diagnostics[0]?.message);
+      assert.match(executable.value.artifacts.find(row => row.path === "Module.cs").text, invocation);
+      const directory = mkdtempSync(resolve(root, "driver-"));
+      for (const artifact of executable.value.artifacts) {
+        const path = resolve(directory, artifact.path);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, artifact.text);
+      }
+      assert.equal(execFileSync("dotnet", ["run", "--project", "Policy.csproj", "--disable-build-servers"],
+        { cwd: directory, encoding: "utf8" }), expected);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -762,6 +762,51 @@ Console.Write($"{await result}|{object.ReferenceEquals(original, Module.lone(() 
     "False|1.5:False!|True|caught|0");
 });
 
+test("a lexical initializer joins a pending await in its caller without an extra task or capture cell", async () => {
+  const source = `
+export async function placed(pending: Promise<boolean>, initial: boolean, perform: boolean): Promise<boolean> {
+  let cell = initial;
+  const saved = perform ? (cell = await pending) : false;
+  return cell && saved;
+}`;
+  const result = await compileReflectedSource(source, ["placed"], (program, options, target) => {
+    const selected = program.modules.flatMap(module => module.bodies).filter(body => body.kind === "selected");
+    const exposure = program.index.initialization.external.find(entry => entry.name === "placed");
+    const owner = selected.find(body => body.tir.owner === exposure.definitions[0]);
+    const joins = owner.mir.blocks.map(block => block.terminator)
+      .filter(end => end.kind === "call" && end.callee.kind === "body" && end.callee.completion === "join");
+    assert.equal(joins.length, 1);
+    const [join] = joins;
+    assert.equal(join.callee.captures.some(capture => capture.capture === "captured-location"), true);
+    const initializer = selected.find(body => body.instance.body === join.callee.instance.body);
+    assert.equal(initializer.tir.asynchronous, true);
+    assert.equal(initializer.mir.blocks.filter(block => block.terminator.kind === "await").length, 1);
+    return target.handoff(program, options);
+  }, [], { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal((artifact.text.match(/\basync\b/g) ?? []).length, 1, "only the authored callable needs a native async method");
+  assert.equal((artifact.text.match(/\bawait\b/g) ?? []).length, 1, "the lexical await is not wrapped or duplicated");
+  assert.equal(runNative(artifact, `
+using System;
+using System.Threading.Tasks;
+var pending = new TaskCompletionSource<bool>();
+var skipped = Module.placed(pending.Task, true, false);
+if (!skipped.IsCompletedSuccessfully) throw new Exception("The unselected await opened its pending task.");
+Console.Write(skipped.IsCompletedSuccessfully + "|" + (await skipped) + "|");
+var running = Module.placed(pending.Task, false, true);
+Console.Write(running.IsCompleted + "|");
+pending.SetResult(true);
+Console.Write((await running) + "|");
+var fault = new TaskCompletionSource<bool>();
+var rejected = Module.placed(fault.Task, false, true);
+var failure = new InvalidOperationException("original");
+fault.SetException(failure);
+try { _ = await rejected; }
+catch (InvalidOperationException error) { Console.Write(object.ReferenceEquals(failure, error)); }
+`), "True|False|False|True|True");
+});
+
 test("selected native string concatenation preserves operand order and the actual unwind", async () => {
   const source = `let reached:boolean = false;
 function first():string { reached = true; return "before"; }
@@ -5667,6 +5712,37 @@ export function step(): void { Console.WriteLine("step"); }` };
   const invalid = await compileReflectedSource(source + "\nunresolved;", ["Main"], () =>
     assert.fail("an invalid entry source must not emit or invoke dotnet"), [], { options, sources });
   assert.deepEqual(invalid.diagnostics.map(row => row.code.rendered), ["TS2304"]);
+});
+
+test("executable startup joins a dependency's initializer before reading its completed store", async () => {
+  const source = `
+import { Console } from "@tsonic/dotnet/System.js";
+import { flag } from "./dependency.js";
+if (flag) Console.WriteLine("entry after store");
+else Console.WriteLine("entry before store");`;
+  const sources = { "dependency.ts": `
+import { Console } from "@tsonic/dotnet/System.js";
+async function read(): Promise<boolean> { return true; }
+Console.WriteLine("dependency before await");
+export const flag: boolean = await read();
+Console.WriteLine("dependency after store");` };
+  const options = { kind: "record", fields: [["assemblyName", "JoinedDependency"], ["outputType", "Exe"]] };
+  const result = await compileReflectedSource(source, [], emitScalarTarget, [], { sources, options, library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /private static async global::System\.Threading\.Tasks\.Task Main\(\)/u);
+  assert.equal((artifact.text.match(/\basync\b/g) ?? []).length, 3, "only Main, the module, and the authored callable have native async methods");
+  const project = result.value.artifacts.find(row => row.path === "JoinedDependency.csproj");
+  assert.ok(project);
+  const directory = mkdtempSync(resolve(repoRoot, ".temp/joined-dependency-"));
+  writeReturnedArtifacts(directory, result.value.artifacts);
+  const output = execFileSync("dotnet", ["run", "--project", project.path, "--configuration", "Release", "--disable-build-servers"],
+    { cwd: directory, encoding: "utf8", env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" } }).trim();
+  assert.equal(output, "dependency before await\ndependency after store\nentry after store");
+  const library = await compileReflectedSource(source, [], emitScalarTarget, [], { sources, library: "es5" });
+  assert.equal(library.kind, "refused");
+  assert.deepEqual(library.diagnostics.map(row => row.code.rendered), ["CSHARP_ASYNC_LIBRARY_MODULE_INITIALIZATION_UNSUPPORTED"]);
+  assert.equal(Object.hasOwn(library, "value"), false);
 });
 
 test("an authored class cannot capture the generated executable entry type", async () => {
