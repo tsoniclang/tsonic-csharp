@@ -2732,6 +2732,22 @@ test("a user utility alias transports its concrete authored native carrier, not 
     "-2147483648:0.5");
 });
 
+test("NoInfer preserves the selected native argument and the original checker refusal", async () => {
+  const source = `
+    function choose<C>(value:C, fallback:NoInfer<C>):C { void fallback; return value; }
+    export function chooseLiteral():string { return choose("red", "red"); }
+  `;
+  const result = await compileReflectedSource(source, ["chooseLiteral"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.doesNotMatch(artifact.text, /\bNoInfer\b/u);
+  assert.equal(runNative(artifact, "System.Console.Write(Module.chooseLiteral());"), "red");
+  const invalid = source.replace("choose<C>", "choose<C extends string>").replace('"red", "red"', '"red", "wrong"');
+  const refused = await compileReflectedSource(invalid, ["chooseLiteral"], () =>
+    assert.fail("the original checker refusal must precede native emission"));
+  assert.deepEqual(refused.diagnostics.map(row => row.code.rendered), ["TS2345"]);
+});
+
 test("a derived interface accesses the property declared by its native base interface", async () => {
   const result = await compileReflectedSource(`
     interface BaseSlot { value:boolean; }
