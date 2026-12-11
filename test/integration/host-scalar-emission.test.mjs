@@ -3965,6 +3965,30 @@ test("generic callbacks use native parameter types from written binders and inde
   `), "off:True:False:word!");
 });
 
+test("a written native generic argument keeps its carrier in a selected callback signature", async () => {
+  const source = `
+import type { int } from "@tsonic/csharp/types.js";
+function transform<T, U>(value: T, fn: (input: T) => U): U { return fn(value); }
+export function text(value: int): string { return transform<int, string>(value, input => \`N=\${input}\`); }
+export function decimal(value: number): string { return transform<number, string>(value, input => \`N=\${input}\`); }`;
+  const result = await compileReflectedSource(source, ["text", "decimal"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /global::System\.Func<int, string>/u);
+  assert.match(artifact.text, /global::System\.Func<double, string>/u);
+  assert.equal(runNative(artifact, 'System.Console.Write($"{Module.text(7)}:{Module.@decimal(2.5)}");'), "N=7:N=2.5");
+
+  const invalid = source.replace("input => `N=${input}`", "(input: string) => input");
+  const rejected = await compileReflectedSource(invalid, ["text"], () => assert.fail("a different callback parameter reached C#"));
+  assert.equal(rejected.kind, "refused");
+  assert.deepEqual(rejected.diagnostics.map(row => row.code.rendered), ["TS2345"]);
+
+  const concatenation = source.replace("input => `N=${input}`", 'input => "N=" + input');
+  const mixed = await compileReflectedSource(concatenation, ["text"], () => assert.fail("implicit native string conversion reached C#"));
+  assert.equal(mixed.kind, "refused");
+  assert.deepEqual(mixed.diagnostics.map(row => row.code.rendered), ["TSONIC_NATIVE_STRING_OPERANDS"]);
+});
+
 test("an unwritten generic number binds its supplied native value, not the checker's erased number", async () => {
   const result = await compileReflectedSource(`
     function identity<T>(value:T):T {return value;}
