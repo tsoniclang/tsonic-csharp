@@ -315,7 +315,7 @@ export function parse(text: string): number {
   });
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const [artifact] = result.value.artifacts;
-  assert.match(artifact.text, /global::System\.Double\.TryParse\(local\d+, out (local\d+)\);\s+return \1;/u);
+  assert.match(artifact.text, /\{\s*var ignoredCall\d+ = global::System\.Double\.TryParse\(local\d+, out (local\d+)\);\s*\}\s+return \1;/u);
   assert.equal(runNative(artifact, 'System.Console.Write($"{Module.parse("42")}:{Module.parse("not a number")}");', { nullable: true }), "42:0");
 
   const invalid = source.replace("Double.TryParse(text, value);",

@@ -46,7 +46,7 @@
     "entry": "."
   },
   "scripts": {
-    "build": "node node_modules/@typescript/native-preview/bin/tsgo.js --project tsconfig.json --pretty false",
+    "build": "node -e \"require('node:fs').rmSync(process.argv[1], { recursive: true, force: true })\" dist && node node_modules/@typescript/native-preview/bin/tsgo.js --project tsconfig.json --pretty false",
     "test": "TSONIC_TEST_WORKERS=1 bash \"${TSONIC_ROOT:-../tsonic}/test/scripts/bounded-run.sh\" host bash -ec 'npm run build && node scripts/test/build-dotnet-provider-fixtures.mjs && node --test --test-concurrency=1 \"test/**/*.test.mjs\"'"
   },
   "peerDependencies": {
