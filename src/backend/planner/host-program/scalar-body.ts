@@ -187,22 +187,23 @@ function scalarTypeSpelling(types: Types, type: Type): string | null {
   return render.kind === "predefined" ? render.name : null;
 }
 
-function optionalScalar(types: Types, type: Type): Type | null {
+function optionalScalar(types: Types, type: Type, refined: Type | null = null): Type | null {
   const term = types.terms[type];
   if (term?.kind !== "optional") return null;
   const value = types.terms[term.value];
   if (value?.kind === "array") return term.value;
   if (value?.kind === "primitive") return scalarTypeSpelling(types, term.value) === null ? null : term.value;
   const selected = optionalValueDomainOf(term, id => types.terms[id] ?? null, () => true);
-  return selected.kind === "optional-value" && (selected.payload === "boolean" || selected.payload === "pointer"
-    || selected.payload === "string" || selected.payload === "callable") ? selected.present : null;
+  if (selected.kind !== "optional-value" || (selected.payload !== "boolean" && selected.payload !== "pointer"
+    && selected.payload !== "string" && selected.payload !== "callable")) return null;
+  return selected.payload === "string" && selected.storage === refined ? refined : selected.present;
 }
 
-function optionalPayload(types: Types, type: Type): Type | null {
+function optionalPayload(types: Types, type: Type, refined: Type | null = null): Type | null {
   const term = types.terms[type];
   const payload = term?.kind === "optional" ? types.terms[term.value] : undefined;
   return term?.kind === "optional" && (payload?.kind === "declared" || payload?.kind === "shape")
-    ? term.value : optionalScalar(types, type);
+    ? term.value : optionalScalar(types, type, refined);
 }
 
 function absenceType(types: Types, type: Type): boolean {
@@ -398,13 +399,7 @@ function checkedOptionalSource(body: MirBody, types: Types, names: ScalarAccess,
   const view = place.base;
   if (view.kind !== "checked" || view.projection.kind !== "refined" || view.place >= id) return null;
   const parent = body.places[view.place];
-  if (parent?.base.kind !== "local") return null;
-  const storage = types.terms[parent.storage];
-  if (storage?.kind !== "optional") return null;
-  if (storage.value === place.storage) return optionalPayload(types, parent.storage) === place.storage
-    ? names.local(parent.base.local, "read") : null;
-  const domain = optionalValueDomainOf(storage, id => types.terms[id] ?? null, () => true);
-  return domain.kind === "optional-value" && domain.payload === "string" && domain.storage === place.storage
+  return parent?.base.kind === "local" && optionalPayload(types, parent.storage, place.storage) === place.storage
     ? names.local(parent.base.local, "read") : null;
 }
 
