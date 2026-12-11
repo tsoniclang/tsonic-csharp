@@ -60,3 +60,41 @@ sealed class Slots : ${name}<int?, int?> {
   public int? Property0 { get => Stored; set { Stored = value; Sets++; } }
 }`, { nullable: true }), "True:42:1:False");
 });
+
+test("translated mapped property reads and writes invoke the native receiver, including its original exception", async () => {
+  const source = `
+type Item = {count:number; label:string};
+type Writable = Record<"count", number>;
+export function read(value:Readonly<Item>):number { return value.count; }
+export function visit(value:Readonly<Item>):void { value.count; }
+export function write(value:Writable, next:number):void { value.count = next; }
+`;
+  const result = await compileReflectedSource(source, ["read", "visit", "write"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  const read = /public interface (ObjectShape_\w+)<out Property0, out Property1>/u.exec(artifact.text)?.[1];
+  const write = /public interface (ObjectShape_\w+)<Property0>/u.exec(artifact.text)?.[1];
+  assert.ok(read && write, "the caller implements the actual readonly and writable contracts");
+  assert.equal(runNative(artifact, `
+var slot = new Slot();
+Module.write(slot, 8.25);
+var observed = Module.read(slot);
+Module.visit(slot);
+slot.Fail = true;
+bool setterThrew = false;
+try { Module.write(slot, 4); } catch (System.Exception caught) { setterThrew = object.ReferenceEquals(caught, slot.Failure); }
+try { Module.read(slot); } catch (System.Exception caught) {
+  System.Console.Write($"{observed}:{slot.Reads}:{slot.Writes}:{setterThrew}:{object.ReferenceEquals(caught, slot.Failure)}");
+}
+sealed class Slot : ${read}<double,string>, ${write}<double> {
+  public bool Fail;
+  public int Reads, Writes;
+  public readonly System.Exception Failure = new System.Exception();
+  private double stored;
+  public double count {
+    get { Reads++; if (Fail) throw Failure; return stored; }
+    set { Writes++; if (Fail) throw Failure; stored = value + 1; }
+  }
+  public string label => "";
+}`), "9.25:3:2:True:True");
+});

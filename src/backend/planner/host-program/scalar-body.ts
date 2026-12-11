@@ -9,6 +9,7 @@ import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { csharpTupleExpression, csharpTupleType } from "../types/csharp-tuples.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { selectedMemberExpression } from "../types/native-forwarding.js";
+import { objectShapeMemberTargetName } from "../../../policy/types/objects/object-shape-policy/construction.js";
 import { assembleNativeBlocks, blockLabel, cleanupLabel, jumpTo, nativeProtectionOf } from "./protected-control.js";
 import type { LocalAccess, NativeProtection } from "./protected-control.js";
 import { emitInterpolation } from "./interpolation.js";
@@ -881,6 +882,17 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
         const callee = operandOf(body, types, names, end.callee.operand);
         if (callee === null) return refuse(end.origin, "scalar indirect callee");
         expression = { kind: "InvocationExpression", callee, arguments: arguments_ };
+      } else if (end.callee.kind === "structural-property") {
+        const receiver = end.receiver === null ? null : operandOf(body, types, names, end.receiver);
+        if (receiver === null || omitted || end.callee.role === "setter" && end.destination !== null)
+          return refuse(end.origin, "structural property receiver or value");
+        const getter = end.callee.role === "getter";
+        const selected = selectedMemberExpression(receiver, objectShapeMemberTargetName(end.callee.name), [], arguments_,
+          getter ? { operation: "property-get" } : { operation: "property-set", valueParameterIndex: 0 });
+        if (selected === undefined) return refuse(end.origin, "structural property operands");
+        if (getter && end.destination === null) return transfer(end.next, [{ kind: "LocalDeclarationStatement",
+          name: names.generated(`ignoredProperty${block.id}`), type: { kind: "IdentifierName", name: "var" }, initializer: selected }]);
+        expression = selected;
       } else {
         const target = names.callee(end, provided);
         if (target === null) return refuse(end.origin, "scalar direct callee");
