@@ -4927,6 +4927,12 @@ for (const library of ["native", "es5"]) test(`source string relations use exact
     var observed = Module.observed(() => { trace += "L"; return "a"; }, () => { trace += "R"; return "b"; });
     System.Console.Write($"{Module.supplementaryPrecedesPrivateUse()}:{observed}:{trace}");
   `), "True,True,False,False:False,True,False,True:False,False,True,True:True,True,False,False:True,True,False,False:True:True:LR");
+
+  const incompatible = "export function compare(left: string, right: number): boolean { return left < right; }";
+  const refused = await compileReflectedSource(incompatible, ["compare"], () => assert.fail("mixed string and number reached C#"), [], { library });
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(refused.diagnostics.map(row => [row.code.rendered, row.site.origin.start, row.site.origin.length]),
+    [["TS2365", incompatible.indexOf("left < right"), "left < right".length]]);
 });
 
 test("selected binary64 literals, signs and comparisons stay native in C#", async () => {
