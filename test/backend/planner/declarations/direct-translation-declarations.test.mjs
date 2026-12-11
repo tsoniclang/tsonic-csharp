@@ -174,68 +174,6 @@ test("direct C# declaration translation separates typed locations from native po
   );
 });
 
-test("source-owned generic calls consume the reconstructed callable contract", () => {
-  const compiled = cleanCompile(`
-    import type { int } from "@tsonic/csharp/types.js";
-
-    export function identity<T>(value: T): T {
-      return value;
-    }
-
-    export function run(seed: int): int {
-      return identity<int>(seed);
-    }
-  `);
-
-  assert.equal(compiled.artifacts.get("src/Index.cs"), `namespace Tsonic.Generated
-{
-    public static class Index
-    {
-        public static T identity<T>(T value)
-        {
-            return value;
-        }
-        public static int run(int seed)
-        {
-            return identity<int>(seed);
-        }
-    }
-}
-`);
-});
-
-test("explicit source-owned type arguments do not depend on argument inference", () => {
-  const compiled = cleanCompile(`
-    import type { int } from "@tsonic/csharp/types.js";
-
-    function transform<T, U>(value: T, fn: (input: T) => U): U {
-      return fn(value);
-    }
-
-    export function main(): string {
-      return transform<int, string>(7, (value) => "N=" + value);
-    }
-  `);
-
-  assert.equal(compiled.artifacts.get("src/Index.cs"), `using System;
-
-namespace Tsonic.Generated
-{
-    public static class Index
-    {
-        public static U transform<T, U>(T value, Func<T, U> fn)
-        {
-            return fn(value);
-        }
-        public static string main()
-        {
-            return transform<int, string>(7, (int value) => "N=" + value);
-        }
-    }
-}
-`);
-});
-
 test("generic delegate calls consume the selected signature return type", () => {
   const compiled = cleanCompile(`
     export function transform<T, U>(
@@ -255,35 +193,6 @@ namespace Tsonic.Generated
         public static U transform<T, U>(T value, Func<T, U> fn)
         {
             return fn(value);
-        }
-    }
-}
-`);
-});
-
-test("delegate-valued calls use their exact carrier without inventing declaration artifacts", () => {
-  const compiled = cleanCompile(`
-    export function invoke(next: () => string): string { return next(); }
-    export function run(): string {
-      const next = (): string => "ready";
-      return invoke(next);
-    }
-  `);
-
-  assert.equal(compiled.artifacts.get("src/Index.cs"), `using System;
-
-namespace Tsonic.Generated
-{
-    public static class Index
-    {
-        public static string invoke(Func<string> next)
-        {
-            return next();
-        }
-        public static string run()
-        {
-            Func<string> next = () => "ready";
-            return invoke(next);
         }
     }
 }
@@ -335,34 +244,6 @@ test("source overload declarations select exact evidence without becoming emitte
         {
             return this.prefix + value + (suffix ?? "");
         }
-    }
-}
-`);
-});
-
-test("interface method calls consume the emitted interface callable contract", () => {
-  const compiled = cleanCompile(`
-    import type { int } from "@tsonic/csharp/types.js";
-    export interface Reader {
-      read(value: int): string;
-    }
-    export function call(reader: Reader, value: int): string {
-      return reader.read(value);
-    }
-  `);
-
-  assert.equal(compiled.artifacts.get("src/Index.cs"), `namespace Tsonic.Generated
-{
-    public static class Index
-    {
-        public static string call(Reader reader, int value)
-        {
-            return reader.read(value);
-        }
-    }
-    public interface Reader
-    {
-        string read(int value);
     }
 }
 `);

@@ -33,7 +33,7 @@ export const selectedEvidenceForbiddenRules = Object.freeze([
   { id: "local-method-type-argument-reconstruction", pattern: /\b(?:getSourceCallTypeParameterSubstitutions|addInferredTargetTypeParameterSubstitutions)\b/gu },
   { id: "source-marker-name-reconstruction", pattern: /\b(?:attributeBuilderChainMethods|isAttributeSelectorCallbackExpression|isAttributeBuilderExpression)\b/gu },
   { id: "target-operation-lifecycle", pattern: /\b(?:registerTargetSemanticProvider|TargetSemanticProvider|TargetOperationFact|SelectedTargetSignatureFact|deferObservation|recordCsharpCheckedOperationFactsBeforeFinalization)\b/gu },
-  { id: "target-operation-fact", pattern: /\b(?:csharpRuntimeCarrierFactKey|recordCsharpRuntimeCarrierFact|csharpTargetOperationFact|surfaceTargetOperationFact)\b/gu },
+  { id: "target-operation-fact", pattern: /\b(?:targetOperationFactKey|csharpRuntimeCarrierFactKey|recordCsharpRuntimeCarrierFact|csharpTargetOperationFact|surfaceTargetOperationFact)\b/gu },
   { id: "lifecycle-source-walk", pattern: /\bvisitAstReaderNodes\s*\(/gu },
   { id: "provider-signature-id-fallback", pattern: /\bproviderSourceSignatureId\b/gu },
 ]);
