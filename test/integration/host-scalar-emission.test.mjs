@@ -2585,6 +2585,32 @@ sealed class Container : Holder {
 }`), "True:SG");
 });
 
+test("an optional interface property returns its native reference or absence unchanged", async () => {
+  const result = await compileReflectedSource(`
+    interface Item { value:boolean }
+    interface Patch { readonly marked?:Item; readonly explicit:Item|undefined }
+    export function marked(patch:Patch):Item|undefined { return patch.marked; }
+    export function explicit(patch:Patch):Item|undefined { return patch.explicit; }
+  `, ["marked", "explicit"], emitScalarTarget);
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+var patch=new Input();
+var item=new Entry();
+var first=Module.marked(patch);
+patch.Current=item;
+var second=Module.marked(patch);
+var third=Module.@explicit(patch);
+System.Console.Write($"{first is null}:{object.ReferenceEquals(second,item)}:{object.ReferenceEquals(third,item)}:{patch.Trace}");
+sealed class Entry : Item {public bool value {get;set;} }
+sealed class Input : Patch {
+  public Item? Current;
+  public string Trace="";
+  public Item? marked {get {Trace+="M";return Current;}}
+  public Item? @explicit {get {Trace+="E";return Current;}}
+}`, { nullable: true }), "True:True:True:MME");
+});
+
 test("a derived interface accesses the property declared by its native base interface", async () => {
   const result = await compileReflectedSource(`
     interface BaseSlot { value:boolean; }
