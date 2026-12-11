@@ -789,7 +789,8 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     return assignment(destination, operation.negated
       ? { kind: "PrefixUnaryExpression", operatorToken: { kind: "ExclamationToken" }, operand: equals } : equals);
   }
-  const integer = operation.kind === "native-operator" && (signedInteger(operation.carrier) || operation.carrier === "uint32" || operation.carrier === "uint64")
+  const integer = operation.kind === "native-operator" && (signedInteger(operation.carrier) || operation.carrier === "uint32" || operation.carrier === "uint64"
+    || operation.carrier === "native-int" || operation.carrier === "native-uint")
     && result?.kind === "primitive" && result.primitive === operation.carrier ? operation : null;
   const wrapping = integer === null ? null : arithmeticToken(integer.operator);
   const floating = operation.kind === "floating-arithmetic" && operation.carrier === "float64" && operation.law === "target-runtime"

@@ -36,7 +36,13 @@ export function csharpNativeFacts(addressWidth: 32 | 64 | null, profile: Pick<Na
     ],
     stringExtent: { unit: "utf16-code-unit", result: "float64", maximumCodeUnits: 0x7fffffff },
     integerOverflow: [
+      { carrier: "native-int", operation: "add", result: "native-int", law: "wrap" },
       { carrier: "native-int", operation: "negate", result: "native-int", law: "wrap" },
+      { carrier: "native-int", operation: "multiply", result: "native-int", law: "wrap" },
+      { carrier: "native-int", operation: "subtract", result: "native-int", law: "wrap" },
+      { carrier: "native-uint", operation: "add", result: "native-uint", law: "wrap" },
+      { carrier: "native-uint", operation: "multiply", result: "native-uint", law: "wrap" },
+      { carrier: "native-uint", operation: "subtract", result: "native-uint", law: "wrap" },
       { carrier: "int32", operation: "left-shift", result: "int32", law: "wrap" },
       { carrier: "int32", operation: "add", result: "int32", law: "wrap" },
       { carrier: "int32", operation: "negate", result: "int32", law: "wrap" },
