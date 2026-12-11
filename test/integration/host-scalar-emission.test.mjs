@@ -2183,6 +2183,7 @@ export function negate(value:nint):nint { return -value; }`;
   const artifact = wide.value.artifacts.find(row => row.path === "Module.cs");
   assert.match(artifact.text, /unchecked\(-value\)/u);
   assert.match(artifact.text, /unchecked\(\(nint\)4294967297L\)/u);
+  assert.match(artifact.text, /unchecked\(\(nint\)\(-4294967297L\)\)/u);
   assert.match(artifact.text, /unchecked\(\(nuint\)4294967297UL\)/u);
   assert.equal(runNative(artifact, 'System.Console.Write($"{Module.signedValue()}:{Module.signedLiteral()}:{Module.unsignedValue()}:{Module.negate(nint.MinValue)}");', { platform: "x64" }),
     "-4294967297:4294967297:4294967297:-9223372036854775808");
@@ -2200,6 +2201,36 @@ export function negate(value:nint):nint { return -value; }`;
   const smallArtifact = small.value.artifacts.find(row => row.path === "Module.cs");
   assert.match(smallArtifact.text, /\(nuint\)4UL/u);
   assert.doesNotMatch(smallArtifact.text, /unchecked/u);
+});
+
+for (const library of ["native", "es5"]) test(`a signed native literal keeps its own carrier on ${library}`, async () => {
+  const imports = 'import type { int } from "@tsonic/csharp/types.js";';
+  const source = `${imports}
+function keep(value: int): int { return value; }
+export function direct(): int { return -2147483648; }
+export function argument(): int { return keep(-((2147483648))); }
+export function negate(value: int): int { return -value; }
+export function addNegative(value: int): int { return value + -1; }
+export function zeroInteger(): int { return keep(-0); }
+export function zeroFloat(): number { return -0; }
+export function hexFloat(): number { return -0x2A; }`;
+  const result = await compileSource(source, ["direct", "argument", "negate", "addNegative", "zeroInteger", "zeroFloat", "hexFloat"],
+    emitScalarTarget, defaultOptions, { library });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /\(-2147483648\)/u);
+  assert.match(artifact.text, /unchecked\(-value\)/u);
+  assert.doesNotMatch(artifact.text, /\(long\)|throw|FailFast/u);
+  assert.equal(runNative(artifact, `System.Console.Write($"{Module.direct()}:{Module.argument()}:{Module.negate(int.MinValue)}:{Module.addNegative(2)}:{Module.zeroInteger()}:{System.BitConverter.DoubleToInt64Bits(Module.zeroFloat())}:{Module.hexFloat()}");`),
+    "-2147483648:-2147483648:-2147483648:1:0:-9223372036854775808:-42");
+
+  for (const written of ["+2147483648", "-2147483649"]) {
+    const refused = await compileSource(`${imports} export function read(): int { return ${written}; }`, ["read"],
+      () => assert.fail("An unrepresentable signed literal reached emission."), defaultOptions, { library });
+    assert.equal(refused.kind, "refused");
+    assert.deepEqual(refused.diagnostics.map(row => row.code.rendered), ["TSONIC_NATIVE_STORAGE_LITERAL_INEXACT"]);
+    assert.equal(Object.hasOwn(refused, "value"), false);
+  }
 });
 
 test("portable C# selects authored native integers without pretending to know the platform width", async () => {

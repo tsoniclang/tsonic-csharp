@@ -9,6 +9,10 @@ test("source numeric literal parser supports separators and finite JS numeric fo
   assert.equal(parseFiniteNumberLiteral("1_000"), 1000);
   assert.equal(parseFiniteNumberLiteral("0xFF_FF"), 65535);
   assert.equal(parseFiniteNumberLiteral("0b1010_0101"), 165);
+  assert.equal(parseFiniteNumberLiteral("-0xFF_FF"), -65535);
+  assert.equal(parseFiniteNumberLiteral("+0b1010_0101"), 165);
+  assert.equal(parseFiniteNumberLiteral("-0"), -0);
+  assert.equal(parseFiniteNumberLiteral("--1"), undefined);
   assert.equal(parseFiniteNumberLiteral("1e3"), 1000);
   assert.equal(parseFiniteNumberLiteral("Infinity"), undefined);
 });

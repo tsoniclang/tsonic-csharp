@@ -130,7 +130,8 @@ function printOperand(expression: CsharpExpression, precedence: number, equal: b
 }
 
 function castOperandRequiresParentheses(expression: CsharpExpression): boolean {
-  return csharpExpressionPrecedence(expression) < 14 || expression.kind === "SwitchExpression";
+  return csharpExpressionPrecedence(expression) < 14 || expression.kind === "SwitchExpression"
+    || expression.kind === "PrefixUnaryExpression" && (expression.operatorToken.kind === "MinusToken" || expression.operatorToken.kind === "PlusToken");
 }
 
 function printPostfixOperand(
