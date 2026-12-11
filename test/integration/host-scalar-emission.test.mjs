@@ -2591,24 +2591,28 @@ test("an optional interface property returns its native reference or absence unc
     interface Patch { readonly marked?:Item; readonly explicit:Item|undefined }
     export function marked(patch:Patch):Item|undefined { return patch.marked; }
     export function explicit(patch:Patch):Item|undefined { return patch.explicit; }
-  `, ["marked", "explicit"], emitScalarTarget);
+    export function guarded(patch:Patch|undefined):Item|undefined { return patch?.marked; }
+  `, ["marked", "explicit", "guarded"], emitScalarTarget);
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
   assert.equal(runNative(artifact, `
 var patch=new Input();
 var item=new Entry();
 var first=Module.marked(patch);
+var skipped=Module.guarded(null);
+var missing=Module.guarded(patch);
 patch.Current=item;
 var second=Module.marked(patch);
 var third=Module.@explicit(patch);
-System.Console.Write($"{first is null}:{object.ReferenceEquals(second,item)}:{object.ReferenceEquals(third,item)}:{patch.Trace}");
+var selected=Module.guarded(patch);
+System.Console.Write($"{first is null}:{skipped is null}:{missing is null}:{object.ReferenceEquals(second,item)}:{object.ReferenceEquals(third,item)}:{object.ReferenceEquals(selected,item)}:{patch.Trace}");
 sealed class Entry : Item {public bool value {get;set;} }
 sealed class Input : Patch {
   public Item? Current;
   public string Trace="";
   public Item? marked {get {Trace+="M";return Current;}}
   public Item? @explicit {get {Trace+="E";return Current;}}
-}`, { nullable: true }), "True:True:True:MME");
+}`, { nullable: true }), "True:True:True:True:True:True:MMMEM");
 });
 
 test("an optional member read skips the getter only on absence and retains getter failure", async () => {

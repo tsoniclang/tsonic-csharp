@@ -316,7 +316,7 @@ function integerLiteral(carrier: string | null, integer: bigint, addressWidth: S
 function constant(types: Types, row: MirConstant, addressWidth: ScalarBodyNames["addressWidth"]): CsharpExpression | null {
   if (row.value.kind !== "literal") return null;
   const value = row.value.value;
-  if (value.kind === "absence") return optionalScalar(types, row.type) !== null || absenceType(types, row.type)
+  if (value.kind === "absence") return optionalPayload(types, row.type) !== null || absenceType(types, row.type)
     ? { kind: "LiteralExpression", value: null } : null;
   const carrier = scalarTypeSpelling(types, row.type);
   if (value.kind === "boolean" && carrier === "bool") return { kind: "LiteralExpression", value: value.value };
