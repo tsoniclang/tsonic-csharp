@@ -89,8 +89,14 @@ interface ClassRender {
   properties: Map<string, { getter?: AuthoredPropertyArm; setter?: AuthoredPropertyArm }> | null;
   initializers: Map<AuthoredClassField, LocalPlan | NativeFieldInitializer> | null;
 }
+interface LiteralBacking {
+  readonly owner: AuthoredInterface;
+  readonly declaration: CsharpClassDeclaration;
+  readonly names: ReadonlyMap<Definition, string>;
+  readonly methods: CsharpTypeMember[];
+}
 type Candidate = { readonly name: string; readonly body: Body; readonly entry: Body["mir"]["entries"][number]; readonly exterior: Module | null;
-  readonly placement: ClassEntry | null };
+  readonly placement: ClassEntry | null; readonly literal: LiteralBacking | null };
 type EntryMode = { readonly kind: "user-owned" | "generated-library" }
   | { readonly kind: "generated-executable"; readonly driver: CsharpTargetBinaryExecutionDriver | undefined };
 
@@ -290,13 +296,12 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const owner = declaredNominal(term);
     return owner?.kind === "interface" && term?.kind === "declared" ? appliedTerm(owner, term, scope, nominal) : null;
   }
-  const literalBackings = new Map<AuthoredInterface, {
-    readonly declaration: CsharpClassDeclaration;
-    readonly names: ReadonlyMap<Definition, string>;
-  }>();
-  function literalBacking(owner: AuthoredInterface) {
-    const existing = literalBackings.get(owner);
-    if (existing !== undefined) return existing;
+  const literalBackings = new Map<AuthoredInterface | string, LiteralBacking>();
+  const literalKey = (at: Body["mir"]["blocks"][number]["tir"], bindings: Body["instance"]["bindings"]): string =>
+    `${instanceKey({ body: at.body, bindings })}:${at.node}`;
+  function literalBacking(owner: AuthoredInterface, key: AuthoredInterface | string): LiteralBacking | null {
+    const existing = literalBackings.get(key);
+    if (existing !== undefined) return existing.owner === owner ? existing : null;
     const bindings = new Map<Definition, Extract<CsharpTypeNode, { readonly kind: "IdentifierName" }>>();
     if (owner.parameters.size !== 0) {
       const occupied = new Set<string>();
@@ -322,6 +327,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     for (const selected of interfaceLineage([open], interfaceAt)) {
       if (selected === null) return null;
       for (const [definition, { name, declaration }] of selected.owner.members) {
+        if (typeof key === "string" && declaration.kind === "MethodSignature") continue;
         if (declaration.kind !== "PropertySignature") return null;
         const type = scopedType(declaration.tsonic.storage, selected.arguments);
         if (type === null) return null;
@@ -332,8 +338,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       }
     }
     const declaration = properties.backing(owner.name, Array.from(bindings.values(), ({ name }) => ({ name })), open.type, slots.values(), null);
-    const backing = { declaration, names };
-    literalBackings.set(owner, backing);
+    const backing = { owner, declaration, names, methods: [] };
+    literalBackings.set(key, backing);
     return backing;
   }
   function interfaceMember(receiver: AuthoredInterface, declaration: Definition, bindings: Extract<Body["instance"]["bindings"], { kind: "instantiated" }>["bindings"]) {
@@ -357,17 +363,32 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   for (const [identity, body] of ready) {
     const exterior = exposed.get(identity);
     let placement: ClassEntry | null = null;
-    if (body.tir.classReceiver !== undefined) {
-      const owner = classes.get(body.tir.classReceiver.declaration.owner);
+    let literal: { readonly backing: LiteralBacking; readonly name: string } | null = null;
+    const receiver = body.tir.receiver;
+    if (receiver?.role === "object-method") {
+      const applied = interfaceAt(receiver.storage, closed);
+      if (applied === null || exterior !== undefined) return declined("authored literal-method entry placement", body.mir.blocks[0]?.origin);
+      const backing = literalBacking(applied.owner, literalKey(receiver.literal, body.instance.bindings));
+      if (backing === null) return declined("the selected literal backing", body.mir.blocks[0]?.origin);
+      for (const contract of interfaceLineage([applied], interfaceAt)) {
+        if (contract === null) return declined("the literal method's declaring interface", body.mir.blocks[0]?.origin);
+        const slot = contract.owner.members.get(receiver.member);
+        if (slot?.declaration.kind !== "MethodSignature") continue;
+        literal = { backing, name: slot.name };
+        break;
+      }
+      if (literal === null) return declined("the selected literal method's interface slot", body.mir.blocks[0]?.origin);
+    } else if (receiver !== undefined) {
+      const owner = classes.get(receiver.declaration.owner);
       const member = owner?.callables.get(body.tir.owner);
       if (owner == null || exterior !== undefined)
         return declined("authored class entry placement", body.mir.blocks[0]?.origin);
       const parameter = owner.parameterDefaults.get(body.tir.owner);
-      if (body.tir.classReceiver.role === "bound-closure") {
+      if (receiver.role === "bound-closure") {
         placement = { owner, member: { kind: "bound-closure", name: available("closure", used, owner.memberNames), access: "private" } };
-      } else if (body.tir.classReceiver.role === "local-initializer" || parameter?.body === body.instance.body) {
-        const local = body.tir.classReceiver.role === "local-initializer";
-        const callable = body.tir.classReceiver.role === "local-initializer" ? body.tir.classReceiver.member : parameter?.callable;
+      } else if (receiver.role === "local-initializer" || parameter?.body === body.instance.body) {
+        const local = receiver.role === "local-initializer";
+        const callable = local ? receiver.member : parameter?.callable;
         const enclosing = callable === undefined ? undefined : owner.callables.get(callable);
         if (callable === undefined || enclosing === undefined) return declined("a placed initializer's declaring member", body.mir.blocks[0]?.origin);
         placement = { owner, member: { kind: "placed-initializer", name: available(local ? "initializer" : "defaultArgument", used, owner.memberNames),
@@ -399,11 +420,11 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     for (const entry of body.mir.entries) {
       if (entries.has(entry.provided)) return declined("unique scalar entry", body.mir.blocks[0]?.origin);
       const publicName = exterior?.provided.has(entry.provided) ? exterior.name : undefined;
-      const name = placement === null ? publicName ?? available("body", used)
+      const name = placement === null ? literal?.name ?? publicName ?? available("body", used)
         : placement.member.kind === "constructor" ? placement.owner.name
           : placement.member.kind === "initializer" ? placement.member.field.name : placement.member.name;
       entries.set(entry.provided, { name, body, entry,
-        exterior: publicName === undefined || exterior === undefined ? null : exterior.module, placement });
+        exterior: publicName === undefined || exterior === undefined ? null : exterior.module, placement, literal: literal?.backing ?? null });
     }
     if (exterior !== undefined) for (const provided of exterior.provided) {
       if (!entries.has(provided)) return declined("selected scalar external execution", body.mir.blocks[0]?.origin);
@@ -496,7 +517,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     if (base !== null && "kind" in base) return base;
     const entryOf = (instance: Body["instance"], provided: number): CsharpExpression | null => {
       const target = candidateOf(instance, provided);
-      return target === undefined || target.placement !== null ? null : member(target.name, target.exterior ?? home);
+      return target === undefined || target.placement !== null || target.literal !== null ? null : member(target.name, target.exterior ?? home);
     };
     const names: ScalarBodyNames = {
       formals, methodParameters: Array.from(methodParameters.values(), ({ name }) => ({ name })),
@@ -509,21 +530,21 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         return owner.type;
       },
       readonlyView: properties.readonlyView,
-      objectAllocation(storage, keys) {
+      objectAllocation(storage, keys, at) {
         const term = index.types.terms[storage];
-        if (term?.kind === "shape") return properties.allocation(term, locationType, keys);
+        if (term?.kind === "shape") {
+          const type = properties.allocation(term, locationType, keys);
+          return type === null ? null : { type, fields: null };
+        }
         const selected = interfaceAt(storage, scope ?? closed);
         if (selected === null) return null;
-        const backing = literalBacking(selected.owner);
-        return backing === null ? null : qualify(backing.declaration.name, Array.from(selected.arguments.values()));
-      },
-      initializationField(storage, declaration) {
-        const owner = declaredNominal(index.types.terms[storage]);
-        return owner?.kind === "interface" ? literalBacking(owner)?.names.get(declaration) ?? null : null;
+        const occurrence = literalKey(at, body.instance.bindings);
+        const backing = literalBacking(selected.owner, literalBackings.has(occurrence) ? occurrence : selected.owner);
+        return backing === null ? null : { type: qualify(backing.declaration.name, Array.from(selected.arguments.values())), fields: backing.names };
       },
       propertyKeyMethod: properties.keyMethod,
       hasKeyDemand: properties.hasKeyDemand(),
-      receiver: body.tir.classReceiver?.storage ?? null,
+      receiver: body.tir.receiver?.storage ?? null,
       addressWidth,
       layoutValue(constant) {
         const values = body.layoutValues;
@@ -555,7 +576,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         return selectedType !== null && location !== null && sameCsharpType(selectedType, location) ? field.name : null;
       },
       formalField(projection, receiver, storage) {
-        const field = projection.placement === "formal" && receiver === body.tir.classReceiver?.storage
+        const field = projection.placement === "formal" && receiver === body.tir.receiver?.storage
           ? placement?.owner.fields.get(projection.field.owner) : undefined;
         return field?.storage === storage && field.node === projection.field.node ? field.name : null;
       },
@@ -641,7 +662,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           const target = memberCandidate(instance, provided)?.placement;
           const receiver = call.receiver.kind === "place" ? body.mir.places[call.receiver.place] : undefined;
           if (target?.member.kind !== "method" || owner == null || receiver?.base.kind !== "local"
-            || body.mir.locals[receiver.base.local]?.role.kind !== "receiver" || receiver.storage !== body.tir.classReceiver?.storage
+            || body.mir.locals[receiver.base.local]?.role.kind !== "receiver" || receiver.storage !== body.tir.receiver?.storage
             || declaringClass(owner, candidate => candidate.callables.get(endpoint.declaration)?.body === instance.body) !== target.owner) return null;
           const typeArguments = callTypeArguments(target.member, actual.resolution.decision.implementationBindings);
           return typeArguments === null ? null : { kind: "base-invoke", name: target.member.name, typeArguments };
@@ -751,7 +772,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           return { kind: "async-startup-refused", mode: entryMode.kind, origin: row.body.tir.root.origin };
         initializers.set(row, plan.async === "none" ? "sync" : "async");
       }
-      if (row.placement === null)
+      if (row.literal !== null)
+        row.literal.methods.push(method(row, plan, "public"));
+      else if (row.placement === null)
         holderOf(row.exterior ?? home).members.push(method(row, plan, row.exterior === null ? "internal" : "public"));
       else {
         const rendered = emitClass(row.placement.owner);
@@ -932,7 +955,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   for (const [owner, declaration] of properties.declarations()) nominalDeclarations.set(owner, declaration);
   const exposedTypes = exposedNominals(moduleDeclarations, nominalDeclarations, usedApplications, namedClasses);
   const declarations: NativeDeclaration[] = [...moduleDeclarations, ...properties.storage()];
-  for (const { declaration } of literalBackings.values()) declarations.push(declaration);
+  for (const { declaration, methods } of literalBackings.values())
+    declarations.push(methods.length === 0 ? declaration : { ...declaration, members: [...declaration.members, ...methods] });
   for (const [owner, declaration] of nominalDeclarations) {
     if (owner.kind === "property-contract" && exposedTypes.has(owner) && properties.requiresKeyMethod(owner))
       return declined("a private property-key view cannot amend an exposed structural contract");
@@ -1009,7 +1033,7 @@ function orderedConstructor(entry: CsharpConstructorDeclaration, saved: readonly
 
 function method(candidate: Candidate, plan: LocalPlan, access: "public" | "internal" | "protected" | "private"): CsharpTypeMember {
   const modifiers: CsharpModifier[] = [access];
-  if (candidate.placement === null || candidate.placement.member.kind === "placed-initializer" && candidate.placement.member.beforeBase)
+  if (candidate.literal === null && (candidate.placement === null || candidate.placement.member.kind === "placed-initializer" && candidate.placement.member.beforeBase))
     modifiers.push("static");
   if (plan.unsafe) modifiers.push("unsafe");
   if (candidate.placement?.member.kind === "constructor") return {

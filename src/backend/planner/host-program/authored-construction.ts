@@ -13,8 +13,8 @@ type Types = HostProgram["index"]["types"];
 
 export function constructorSignatureFailure(body: Body, signature: Types["signatures"][number], types: Types,
   open: NominalApplication<AuthoredClass> | null): string | null {
-  const receiver = body.tir.classReceiver;
-  if (signature.kind !== "construct" || body.tir.asynchronous || receiver === undefined) return "authored constructor signature";
+  const receiver = body.tir.receiver;
+  if (signature.kind !== "construct" || body.tir.asynchronous || receiver === undefined || receiver.role === "object-method") return "authored constructor signature";
   if (open === null) return signature.typeParameters.length === 0 && receiver.storage === signature.result ? null : "applied constructor result";
   const self = types.terms[receiver.storage];
   const result = types.terms[signature.result];
@@ -121,7 +121,7 @@ export function authoredConstruction(classes: ReadonlyMap<Body["tir"]["owner"], 
     const cursor = { block: prefix.id, position: 0 };
     const receiver = first.kind === "call" && first.receiver?.kind === "place" ? body.mir.places[first.receiver.place] : undefined;
     const local = receiver?.base.kind === "local" ? body.mir.locals[receiver.base.local] : undefined;
-    const receiverPlace = receiver !== undefined && local?.role.kind === "receiver" && receiver.storage === body.tir.classReceiver?.storage ? receiver.id : null;
+    const receiverPlace = receiver !== undefined && local?.role.kind === "receiver" && receiver.storage === body.tir.receiver?.storage ? receiver.id : null;
     if (!fieldPlacements(body, owner, cursor, first.tir, receiverPlace, prefix.id))
       return { kind: "unsupported", operation: "ordered pre-base field initialization", origin: first.origin };
     const beforeFields = argumentSteps.length !== 0 && cursor.position !== 0;
