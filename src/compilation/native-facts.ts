@@ -1,6 +1,8 @@
 import type { HostAnalysisInputs } from "@tsonic/host";
 
-export function csharpNativeFacts(addressWidth: 32 | 64 | null, extentMember: string): HostAnalysisInputs["snapshot"]["nativeFacts"] {
+type NativeFacts = HostAnalysisInputs["snapshot"]["nativeFacts"];
+
+export function csharpNativeFacts(addressWidth: 32 | 64 | null, profile: Pick<NativeFacts, "extentMember" | "stringSearch">): NativeFacts {
   return {
     carrierHolding: [
       { carrier: "array", holding: "by-reference" },
@@ -12,7 +14,8 @@ export function csharpNativeFacts(addressWidth: 32 | 64 | null, extentMember: st
       { carrier: "tuple", holding: "in-place" },
     ],
     arrayExtents: [{ carrier: "array", result: "int32" }],
-    extentMember,
+    extentMember: profile.extentMember,
+    stringSearch: profile.stringSearch,
     arrayIteration: "indexed",
     declaredStructuralMember: "property",
     stringIteration: "utf16-code-points",

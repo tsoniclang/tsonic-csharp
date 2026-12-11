@@ -32,7 +32,8 @@ interface ReadonlyArray<T> extends Iterable<T> {
 
 export function csharpSourceProfileContributions(selectedSurfaces: readonly string[]) {
   const javascript = selectedSurfaces.includes(csharpJsSourceProfileOwnerId);
-  return { extentMember: javascript ? "length" : nativeExtentMember, declarations: javascript ? [] : [
+  const stringSearch: "ordinal-utf16" | null = javascript ? "ordinal-utf16" : null;
+  return { extentMember: javascript ? "length" : nativeExtentMember, stringSearch, declarations: javascript ? [] : [
     { fileName: "typescript-utilities.d.ts", text: typescriptNoLibUtilityDeclarations },
     { fileName: "csharp-globals.d.ts", text: csharpProfileDeclarations },
   ] };

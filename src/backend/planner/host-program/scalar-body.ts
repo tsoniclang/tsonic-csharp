@@ -476,6 +476,30 @@ function isInt32(types: Types, type: Type): boolean {
   return row?.kind === "primitive" && row.primitive === "int32";
 }
 
+function stringSearchPosition(body: MirBody, types: Types, names: ScalarAccess, receiver: CsharpExpression,
+  operand: MirOperand, type: Type): CsharpExpression | null {
+  const storage = types.terms[type];
+  if (storage?.kind === "intrinsic" && storage.intrinsic === "absence") return number(0);
+  const present = storage?.kind === "optional" ? storage.value : type;
+  const term = types.terms[present];
+  const base = term?.kind === "literal" ? types.terms[term.base] : term;
+  const supplied = operandOf(body, types, names, operand);
+  if (base?.kind !== "primitive" || supplied === null) return null;
+  const position: CsharpExpression = storage?.kind === "optional" ? { kind: "InvocationExpression",
+    callee: { kind: "SimpleMemberAccessExpression", receiver: supplied, name: "GetValueOrDefault" }, arguments: [] } : supplied;
+  const cast = (native: CsharpTypeNode, expression: CsharpExpression): CsharpExpression => ({ kind: "CastExpression", type: native, expression });
+  const floating = base.primitive === "float16" || base.primitive === "float32" || base.primitive === "float64";
+  const value = floating && base.primitive !== "float64" ? cast({ kind: "PredefinedType", name: "double" }, position) : position;
+  const length = lengthOf(receiver);
+  const widerUnsigned = base.primitive === "uint32" || base.primitive === "uint64" || base.primitive === "uint128" || base.primitive === "native-uint";
+  const native = widerUnsigned ? names.type(present) : null;
+  if (widerUnsigned && native === null) return null;
+  const upper = native === null ? length : cast(native, length);
+  return { kind: "ConditionalExpression", condition: lessThan(number(0), value), whenFalse: number(0),
+    whenTrue: { kind: "ConditionalExpression", condition: lessThan(value, upper), whenFalse: length,
+      whenTrue: cast({ kind: "PredefinedType", name: "int" }, value) } };
+}
+
 function codePointWidth(receiver: CsharpExpression, cursor: CsharpExpression): CsharpExpression {
   const following = plus(cursor, number(1));
   const surrogate = (method: "IsHighSurrogate" | "IsLowSurrogate", index: CsharpExpression): CsharpExpression => ({
@@ -1114,6 +1138,27 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
     }
     case "invoke": {
       const { operation, execution, result } = end.operation.decision;
+      if (operation.kind === "string-search") {
+        const [subject, needle, position] = end.operands;
+        const [subjectType, needleType, positionType] = end.operation.decision.operands;
+        if (!unwinds(end.unwind) || execution.kind !== "invocation" || execution.failure !== "unwind" || execution.writesStorage
+          || !isInt32(types, result) || end.destination === null || end.operands.length < 2 || end.operands.length > 3
+          || end.operands.length !== end.operation.decision.operands.length || subject === undefined || needle === undefined
+          || subjectType === undefined || needleType === undefined || scalarTypeSpelling(types, subjectType) !== "string"
+          || scalarTypeSpelling(types, needleType) !== "string") return refuse(end.origin, "native ordinal string search transfer");
+        const destination = placeOf(body, types, names, end.destination, "location");
+        const receiver = operandOf(body, types, names, subject);
+        const match = operandOf(body, types, names, needle);
+        if (destination === null || receiver === null || match === null) return refuse(end.origin, "native ordinal string search operands");
+        const start = position === undefined || positionType === undefined ? null : stringSearchPosition(body, types, names, receiver, position, positionType);
+        if (position !== undefined && start === null) return refuse(end.origin, "native ordinal string search position");
+        const ordinal: CsharpExpression = { kind: "SimpleMemberAccessExpression", receiver: systemType("StringComparison"), name: "Ordinal" };
+        const arguments_: CsharpArgument[] = [{ kind: "Argument", expression: match }];
+        if (start !== null) arguments_.push({ kind: "Argument", expression: start });
+        arguments_.push({ kind: "Argument", expression: ordinal });
+        return transfer(end.next, [assignment(destination, { kind: "InvocationExpression", arguments: arguments_,
+          callee: { kind: "SimpleMemberAccessExpression", receiver, name: "IndexOf" } })]);
+      }
       if (operation.kind === "closure-allocate") {
         if (!unwinds(end.unwind) || execution.kind !== "invocation" || execution.failure !== "unwind" || execution.writesStorage
           || end.destination === null || end.operands.length !== (operation.binding === "receiver" ? 1 : 0) || types.terms[result]?.kind !== "callable")

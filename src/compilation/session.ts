@@ -158,7 +158,7 @@ export function withCsharpSession<Value>(modules: CsharpSourceModules, packages:
       if (closed) return refuseCsharp(invalidOption, "The C# session is closed.", null);
       const profile = csharpSourceProfileContributions(selection.surfaceIds);
       return { kind: "ok", diagnostics: [], value: {
-        declarations: profile.declarations, nativeFacts: csharpNativeFacts(addressWidth, profile.extentMember), extensions,
+        declarations: profile.declarations, nativeFacts: csharpNativeFacts(addressWidth, profile), extensions,
         contributions: { declarationProviders, semanticModules, requiredProviderModules,
           compilerExtensions: [], safetyProviders: csharpSourceSafetyProviders, dataLayouts: [] },
       } };
