@@ -2710,6 +2710,28 @@ System.Console.Write($"{Module.fromSource(null)}:{Module.counts()}");
   assert.deepEqual(refused.diagnostics.map(row => row.code.rendered), ["TS18048"]);
 });
 
+test("a user utility alias transports its concrete authored native carrier, not its unused type argument", async () => {
+  const source = `
+    import type { int } from "@tsonic/csharp/types.js";
+    import type { OmitThisParameter, Peer } from "./types.js";
+    export function localDetached(value:OmitThisParameter<(this: { value:int }) => string>):int { return value; }
+    export function nativeNumber(value:Peer<int>):number { return value; }
+  `;
+  const sources = { "types.d.ts": `
+    import type { int } from "@tsonic/csharp/types.js";
+    type Native=int;
+    export type OmitThisParameter<T> = Native;
+    export type Peer<T> = number;
+  ` };
+  const result = await compileReflectedSource(source, ["localDetached", "nativeNumber"], emitScalarTarget, [], { sources });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /public static int localDetached\(int value\)/u);
+  assert.match(artifact.text, /public static double nativeNumber\(double value\)/u);
+  assert.equal(runNative(artifact, `System.Console.Write($"{Module.localDetached(-2147483648)}:{Module.nativeNumber(0.5)}");`),
+    "-2147483648:0.5");
+});
+
 test("a derived interface accesses the property declared by its native base interface", async () => {
   const result = await compileReflectedSource(`
     interface BaseSlot { value:boolean; }
