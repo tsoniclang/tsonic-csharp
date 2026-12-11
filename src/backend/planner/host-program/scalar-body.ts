@@ -691,6 +691,11 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       return assignment(destination, { kind: "PrefixUnaryExpression", operatorToken: { kind: "ExclamationToken" }, operand });
     if (operator === "~" && signedInteger(carrier))
       return assignment(destination, { kind: "PrefixUnaryExpression", operatorToken: { kind: "TildeToken" }, operand });
+    if ((operator === "++" || operator === "--") && signedInteger(carrier)) {
+      const expression: CsharpExpression = { kind: "BinaryExpression", left: operand, right: number(1),
+        operatorToken: { kind: operator === "++" ? "PlusToken" : "MinusToken" } };
+      return assignment(destination, { kind: "UncheckedExpression", expression });
+    }
     if (operator !== "+" && operator !== "-") return refuse(statement.origin, value.kind);
     const wrapping = operator === "-" && signedInteger(carrier);
     if (carrier !== "float64" && !wrapping) return refuse(statement.origin, value.kind);
