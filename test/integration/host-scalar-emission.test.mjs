@@ -2754,6 +2754,48 @@ test("a supplied nominal absence reaches the native formal without selecting its
   ]);
 });
 
+test("a fixed optional formal consumes a constructed argument and its actual reference once", async () => {
+  const source = `
+    import type { int } from "@tsonic/csharp/types.js";
+    let constructed:int = 0;
+    class Payload {
+      constructor(public value:int) { constructed = constructed + 1; }
+    }
+    function read(value:Payload|undefined):int { return value?.value ?? (9 as int); }
+    export function inline():int { return read(new Payload(7)); }
+    export function stored():int {
+      const saved = new Payload(11);
+      return read(saved);
+    }
+    export function count():int { return constructed; }
+  `;
+  const result = await compileReflectedSource(source, ["inline", "stored", "count"], (program, options, target) => {
+    const bodies = program.modules.flatMap(module => module.bodies);
+    for (const name of ["inline", "stored"]) {
+      const owner = program.index.initialization.external.find(row => row.name === name).definitions[0];
+      const caller = bodies.find(row => row.kind === "selected" && row.tir.owner === owner);
+      const operations = caller.mir.blocks.map(row => row.terminator);
+      const [invocation] = operations.filter(row => row.kind === "call" && row.callee.kind === "direct");
+      const initializers = operations.filter(row => row.kind === "call" && row.callee.kind === "body");
+      assert.equal(initializers.length, name === "stored" ? 1 : 0, name);
+      const allocationBody = name === "inline" ? caller : bodies.find(row => row.kind === "selected"
+        && row.instance.body === initializers[0].callee.instance.body);
+      assert.equal(operations.filter(row => row.kind === "allocate-reference").length, name === "inline" ? 1 : 0, name);
+      assert.equal(allocationBody.mir.blocks.filter(row => row.terminator.kind === "allocate-reference").length, 1, name);
+      const injections = caller.mir.blocks.flatMap(row => row.statements).filter(row => row.kind === "assign"
+        && row.value.kind === "convert" && row.value.operation.decision.operation.embedding.conversion === "union-injection");
+      assert.equal(injections.length, 1, name);
+      assert.equal(program.index.types.terms[injections[0].value.to].kind, "optional");
+      assert.deepEqual(invocation.arguments, [{ kind: "value", passing: "by-value", operand: { kind: "place", place: injections[0].place } }]);
+    }
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `System.Console.Write($"{Module.inline()}:{Module.count()}|{Module.stored()}:{Module.count()}");`,
+    { nullable: true }), "7:1|11:2");
+});
+
 test("a user utility alias transports its concrete authored native carrier, not its unused type argument", async () => {
   const source = `
     import type { int } from "@tsonic/csharp/types.js";
