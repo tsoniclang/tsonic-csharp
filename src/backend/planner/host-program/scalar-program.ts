@@ -347,6 +347,12 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       const current = cases[index];
       if (current === undefined || cases.findIndex(other => sameCsharpType(current, other)) !== index) return null;
     }
+    for (const owner of unions.values()) {
+      if (owner.kind !== "union" || owner.declaration.cases.length !== cases.length
+        || !cases.every(type => owner.declaration.cases.some(member => sameCsharpType(type, member)))) continue;
+      unions.set(payload, owner);
+      return owner.type;
+    }
     const name = available(unionNames.get(payload) ?? "Choice", typeNames, unionMemberNames);
     const type = qualify(name);
     unions.set(payload, { kind: "union", type, declaration: { kind: "UnionDeclaration", name, modifiers: ["internal"], cases } });

@@ -1,10 +1,8 @@
+import assert from "node:assert/strict";
 import test from "node:test";
-import { compileCsharpSource, assertCsharpCompilationSucceeded } from "../../helpers/direct-csharp-session.mjs";
-import { executeCsharpConstruction } from "../../helpers/native-construction.mjs";
+import { compileReflectedSource, runNative } from "../../helpers/native-source-package.mjs";
 
-for (const surface of [undefined, "js"]) {
-  test(`optional union refinement retains absence on ${surface ?? "native"}`, { timeout: 300_000 }, () => {
-    const compiled = compileCsharpSource({ surface, sourceText: `
+const source = `
 function selectHost(value: string | (() => string) | undefined): string | undefined {
   if (typeof value === "function") return value();
   return value;
@@ -41,8 +39,14 @@ export function run(): boolean {
     selectText("kept") === "kept" && selectText(undefined) === undefined && selectText(3) === undefined &&
     exactInteger(undefined) === 0n && exactInteger(7) === 1n && exactInteger(9007199254740993n) === 9007199254740993n;
 }
-` });
-    assertCsharpCompilationSucceeded(compiled);
-    executeCsharpConstruction(compiled, "optional-union-refinement");
+`;
+
+for (const library of ["native", "es5"]) {
+  test(`optional union refinement retains absence on ${library}`, { timeout: 300_000 }, async () => {
+    const compiled = await compileReflectedSource(source, ["run"], (program, options, target) => target.handoff(program, options), [], { library });
+    assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+    const module = compiled.value.artifacts.find(artifact => artifact.path === "Module.cs");
+    assert.ok(module);
+    assert.equal(runNative(module, "System.Console.Write(Module.run());", { nullable: true }), "True");
   });
 }

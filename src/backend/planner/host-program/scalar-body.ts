@@ -223,6 +223,11 @@ function optionalPayload(types: Types, type: Type, refined: Type | null = null):
     ? term.value : optionalScalar(types, type, refined);
 }
 
+function nullPattern(subject: CsharpExpression, union: boolean, negated: boolean): CsharpExpression {
+  return { kind: "NullPatternExpression", negated, expression: union
+    ? { kind: "SimpleMemberAccessExpression", receiver: subject, name: "Value" } : subject };
+}
+
 function absenceType(types: Types, type: Type): boolean {
   const term = types.terms[type];
   return term?.kind === "intrinsic" && term.intrinsic === "absence";
@@ -741,6 +746,13 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       return refuse(statement.origin, value.kind);
     const { from, to, embedding } = operation;
     const source = types.terms[from];
+    if (embedding.conversion === "native-sum-view") {
+      const original = names.type(from);
+      const target = names.type(to);
+      const operand = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
+      return original !== null && target !== null && sameCsharpType(original, target) && operand !== null
+        ? assignment(destination, operand) : refuse(statement.origin, "native union view");
+    }
     if (embedding.conversion === "readonly") {
       const target = types.terms[to];
       if (source?.kind !== "shape" || target?.kind !== "shape" || !names.readonlyView(source, target))
@@ -828,11 +840,9 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       const arms: CsharpSwitchExpressionArm[] = [];
       const label = (value: string): CsharpExpression => ({ kind: "LiteralExpression", value });
       let delegate = false;
-      const selected = visitNativeSum(payload, id => types.terms[id], () => true, (member, alternative) => {
-        const category = alternative.kind === "string" ? "string" : alternative.kind === "callable" ? "function"
-          : alternative.kind === "primitive" ? alternative.primitive === "bool" ? "boolean"
-            : operation.numericBases.find(row => row.primitive === alternative.primitive)?.base
-          : alternative.kind === "intrinsic" && alternative.intrinsic === "bigint" ? "bigint" : "object";
+      const selected = visitNativeSum(payload, id => types.terms[id], () => true, (member, alternative, family) => {
+        const category = family !== "numeric" ? family : alternative.kind !== "primitive" ? undefined
+          : operation.numericBases.find(row => row.primitive === alternative.primitive)?.base;
         if (category === undefined) return "unavailable";
         if (category === "object" || category === "function" && delegate) return "continue";
         const type = category === "function" ? systemType("Delegate") : names.type(member);
@@ -943,6 +953,14 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       operation.kind === "mixed-integer-comparison" && signedInteger(operation.left) && signedInteger(operation.right)
       ? numericComparisonToken(operation.operator) : null;
   const [firstType, secondType] = decision.operands;
+  if (operation.kind === "absence-test" && firstType !== undefined && secondType !== undefined) {
+    const leftAbsent = absenceType(types, firstType);
+    const storage = leftAbsent ? secondType : firstType;
+    if ((leftAbsent || absenceType(types, secondType)) && types.terms[storage]?.kind === "optional" && names.unionCases(storage) !== null) {
+      const subject = operandOf(body, types, names, leftAbsent ? value.right : value.left);
+      return subject === null ? refuse(statement.origin, "native absence test") : assignment(destination, nullPattern(subject, true, operation.negated));
+    }
+  }
   const presence = operation.kind === "absence-test" && firstType !== undefined && secondType !== undefined &&
     (optionalScalar(types, firstType) !== null && absenceType(types, secondType) ||
       optionalScalar(types, secondType) !== null && absenceType(types, firstType));
@@ -1110,7 +1128,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
       const term = types.terms[storage];
       const payload = term?.kind === "optional" ? types.terms[term.value] : term;
       return branch(payload?.kind === "pointer" ? { kind: "BinaryExpression", left: subject, operatorToken: { kind: "EqualsEqualsToken" },
-        right: { kind: "LiteralExpression", value: null } } : { kind: "NullPatternExpression", expression: subject, negated: false },
+        right: { kind: "LiteralExpression", value: null } } : nullPattern(subject, names.unionCases(storage) !== null, false),
         end.absent, end.present);
     }
     case "switch": {
