@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import {
+  mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   writeFileSync,
@@ -23,12 +25,13 @@ import {
   dotnetReflectionProviderStorage,
 } from "../../../helpers/dotnet-reflection-provider.mjs";
 import { getCompleteDotnetModule } from "../../../fixtures/dotnet-provider/dotnet-provider.helpers.mjs";
-import { createTestWorkspace } from "../../../../../tsonic/test/scripts/test-workspaces.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
 test(".NET reflection cache contract failures regenerate instead of becoming sticky diagnostics", () => {
-  const cacheRoot = createTestWorkspace(join(repoRoot, ".temp/provider-cache/dotnet-reflection-invalid-recovery"), "cache-");
+  const parent = join(repoRoot, ".temp/provider-cache/dotnet-reflection-invalid-recovery");
+  mkdirSync(parent, { recursive: true });
+  const cacheRoot = mkdtempSync(join(parent, "cache-"));
   const request = {
     requestedExports: ["Convert"],
   };
@@ -88,7 +91,9 @@ test(".NET reflection cache contract failures regenerate instead of becoming sti
 });
 
 test(".NET reflection continues from authoritative tooling when persistent cache storage is unavailable", () => {
-  const fixtureRoot = createTestWorkspace(join(repoRoot, ".temp/provider-cache/dotnet-reflection-unavailable"), "cache-");
+  const parent = join(repoRoot, ".temp/provider-cache/dotnet-reflection-unavailable");
+  mkdirSync(parent, { recursive: true });
+  const fixtureRoot = mkdtempSync(join(parent, "cache-"));
   const cacheRoot = join(fixtureRoot, "not-a-directory");
   writeFileSync(cacheRoot, "occupied");
   const telemetry = createDotnetProviderTelemetry();

@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  checkCsharpSource,
-} from "../../helpers/direct-csharp-session.mjs";
+import { formatDiagnostics } from "@tsonic/tsts";
+import { checkNativeSource } from "../../helpers/native-source-package.mjs";
 
-test("every pinned TypeScript utility preserves its negative source contract before C# lowering", () => {
-  const checked = checkCsharpSource({ sourceText: invalidUtilitySource });
+test("every pinned TypeScript utility preserves its negative source contract before C# lowering", async () => {
+  const checked = await checkNativeSource(invalidUtilitySource);
+  const diagnostics = formatDiagnostics(checked.diagnostics);
 
   assert.deepEqual(checked.extensionDiagnostics, []);
-  assert.equal(checked.source.diagnostics.length, 39, checked.sourceDiagnosticsText);
+  assert.equal(checked.diagnostics.length, 39, diagnostics);
   for (const expected of expectedDiagnostics) {
-    assert.match(checked.sourceDiagnosticsText, expected);
+    assert.match(diagnostics, expected);
   }
 });
 
@@ -54,7 +54,7 @@ const expectedDiagnostics = [
 ];
 
 const invalidUtilitySource = `
-import type { int32 } from "@tsonic/core/types.js";
+import type { int as int32 } from "@tsonic/csharp/types.js";
 
 type PartialNested = Partial<{ nested: { value: int32 } }>;
 const badPartial: PartialNested = { nested: {} };

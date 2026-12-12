@@ -1,13 +1,9 @@
-import type {
-  TargetStarterProject,
-  TargetStarterProjectContext,
-} from "@tsonic/target-api";
 import { toPascalCase } from "../target-model/names/identifiers.js";
 import { csharpTargetId } from "../target-model/identities/source.js";
 
 export function createCsharpStarterProject(
-  context: TargetStarterProjectContext,
-): TargetStarterProject {
+  context: { readonly projectName: string },
+) {
   const assemblyName = toPascalCase(context.projectName);
   return Object.freeze({
     target: Object.freeze({
@@ -46,7 +42,7 @@ export function createCsharpStarterProject(
           }),
         ]),
         installUrl: "https://dotnet.microsoft.com/en-us/download/dotnet",
-        installInstructions: "Install a .NET 10-or-later SDK, not only the runtime. The starter defaults to net10.0; set target.options.targetFramework to the framework you intend to build and run.",
+        installInstructions: "Install a .NET 11-or-later SDK, not only the runtime. The starter defaults to net11.0; set target.options.targetFramework to the framework you intend to build and run.",
       }),
     ]),
   });

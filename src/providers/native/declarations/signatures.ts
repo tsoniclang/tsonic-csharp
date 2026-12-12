@@ -407,14 +407,20 @@ function sortProviderSignaturesBySourceSpecificity(
   signatures: readonly ProviderSignatureDeclaration[],
 ): readonly ProviderSignatureDeclaration[] {
   return signatures
-    .map((signature, index) => ({ signature, index, score: providerSignatureSourceSpecificityScore(signature) }))
-    .sort((left, right) => left.score - right.score || left.index - right.index)
+    .map((signature, index) => ({ signature, index, ...providerSignatureSourceSpecificity(signature) }))
+    .sort((left, right) => left.unconstrained - right.unconstrained || left.structure - right.structure || left.index - right.index)
     .map((entry) => entry.signature);
 }
 
-function providerSignatureSourceSpecificityScore(signature: ProviderSignatureDeclaration): number {
-  return signature.parameters.reduce((score, parameter) =>
-    score + providerTypeExpressionSourceSpecificityScore(parameter.type), 0);
+function providerSignatureSourceSpecificity(signature: ProviderSignatureDeclaration): { readonly unconstrained: number; readonly structure: number } {
+  let unconstrained = 0;
+  let structure = 0;
+  for (const parameter of signature.parameters) {
+    const { type } = parameter;
+    if (type.kind === "any" || type.kind === "unknown" || type.kind === "object") unconstrained += 1;
+    structure += providerTypeExpressionSourceSpecificityScore(type);
+  }
+  return { unconstrained, structure };
 }
 
 export function providerSignatureShapeKey(signature: ProviderSignatureDeclaration): string {

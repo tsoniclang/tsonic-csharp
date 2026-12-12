@@ -1,8 +1,7 @@
 import { isAbsolute } from "node:path";
-import type { TargetRuntimeReference } from "@tsonic/target-api/artifacts";
-import type { CsharpRuntimeSourceProject } from "../../target-model/project/runtime.js";
+import type { CsharpRuntimeReference, CsharpRuntimeSourceProject } from "../../target-model/project/runtime.js";
 
-export function classifyCsharpRuntimeSource(reference: TargetRuntimeReference): CsharpRuntimeSourceProject {
+export function classifyCsharpRuntimeSource(reference: CsharpRuntimeReference): CsharpRuntimeSourceProject {
   validatePath(reference.include, ".csproj");
   const attributes = reference.attributes;
   if (attributes === undefined || attributes === null || typeof attributes !== "object" || Array.isArray(attributes) || reference.version !== undefined) {

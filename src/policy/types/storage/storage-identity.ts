@@ -46,12 +46,6 @@ export function csharpTargetStorageIdentityEquals(
         csharpTargetStorageIdentityEquals(left.result, right.result);
     case "opaque":
       return right.kind === "opaque" && left.id === right.id;
-    case "associated-type":
-      return right.kind === "associated-type" &&
-        left.name === right.name &&
-        csharpTargetStorageIdentityEquals(left.owner, right.owner);
-    case "lifetime":
-      return right.kind === "lifetime" && left.name === right.name;
     case "target-specific":
       return right.kind === "target-specific" &&
         left.target === right.target &&

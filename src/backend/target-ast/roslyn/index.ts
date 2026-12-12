@@ -8,6 +8,7 @@ export type {
   CsharpNamespace,
   CsharpStructDeclaration,
   CsharpTypeDeclaration,
+  CsharpUnionDeclaration,
   CsharpUsing,
 } from "./declarations.js";
 export type {
@@ -50,6 +51,8 @@ export type {
   CsharpLambdaParameter,
   CsharpObjectCreationExpression,
   CsharpObjectInitializerAssignment,
+  CsharpPattern,
+  CsharpSwitchExpressionArm,
   CsharpPostfixUnaryOperatorToken,
   CsharpPrefixUnaryOperatorToken,
 } from "./expressions.js";

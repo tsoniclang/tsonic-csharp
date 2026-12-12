@@ -1,4 +1,4 @@
-import type { TargetSelection } from "@tsonic/target-api";
+import type { TargetOptions } from "@tsonic/host";
 import type {
   CsharpLanguageDialect,
   CsharpMemorySafetyRules,
@@ -32,6 +32,10 @@ export type {
 } from "../target-model/configuration/model.js";
 export type { CsharpProjectReference } from "../target-model/project/references.js";
 
+type TargetSelection = { readonly options?: Readonly<Record<string, unknown>> };
+type TargetOptionValue = TargetOptions["fields"][number][1];
+type CsharpOutputConfiguration = Omit<CsharpTargetConfiguration, "reflectionReferencePaths">;
+
 const supportedCsharpTargetOptionKeys = Object.freeze([
   "assemblyName",
   "implicitUsings",
@@ -47,6 +51,36 @@ const supportedCsharpTargetOptionKeys = Object.freeze([
   "references",
   "targetFramework",
 ]);
+
+export function isCsharpTargetOption(key: string): boolean {
+  return supportedCsharpTargetOptionKeys.some(option => option === key);
+}
+
+function optionRecord(value: TargetOptionValue | undefined): Record<string, TargetOptionValue> | null {
+  return value !== null && typeof value === "object" && "fields" in value && value.kind === "record"
+    ? Object.fromEntries(value.fields) : null;
+}
+
+function referenceOptions(value: TargetOptionValue | undefined): unknown {
+  const record = optionRecord(value);
+  if (record === null) return value;
+  return Object.fromEntries(Object.entries(record).map(([name, row]) => [
+    name, (name === "assemblies" || name === "packages") && Array.isArray(row)
+      ? row.map((reference: TargetOptionValue) => optionRecord(reference) ?? reference) : row,
+  ]));
+}
+
+export function selectedCsharpTargetConfiguration(
+  selected: TargetOptions, projectDirectory: string, targetOutputRoot: string,
+): CsharpTargetConfiguration {
+  const fields = Object.fromEntries(selected.fields);
+  const target: TargetSelection = { options: {
+    ...fields, references: referenceOptions(fields.references),
+    providerReferences: optionRecord(fields.providerReferences) ?? fields.providerReferences,
+    properties: optionRecord(fields.properties) ?? fields.properties,
+  } };
+  return createCsharpTargetConfiguration(target, projectDirectory, targetOutputRoot);
+}
 
 export function validateCsharpTargetOptions(target: TargetSelection): void {
   validateCsharpTargetOptionKeys(target);
@@ -69,9 +103,9 @@ function validateCsharpSafetyConfiguration(
   languageDialect: CsharpLanguageDialect,
   memorySafetyRules: CsharpMemorySafetyRules,
 ): void {
-  if (memorySafetyRules === "preview" && languageDialect !== "csharp15-preview") {
+  if (memorySafetyRules === "preview" && languageDialect !== "preview") {
     throw new Error(
-      "C# target option memorySafetyRules='preview' requires languageDialect='csharp15-preview'.",
+      "C# target option memorySafetyRules='preview' requires languageDialect='preview'.",
     );
   }
 }
@@ -81,6 +115,18 @@ export function createCsharpTargetConfiguration(
   projectDirectory: string,
   targetOutputRoot: string,
 ): CsharpTargetConfiguration {
+  const configuration = readCsharpOutputConfiguration(target, projectDirectory, targetOutputRoot);
+  return Object.freeze({
+    ...configuration,
+    reflectionReferencePaths: Object.freeze(resolveCsharpReflectionReferencePaths(
+      configuration.references, readCsharpProviderReferencePaths(target, projectDirectory), configuration.targetFramework, projectDirectory,
+    )),
+  });
+}
+
+function readCsharpOutputConfiguration(
+  target: TargetSelection, projectDirectory: string, targetOutputRoot: string,
+): CsharpOutputConfiguration {
   validateCsharpTargetOptionKeys(target);
   const languageDialect = readCsharpLanguageDialect(target);
   const memorySafetyRules = readCsharpMemorySafetyRules(target);
@@ -105,14 +151,6 @@ export function createCsharpTargetConfiguration(
     references: Object.freeze(
       references.map((reference) => Object.freeze(reference)),
     ),
-    reflectionReferencePaths: Object.freeze(
-      resolveCsharpReflectionReferencePaths(
-        references,
-        readCsharpProviderReferencePaths(target, projectDirectory),
-        targetFramework,
-        projectDirectory,
-      ),
-    ),
     targetFramework,
   });
 }
@@ -128,11 +166,11 @@ export function readCsharpLanguageDialect(
 ): CsharpLanguageDialect {
   const value = readOptionalStringOption(target, "languageDialect");
   if (value === undefined) {
-    return "csharp14";
+    return "csharp15";
   }
-  if (value !== "csharp14" && value !== "csharp15-preview") {
+  if (value !== "csharp15" && value !== "preview") {
     throw new Error(
-      "C# target option 'languageDialect' must be either 'csharp14' or 'csharp15-preview'.",
+      "C# target option 'languageDialect' must be either 'csharp15' or 'preview'.",
     );
   }
   return value;
@@ -143,11 +181,11 @@ export function readCsharpMemorySafetyRules(
 ): CsharpMemorySafetyRules {
   const value = readOptionalStringOption(target, "memorySafetyRules");
   if (value === undefined) {
-    return "csharp14";
+    return "csharp15";
   }
-  if (value !== "csharp14" && value !== "preview") {
+  if (value !== "csharp15" && value !== "preview") {
     throw new Error(
-      "C# target option 'memorySafetyRules' must be either 'csharp14' or 'preview'.",
+      "C# target option 'memorySafetyRules' must be either 'csharp15' or 'preview'.",
     );
   }
   return value;
@@ -178,9 +216,9 @@ export function readCsharpReferences(target: TargetSelection): readonly CsharpPr
   }
   rejectUnknownKeys(raw, "references", ["projects", "packages", "frameworks", "assemblies"]);
   return rejectDuplicateReferences([
-    ...readStringArrayProperty(raw, "projects").map((include) => ({ kind: "project", include }) satisfies CsharpProjectReference),
+    ...readStringArrayProperty(raw, "references", "projects").map((include) => ({ kind: "project", include }) satisfies CsharpProjectReference),
     ...readPackageReferences(raw),
-    ...readStringArrayProperty(raw, "frameworks").map((include) => ({ kind: "framework", include }) satisfies CsharpProjectReference),
+    ...readStringArrayProperty(raw, "references", "frameworks").map((include) => ({ kind: "framework", include }) satisfies CsharpProjectReference),
     ...readAssemblyReferences(raw),
   ]);
 }
@@ -264,17 +302,17 @@ export function readOptionalBooleanOption(target: TargetSelection, key: string):
   return value;
 }
 
-export function readStringArrayProperty(raw: Readonly<Record<string, unknown>>, key: string): readonly string[] {
+function readStringArrayProperty(raw: Readonly<Record<string, unknown>>, owner: string, key: string): readonly string[] {
   const value = raw[key];
   if (value === undefined) {
     return [];
   }
   if (!Array.isArray(value)) {
-    throw new Error(`C# target option 'references.${key}' must be an array.`);
+    throw new Error(`C# target option '${owner}.${key}' must be an array.`);
   }
   return value.map((entry, index) => {
     if (typeof entry !== "string" || entry.length === 0) {
-      throw new Error(`C# target option 'references.${key}[${index}]' must be a non-empty string.`);
+      throw new Error(`C# target option '${owner}.${key}[${index}]' must be a non-empty string.`);
     }
     return entry;
   });
@@ -373,10 +411,10 @@ function readCsharpProviderReferencePaths(
   }
   rejectUnknownKeys(raw, "providerReferences", ["assemblies", "directories"]);
   return [
-    ...readStringArrayProperty(raw, "assemblies").map((reference) =>
+    ...readStringArrayProperty(raw, "providerReferences", "assemblies").map((reference) =>
       resolveProjectPath(projectDirectory, reference)
     ),
-    ...readStringArrayProperty(raw, "directories").flatMap((directory, index) =>
+    ...readStringArrayProperty(raw, "providerReferences", "directories").flatMap((directory, index) =>
       readProviderReferenceDirectory(
         resolveProjectPath(projectDirectory, directory),
         `providerReferences.directories[${index}]`,

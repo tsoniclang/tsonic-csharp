@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   collectNativeProductBoundaryFindings,
   collectNativeProductBoundaryFindingsFromSources,
@@ -96,6 +97,53 @@ test("native product boundary scanner ignores fixture strings", () => {
   ]);
 
   assert.deepEqual(findings.map(formatNativeProductBoundaryFinding), []);
+});
+
+test("the namespace rule checks declarations rather than properties or test patterns", () => {
+  const findings = collectNativeProductBoundaryFindingsFromSources([{
+    file: "src/names.ts",
+    text: [
+      'const qualified = configuration.namespace === undefined ? name : `${configuration.namespace}.${name}`;',
+      'assert.match(sourceFile.text, /namespace Selected\\.Native/u);',
+      "export namespace Qualified.名前 { export const value = 1; }",
+      "declare namespace Authored { interface Input { value: number } }",
+    ].join("\n"),
+  }]);
+  assert.deepEqual(findings.map(({ ruleId, line }) => [ruleId, line]), [
+    ["typescript-namespace-declaration", 3],
+    ["typescript-namespace-declaration", 4],
+  ]);
+});
+
+test("retired source packages cannot reenter the receiving compiler", () => {
+  const retired = ["@tsonic/js-source-profile", "@tsonic/source-core", "@tsonic/target-api/source"];
+  const findings = collectNativeProductBoundaryFindingsFromSources([{
+    file: "src/backend/target.ts",
+    text: retired.map(name => `import type { Receipt } from "${name}";`).join("\n"),
+  }]);
+  assert.deepEqual(findings.map(row => [row.ruleId, row.snippet]), retired.map(name => ["unapproved-product-import", name]));
+});
+
+test("the Host peer exposes the selected handoff, not private compiler owners", () => {
+  const manifest = JSON.stringify({ type: "module", peerDependencies: { "@tsonic/host": "0.1.2" } });
+  assert.deepEqual(collectNativeProductManifestFindingsFromText("package.json", manifest), []);
+  const findings = collectNativeProductBoundaryFindingsFromSources([{ file: "src/backend/target.ts", text: [
+    'import type { TargetHandoff } from "@tsonic/host";',
+    'import { analyzeHostProgram } from "@tsonic/host/dist/pipeline/index.js";',
+    'import { wrong } from "@tsonic/host-internal";',
+  ].join("\n") }]);
+  assert.deepEqual(findings.map(row => [row.ruleId, row.snippet]), [
+    ["host-private-product-import", "@tsonic/host/dist/pipeline/index.js"],
+    ["unapproved-product-import", "@tsonic/host-internal"],
+  ]);
+});
+
+test("C# planning receives the completed Host program from the selected session", () => {
+  const source = readFileSync(new URL("../../src/compilation/session.ts", import.meta.url), "utf8");
+  const handoff = source.match(/const handoff: TargetHandoff = \(program, configured\) => \{([\s\S]*?)\n  \};/u)?.[1];
+  assert.ok(handoff);
+  assert.match(handoff, /planScalarProgram\(program,/u);
+  assert.doesNotMatch(handoff, /analyzeCsharpTargetProgram|createTargetSourceProgram|\.sourceFiles/u);
 });
 
 test("native product boundary scanner distinguishes CommonJS require from method APIs", () => {

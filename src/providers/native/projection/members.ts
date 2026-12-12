@@ -1,11 +1,9 @@
 import type {
-  TargetTypeRef,
-} from "../../../policy/types/index.js";
-import type {
   CsharpTargetConversionOperatorFact,
   CsharpTargetMember,
   CsharpTargetParameter,
-} from "../../../policy/types/index.js";
+  TargetTypeRef,
+} from "../../../target-model/types/model.js";
 import type {
   DotnetConversionOperatorDeclaration,
   DotnetFunctionDeclaration,

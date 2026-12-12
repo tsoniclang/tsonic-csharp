@@ -6,17 +6,16 @@ export type CsharpExpression =
   | {
       readonly kind: "LiteralExpression";
       readonly value: string | number | boolean | null;
-      readonly stringStyle?: "raw";
     }
-  | { readonly kind: "NumericLiteralExpression"; readonly value: number; readonly suffix?: "F" | "D" | "M" }
-  | { readonly kind: "IntegerLiteralExpression"; readonly digits: string; readonly suffix: "L" | "UL" }
+  | { readonly kind: "NumericLiteralExpression"; readonly value: number | string; readonly suffix?: "F" | "D" | "M" }
+  | { readonly kind: "IntegerLiteralExpression"; readonly digits: string; readonly suffix: "U" | "L" | "UL" }
   | { readonly kind: "CharacterLiteralExpression"; readonly value: string }
   | { readonly kind: "InterpolatedStringExpression"; readonly parts: readonly CsharpInterpolatedStringPart[] }
   | { readonly kind: "ParenthesizedExpression"; readonly expression: CsharpExpression }
   | { readonly kind: "InvocationExpression"; readonly callee: CsharpExpression; readonly arguments: readonly CsharpArgument[] }
   | { readonly kind: "AwaitExpression"; readonly expression: CsharpExpression }
   | { readonly kind: "UnsafeExpression"; readonly expression: CsharpExpression }
-  | { readonly kind: "CheckedExpression"; readonly expression: CsharpExpression }
+  | { readonly kind: "CheckedExpression" | "UncheckedExpression"; readonly expression: CsharpExpression }
   | CsharpObjectCreationExpression
   | { readonly kind: "CastExpression"; readonly type: CsharpTypeNode; readonly expression: CsharpExpression }
   | { readonly kind: "SimpleMemberAccessExpression"; readonly receiver: CsharpExpression; readonly name: string; readonly typeArguments?: readonly CsharpTypeNode[] }
@@ -30,6 +29,8 @@ export type CsharpExpression =
   | { readonly kind: "PrefixUnaryExpression"; readonly operatorToken: CsharpPrefixUnaryOperatorToken; readonly operand: CsharpExpression }
   | { readonly kind: "PostfixUnaryExpression"; readonly operand: CsharpExpression; readonly operatorToken: CsharpPostfixUnaryOperatorToken }
   | { readonly kind: "ConditionalExpression"; readonly condition: CsharpExpression; readonly whenTrue: CsharpExpression; readonly whenFalse: CsharpExpression }
+  | { readonly kind: "SwitchExpression"; readonly expression: CsharpExpression; readonly arms: readonly CsharpSwitchExpressionArm[] }
+  | { readonly kind: "ThrowExpression"; readonly expression: CsharpExpression }
   | { readonly kind: "ArrayCreationExpression"; readonly elements: readonly CsharpExpression[]; readonly elementType?: CsharpTypeNode; readonly size?: CsharpExpression }
   | { readonly kind: "CollectionExpression"; readonly elements: readonly {
       readonly kind: "ExpressionElement" | "SpreadElement";
@@ -38,6 +39,19 @@ export type CsharpExpression =
   | { readonly kind: "TupleExpression"; readonly elements: readonly CsharpExpression[] }
   | { readonly kind: "DefaultExpression"; readonly type: CsharpTypeNode; readonly nullForgiving?: boolean }
   | { readonly kind: "LambdaExpression"; readonly async?: boolean; readonly parameters: readonly CsharpLambdaParameter[]; readonly body: CsharpExpression | CsharpBlock };
+
+export type CsharpPattern =
+  | { readonly kind: "TuplePattern"; readonly elements: readonly CsharpPattern[] }
+  | { readonly kind: "ConstantPattern"; readonly expression: CsharpExpression }
+  | { readonly kind: "DeclarationPattern"; readonly type: CsharpTypeNode; readonly designation: string }
+  | { readonly kind: "VarPattern"; readonly designation: string }
+  | { readonly kind: "DiscardPattern" };
+
+export interface CsharpSwitchExpressionArm {
+  readonly pattern: CsharpPattern;
+  readonly when?: CsharpExpression;
+  readonly expression: CsharpExpression;
+}
 
 export type CsharpBinaryOperatorToken =
   | { readonly kind: "AmpersandAmpersandToken" }
@@ -77,6 +91,7 @@ export type CsharpAssignmentOperatorToken =
   | { readonly kind: "GreaterThanGreaterThanGreaterThanEqualsToken" };
 
 export type CsharpPrefixUnaryOperatorToken =
+  | { readonly kind: "AmpersandToken" }
   | { readonly kind: "AsteriskToken" }
   | { readonly kind: "PlusToken" }
   | { readonly kind: "MinusToken" }
@@ -133,5 +148,6 @@ export type CsharpInterpolatedStringPart =
 export interface CsharpArgument {
   readonly kind: "Argument";
   readonly expression: CsharpExpression;
+  readonly name?: string;
   readonly passing?: "in" | "out" | "ref";
 }

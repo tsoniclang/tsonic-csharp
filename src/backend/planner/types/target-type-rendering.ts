@@ -1,30 +1,26 @@
 import type {
   SourcePrimitiveKind,
 } from "@tsonic/tsts";
-import type { TargetTypeRef } from "../../../target-model/types/index.js";
+import type { CsharpTargetTypeRenderShape, TargetTypeRef } from "../../../target-model/types/model.js";
 import type { CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import { qualifiedCsharpType } from "./csharp-type-primitives.js";
 import { csharpTupleType } from "./csharp-tuples.js";
-import { getCsharpGenericMethodValue } from "../../../target-model/types/generic-method-values.js";
+import { getCsharpMethodValue } from "../../../target-model/types/method-values.js";
 import { sanitizeIdentifier, tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
-import type {
-  CsharpTargetTypeRenderShape,
-} from "../../../target-model/types/index.js";
-import {
-  csharpRenderShapeForTargetNamedType,
-  csharpSourcePrimitiveCsharpRender,
-  csharpStructuralObjectShapeIdentity,
-  isCsharpNullableReferenceTargetType,
-  isCsharpNeverTargetType,
-} from "../../../target-model/types/index.js";
+import { isCsharpNullableReferenceTargetType } from "../../../target-model/types/nullable.js";
+import { csharpStructuralObjectShapeIdentity } from "../../../target-model/types/object-shape-identity.js";
+import { csharpRenderShapeForTargetNamedType } from "../../../target-model/types/render-shapes.js";
+import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
+import { isCsharpNeverTargetType } from "../../../target-model/types/scalar-types.js";
 
 export function csharpTypeFromTargetTypeRef(
   type: TargetTypeRef,
   typeParameterNames: ReadonlyMap<string, string> | undefined,
 ): CsharpTypeNode | undefined {
   if (isCsharpNeverTargetType(type)) {
-    return { kind: "IdentifierName", name: "Never", requiredUsingNamespace: "Tsonic.CSharp.Runtime" };
+    return { kind: "AliasQualifiedName", alias: "global", name: qualifiedCsharpType("Tsonic.CSharp.Runtime", "Never") };
   }
-  const method = getCsharpGenericMethodValue(type);
+  const method = getCsharpMethodValue(type);
   if (method !== undefined) return csharpTypeFromTargetTypeRef(method.owner, typeParameterNames);
   const rendered = csharpTypeFromEnrichedTargetTypeRef(type, typeParameterNames);
   return rendered === undefined
@@ -32,6 +28,15 @@ export function csharpTypeFromTargetTypeRef(
     : isCsharpNullableReferenceTargetType(type) && rendered.kind !== "NullableType"
       ? { kind: "NullableType", inner: rendered }
       : rendered;
+}
+
+export function csharpQualifiedStaticOwner(type: TargetTypeRef, arguments_: readonly CsharpTypeNode[] = []): CsharpTypeNode | undefined {
+  if (type.kind !== "target-named" || (type.typeArguments?.length ?? 0) !== arguments_.length) return undefined;
+  const shape = csharpRenderShapeForTargetNamedType(type);
+  if (shape?.kind !== "named" || shape.usingNamespace !== undefined) return undefined;
+  const name = csharpNamedTypeFromRenderShape(shape, arguments_, undefined);
+  if (name === undefined || name.kind === "AliasQualifiedName") return name;
+  return { kind: "AliasQualifiedName", alias: "global", name };
 }
 
 function csharpTypeFromEnrichedTargetTypeRef(
@@ -80,8 +85,6 @@ function csharpTypeFromEnrichedTargetTypeRef(
     }
     case "target-specific":
     case "opaque":
-    case "associated-type":
-    case "lifetime":
       return undefined;
   }
 }

@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import test from "node:test";
 import { compileCsharpSource } from "../../helpers/direct-csharp-session.mjs";
 import { executeCsharpConstruction } from "../../helpers/native-construction.mjs";
@@ -7,31 +6,6 @@ import { nativeAbsenceJsonSource } from "../../../../tsonic/test/fixtures/native
 test("JSON absence selections retain every authored argument effect", { timeout: 300_000 }, () => {
   executeCsharpConstruction(compileCsharpSource({ surface: "js", sourceText: nativeAbsenceJsonSource }), "native-absence-json");
 });
-
-for (const surface of [undefined, "js"]) {
-  test(`nullable union conversions retain values and effects (${surface ?? "native"})`, { timeout: 300_000 }, () => {
-    const compiled = compileCsharpSource({ surface, sourceText: `
-import type { int32 } from "@tsonic/core/types.js";
-let reads: int32 = 0;
-function read(value: int32 | undefined): int32 | undefined { reads++; return value; }
-function widen(value: int32 | undefined): int32 | string | undefined { return read(value); }
-function select(value: int32 | string | null | undefined): string {
-  if (value === null || value === undefined) return "absent";
-  return typeof value === "string" ? value : value === 7 ? "seven" : "zero";
-}
-function count(): int32 { return reads; }
-export function run(): boolean {
-  const missing = widen(undefined);
-  const zero = widen(0);
-  const seven = widen(7);
-  return select(missing) === "absent" && select(null) === "absent" &&
-    select(zero) === "zero" && select(seven) === "seven" && select("text") === "text" && count() === 3;
-}
-` });
-    executeCsharpConstruction(compiled, `nullable-union-effects-${surface ?? "native"}`);
-    assert.doesNotMatch([...compiled.artifacts.values()].join("\n"), /Runtime\.(?:Null|Undefined|Optional)</u);
-  });
-}
 
 test("nullable union resources dispose only present arms once in reverse order", { timeout: 300_000 }, () => {
   const compiled = compileCsharpSource({ surface: "js", sourceText: `

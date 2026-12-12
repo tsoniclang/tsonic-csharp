@@ -1,13 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createCompilerSessionFromFiles, formatDiagnostics } from "@tsonic/tsts";
-import { createTargetSourceProgram } from "@tsonic/target-api/source";
-import { createCsharpSourceNameResolver } from "../../../dist/analysis/names/source-names.js";
+import { checkNativeSource, compileReflectedSource, runNative } from "../../helpers/native-source-package.mjs";
 
-test("C# source name resolution retains authored case across declarations and references", () => {
-  const checked = createCompilerSessionFromFiles({
-    currentDirectory: "/project",
-    files: { "/project/index.ts": `
+test("native declarations keep the authored names and their distinct references", async () => {
+  const source = `
       export class http_response<valueType> {
         URLValue: valueType;
         constructor(inputValue: valueType) { this.URLValue = inputValue; }
@@ -21,35 +17,31 @@ test("C# source name resolution retains authored case across declarations and re
         const event = fooBar + foo_bar;
         return event;
       }
-    ` },
-    compilerOptions: { strict: true, target: "es2022", module: "esnext" },
-  }).checkSource();
-  assert.equal(checked.diagnostics.length, 0, formatDiagnostics(checked.diagnostics));
-  const source = createTargetSourceProgram(checked);
-  const file = checked.getSourceFile("/project/index.ts");
-  assert.ok(file);
-  const names = createCsharpSourceNameResolver({
-    ast: source.ast,
-    navigation: source.navigation,
-    sourceFiles: [file],
-    sourceIdentities: { node: () => undefined },
-  });
-  const observed = new Set();
-  const visit = node => {
-    if (source.ast.is.IsIdentifier(node)) {
-      const authored = source.ast.text(node);
-      observed.add(authored);
-      assert.deepEqual(names.resolve(node), {
-        kind: "resolved", name: authored === "event" ? "@event" : authored,
-      });
-    }
-    source.ast.forEachChild(node, child => { if (child !== undefined) visit(child); });
-  };
-  visit(file);
-  for (const name of ["http_response", "valueType", "URLValue", "makeValue", "unusedValue", "moduleValue", "inProgress", "HTTP_OK", "fooBar", "foo_bar", "event"]) {
-    assert.ok(observed.has(name), name);
-  }
-  assert.equal(names.temporaryName("fooBar"), "_fooBar");
-  assert.equal(names.temporaryName("moduleValue"), "_moduleValue");
-  assert.equal(names.temporaryName("helperValue"), "helperValue");
+`;
+  const checked = await checkNativeSource(source);
+  assert.deepEqual(checked.diagnostics, []);
+  assert.deepEqual(checked.extensionDiagnostics, []);
+  const file = checked.getSourceFile("/project/src/main.ts");
+  assert.ok(file !== undefined);
+  const { ast, checker, typeShape } = checked.getSourceFileQueries(file);
+  const enumeration = ast.statements(file).find(node => ast.kindName(node) === "KindEnumDeclaration");
+  assert.ok(enumeration !== undefined);
+  const enumName = ast.name(enumeration);
+  assert.equal(ast.text(enumName), "http_status");
+  assert.equal(checker.getSymbolValueDeclaration(checker.getSymbolAtLocation(enumName)) === enumeration, true);
+  assert.deepEqual(ast.members(enumeration).map(member => [ast.text(ast.name(member)), typeShape.getConstantValue(member)]),
+    [["inProgress", 1], ["HTTP_OK", 2]]);
+  const binary64 = source.replace("const foo_bar = 1;", "const foo_bar: number = 1;");
+  const result = await compileReflectedSource(binary64, ["http_response", "moduleValue", "makeValue"],
+    (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(artifact.text, /class http_response<valueType>/u);
+  assert.equal(runNative(artifact, `
+    var response = new http_response<string>(inputValue: "initial");
+    System.Console.Write($"{response.makeValue(unusedValue: false)}:{response.URLValue}:");
+    response.URLValue = "changed";
+    System.Console.Write($"{response.makeValue(unusedValue: true)}:");
+    System.Console.Write($"{Module.moduleValue}:{Module.makeValue(inputValue: 19.5, unusedValue: "unused")}");
+  `), "initial:initial:changed:3:20.5");
 });

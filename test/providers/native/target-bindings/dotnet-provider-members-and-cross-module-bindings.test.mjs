@@ -277,7 +277,7 @@ test(".NET reflection provider preserves exact constructor facts including point
 test(".NET reflection provider rejects unsupported target frameworks instead of drifting", () => {
   assert.throws(
     () => createDotnetReflectionTypeDataProvider({ targetFramework: "net9.0" }),
-    /target framework 'net9\.0' must be a \.NET 10-or-later framework/u,
+    /target framework 'net9\.0' must be a \.NET 11-or-later framework/u,
   );
 });
 test(".NET reflection provider rejects missing explicit references instead of silently omitting them", () => {
@@ -296,9 +296,9 @@ test(".NET reflection provider exposes contracts, operators, and nested public t
   const int32 = getDotnetBinding(provider, "@tsonic/dotnet/System.js", "System.Int32");
   assert.ok(int32.implementedContracts.some((contract) =>
     contract.kind === "implements" &&
-    idEndsWith(contract.contract, "System.IEquatable`1") &&
-    contract.typeArguments?.[0]?.kind === "source-primitive" &&
-    contract.typeArguments[0].name === "int32"
+    idEndsWith(contract.contract.id, "System.IEquatable`1") &&
+    contract.contract.typeArguments?.[0]?.kind === "source-primitive" &&
+    contract.contract.typeArguments[0].name === "int32"
   ));
 
   const dateTime = getDotnetBinding(provider, "@tsonic/dotnet/System.js", "System.DateTime");

@@ -474,20 +474,11 @@ sealed partial class ReflectionProvider
         NullabilityInfo? returnNullability,
         NullableMetadata? returnNullabilityMetadata)
     {
-        var pointee = SourceShape(
+        return SourceShape(
             UnwrapByRef(returnType),
             genericParameters,
             returnNullability,
             returnNullabilityMetadata);
-        return pointee is null
-            ? null
-            : new
-            {
-                kind = "provider-ref",
-                moduleSpecifier = "@tsonic/core/types.js",
-                exportName = "Pointer",
-                typeArguments = new[] { pointee },
-            };
     }
 
 }

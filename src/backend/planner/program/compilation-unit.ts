@@ -8,44 +8,20 @@ import {
   applyCsharpLanguageRequiredUnsafeContexts,
 } from "../safety/unsafe-marking.js";
 import {
-  compilationUnitRequiresUnsafe,
-} from "../safety/unsafe-requires.js";
-import {
-  applyReadableCsharpStringLiterals,
-} from "../../target-ast/normalization/readable-string-literals.js";
-import {
   applyRequiredCsharpUsings,
 } from "../../target-ast/normalization/required-usings.js";
-
-export interface FinalizedCsharpCompilationUnit {
-  readonly unit: CsharpCompilationUnit;
-  readonly requiresUnsafe: boolean;
-}
 
 export function finalizeCsharpCompilationUnit(
   unit: CsharpCompilationUnit,
   dialect: CsharpLanguageDialect,
-): FinalizedCsharpCompilationUnit {
+): CsharpCompilationUnit {
   const contextualizedUnit = applyCsharpLanguageRequiredUnsafeContexts(
     unit,
     dialect,
   );
-  const normalizedUnit = applyRequiredCsharpUsings(
-    applyReadableCsharpStringLiterals(contextualizedUnit),
-  );
-  const requiresUnsafe = compilationUnitRequiresUnsafe(
-    normalizedUnit,
-  );
+  const normalizedUnit = applyRequiredCsharpUsings(contextualizedUnit);
   const aliases = collectExternAliases(normalizedUnit);
-  return {
-    requiresUnsafe,
-    unit: aliases.length === 0
-      ? normalizedUnit
-      : {
-          ...normalizedUnit,
-          externAliases: aliases,
-        },
-  };
+  return aliases.length === 0 ? normalizedUnit : { ...normalizedUnit, externAliases: aliases };
 }
 
 function collectExternAliases(value: unknown): readonly string[] {

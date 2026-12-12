@@ -1,9 +1,5 @@
 import { fileURLToPath } from "node:url";
 import type {
-  TargetCapabilityContribution,
-  SelectedTargetCapabilityContributions,
-} from "@tsonic/target-api/provider";
-import type {
   DotnetAssemblySourcePackage,
   DotnetModuleSpecifierPolicy,
 } from "./modules/specifier.js";
@@ -12,6 +8,8 @@ import {
   normalizeDotnetAssemblySourcePackages,
 } from "./modules/specifier.js";
 import type { DotnetProviderIdentity } from "./model/index.js";
+import { csharpDotnetProviderContributionKind } from "./model/contribution.js";
+import type { CsharpDotnetProviderContribution } from "./model/contribution.js";
 import {
   createDotnetReflectionTypeDataProvider,
 } from "./reflection/provider.js";
@@ -33,24 +31,25 @@ import {
   nonEmptyContributionString,
 } from "../model/contribution-values.js";
 
-export const csharpDotnetProviderContributionKind = "csharp-dotnet-provider";
+export interface SelectedCsharpContributions {
+  readonly capabilityId: string;
+  readonly moduleOwnership: readonly { readonly specifierPrefix: string }[];
+  readonly contributions: readonly unknown[];
+}
 
-export interface CsharpDotnetProviderContribution extends TargetCapabilityContribution {
-  readonly kind: typeof csharpDotnetProviderContributionKind;
-  readonly providerIdentity: DotnetProviderIdentity;
-  readonly moduleSpecifierPolicy: DotnetModuleSpecifierPolicy;
-  readonly referenceDirectoryUrl: string;
-  readonly assemblySourcePackages: readonly DotnetAssemblySourcePackage[];
-  readonly targetFramework?: string;
+interface OwnedDotnetContribution {
+  readonly capabilityId: string;
+  readonly contribution: CsharpDotnetProviderContribution;
 }
 
 export interface CollectedCsharpCapabilityContributions {
-  readonly dotnetProviders: readonly CsharpDotnetProviderContribution[];
-  readonly providerPolicies: readonly CsharpProviderPolicyContribution[];
+  readonly dotnetProviders: readonly OwnedDotnetContribution[];
+  readonly providerPolicies: readonly { readonly capabilityId: string; readonly policy: CsharpProviderPolicyContribution }[];
   readonly binaryExecutionDriver?: CsharpProviderBinaryExecutionDriver;
 }
 
 export interface CsharpCapabilityDotnetProvider {
+  readonly capabilityId: string;
   readonly provider: DotnetReflectionTypeDataProvider;
   readonly moduleSpecifierPolicy: DotnetModuleSpecifierPolicy;
   readonly targetFramework?: string;
@@ -62,32 +61,35 @@ interface CsharpDotnetProviderStorage {
 }
 
 export function collectCsharpCapabilityContributions(
-  capabilities: readonly SelectedTargetCapabilityContributions[],
+  capabilities: Iterable<SelectedCsharpContributions>,
 ): CollectedCsharpCapabilityContributions {
-  const dotnetProviders: CsharpDotnetProviderContribution[] = [];
-  const providerPolicies: CsharpProviderPolicyContribution[] = [];
+  const dotnetProviders: OwnedDotnetContribution[] = [];
+  const providerPolicies: { readonly capabilityId: string; readonly policy: CsharpProviderPolicyContribution }[] = [];
   const binaryExecutionDrivers: CsharpProviderBinaryExecutionDriver[] = [];
   for (const capability of capabilities) {
     for (const contribution of capability.contributions) {
-      if (contribution.kind === csharpDotnetProviderContributionKind) {
-        dotnetProviders.push(validateCsharpDotnetProviderContribution(
+      const kind = isContributionRecord(contribution) ? contribution.kind : undefined;
+      if (!isContributionRecord(contribution) || typeof kind !== "string")
+        throw new Error(`C# target capability '${capability.capabilityId}' supplied an invalid target contribution.`);
+      if (kind === csharpDotnetProviderContributionKind) {
+        dotnetProviders.push({ capabilityId: capability.capabilityId, contribution: validateCsharpDotnetProviderContribution(
           capability.capabilityId,
           capability.moduleOwnership,
           contribution,
-        ));
-      } else if (contribution.kind === csharpProviderPolicyContributionKind) {
+        ) });
+      } else if (kind === csharpProviderPolicyContributionKind) {
         const policy = validateCsharpProviderPolicyContribution(
           capability.capabilityId,
           capability.moduleOwnership,
           contribution,
         );
-        providerPolicies.push(policy);
+        providerPolicies.push({ capabilityId: capability.capabilityId, policy });
         if (policy.binaryExecutionDriver !== undefined) {
           binaryExecutionDrivers.push(policy.binaryExecutionDriver);
         }
       } else {
         throw new Error(
-          `C# target capability '${capability.capabilityId}' supplied unsupported target contribution kind '${contribution.kind}'.`,
+          `C# target capability '${capability.capabilityId}' supplied unsupported target contribution kind '${kind}'.`,
         );
       }
     }
@@ -109,22 +111,12 @@ export function createCapabilityDotnetProviders(
   toolchain: import("./reflection/tool/toolchain.js").DotnetProviderToolchain,
 ): readonly CsharpCapabilityDotnetProvider[] {
   const providers: CsharpCapabilityDotnetProvider[] = [];
-  const identities = new Set<string>();
-  for (const contribution of contributions.dotnetProviders) {
-    const identity = JSON.stringify([
-      contribution.providerIdentity.id,
-      contribution.providerIdentity.version,
-    ]);
-    if (identities.has(identity)) {
-      throw new Error(
-        `C# target capability contributions duplicate .NET provider '${contribution.providerIdentity.id}@${contribution.providerIdentity.version}'.`,
-      );
-    }
-    identities.add(identity);
+  for (const { capabilityId, contribution } of contributions.dotnetProviders) {
     if (contribution.targetFramework !== undefined && contribution.targetFramework !== toolchain.targetFramework) {
       throw new Error(`C# provider '${contribution.providerIdentity.id}' requires '${contribution.targetFramework}', not the selected '${toolchain.targetFramework}'.`);
     }
     providers.push(Object.freeze({
+      capabilityId,
       provider: createDotnetReflectionTypeDataProvider({
         toolchain,
         targetFramework: toolchain.targetFramework,
@@ -146,44 +138,41 @@ export function createCapabilityDotnetProviders(
 function validateCsharpDotnetProviderContribution(
   capabilityId: string,
   moduleOwnership: readonly { readonly specifierPrefix: string }[],
-  contribution: TargetCapabilityContribution,
+  contribution: Readonly<Record<string, unknown>>,
 ): CsharpDotnetProviderContribution {
-  if (
-    !isContributionRecord(contribution) ||
-    !hasExactContributionFields(contribution, [
+  const invalid = () => new Error(`C# target capability '${capabilityId}' supplied an invalid '${csharpDotnetProviderContributionKind}' contribution.`);
+  if (!hasExactContributionFields(contribution, [
       "kind",
       "providerIdentity",
       "moduleSpecifierPolicy",
       "referenceDirectoryUrl",
       "assemblySourcePackages",
       "targetFramework",
-    ]) ||
-    !isDotnetProviderIdentity(contribution.providerIdentity) ||
-    !isContributionRecord(contribution.moduleSpecifierPolicy) ||
-    !isFileDirectoryUrl(contribution.referenceDirectoryUrl) ||
-    !Array.isArray(contribution.assemblySourcePackages) ||
-    (contribution.targetFramework !== undefined ||
-      Object.prototype.hasOwnProperty.call(contribution, "targetFramework")) &&
-      typeof contribution.targetFramework !== "string"
-  ) {
-    throw new Error(
-      `C# target capability '${capabilityId}' supplied an invalid '${csharpDotnetProviderContributionKind}' contribution.`,
-    );
-  }
-  const policy = createDotnetModuleSpecifierPolicy(
-    String(contribution.moduleSpecifierPolicy.packageName),
-  );
+    ])) throw invalid();
+  const { providerIdentity, moduleSpecifierPolicy, referenceDirectoryUrl, targetFramework, assemblySourcePackages: offeredPackages } = contribution;
+  const identity = captureDotnetProviderIdentity(providerIdentity);
+  if (identity === null || !isContributionRecord(moduleSpecifierPolicy) || !isFileDirectoryUrl(referenceDirectoryUrl)
+      || !Array.isArray(offeredPackages)
+      || ((targetFramework !== undefined || Object.prototype.hasOwnProperty.call(contribution, "targetFramework")) && typeof targetFramework !== "string")) throw invalid();
+  const { packageName, modulePrefix } = moduleSpecifierPolicy;
+  if (!nonEmptyContributionString(packageName)) throw invalid();
+  const policy = createDotnetModuleSpecifierPolicy(packageName);
   if (
-    contribution.moduleSpecifierPolicy.modulePrefix !== policy.modulePrefix ||
+    modulePrefix !== policy.modulePrefix ||
     !moduleOwnership.some((ownership) => ownership.specifierPrefix === policy.modulePrefix)
   ) {
     throw new Error(
       `C# target capability '${capabilityId}' .NET provider source package '${policy.packageName}' is not owned by the capability module contract.`,
     );
   }
-  const assemblySourcePackages = normalizeDotnetAssemblySourcePackages(
-    contribution.assemblySourcePackages as readonly DotnetAssemblySourcePackage[],
-  );
+  const mappings: DotnetAssemblySourcePackage[] = [];
+  for (const offered of offeredPackages) {
+    if (!isContributionRecord(offered)) throw invalid();
+    const { assemblyName, packageName: sourcePackage } = offered;
+    if (!nonEmptyContributionString(assemblyName) || !nonEmptyContributionString(sourcePackage)) throw invalid();
+    mappings.push({ assemblyName, packageName: sourcePackage });
+  }
+  const assemblySourcePackages = normalizeDotnetAssemblySourcePackages(mappings);
   if (!assemblySourcePackages.some((entry) => entry.packageName === policy.packageName)) {
     throw new Error(
       `C# target capability '${capabilityId}' .NET provider contribution does not map an assembly to '${policy.packageName}'.`,
@@ -191,25 +180,19 @@ function validateCsharpDotnetProviderContribution(
   }
   return Object.freeze({
     kind: csharpDotnetProviderContributionKind,
-    providerIdentity: Object.freeze({
-      ...(contribution.providerIdentity as unknown as DotnetProviderIdentity),
-    }),
+    providerIdentity: identity,
     moduleSpecifierPolicy: policy,
-    referenceDirectoryUrl: new URL(contribution.referenceDirectoryUrl).href,
+    referenceDirectoryUrl: new URL(referenceDirectoryUrl).href,
     assemblySourcePackages,
-    ...(contribution.targetFramework === undefined
-      ? {}
-      : { targetFramework: contribution.targetFramework }),
+    ...(targetFramework === undefined ? {} : { targetFramework }),
   });
 }
 
-function isDotnetProviderIdentity(value: unknown): value is DotnetProviderIdentity {
-  return isContributionRecord(value) &&
-    hasExactContributionFields(value, ["id", "version", "target", "displayName"]) &&
-    nonEmptyContributionString(value.id) &&
-    nonEmptyContributionString(value.version) &&
-    value.target === "csharp" &&
-    nonEmptyContributionString(value.displayName);
+function captureDotnetProviderIdentity(value: unknown): DotnetProviderIdentity | null {
+  if (!isContributionRecord(value) || !hasExactContributionFields(value, ["id", "version", "target", "displayName"])) return null;
+  const { id, version, target, displayName } = value;
+  return nonEmptyContributionString(id) && nonEmptyContributionString(version) && target === "csharp" && nonEmptyContributionString(displayName)
+    ? Object.freeze({ id, version, target, displayName }) : null;
 }
 
 function isFileDirectoryUrl(value: unknown): value is string {

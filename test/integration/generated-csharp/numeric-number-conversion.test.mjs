@@ -98,7 +98,7 @@ Console.WriteLine("numeric conversions: correct; zero allocated bytes");
     join(testRepositoryRoots.csharpJs, "src/Tsonic.CSharp.Js/Tsonic.CSharp.Js.csproj"),
   ];
   writeFileSync(join(root, "Proof.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
-<OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable>
+<OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable>
 <TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup><ItemGroup>
 ${references.map(path => `<ProjectReference Include="${path}" />`).join("")}</ItemGroup></Project>`);
   const native = spawnSync("dotnet", ["run", "--project", join(root, "Proof.csproj"), "-c", "Release", "--verbosity", "quiet"], {

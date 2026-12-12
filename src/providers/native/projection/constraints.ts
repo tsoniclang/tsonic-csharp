@@ -1,7 +1,7 @@
 import type {
   TargetConstraint,
   TargetTypeParameter,
-} from "../../../policy/types/index.js";
+} from "../../../target-model/types/model.js";
 import type {
   DotnetConstraint,
   DotnetTypeParameterDeclaration,
@@ -32,8 +32,7 @@ export function dotnetConstraintToTargetConstraint(constraint: DotnetConstraint)
       }
       return {
         kind: "implements",
-        contract: contract.id,
-        ...(contract.typeArguments !== undefined ? { typeArguments: contract.typeArguments } : {}),
+        contract,
       };
     }
     case "value-type":

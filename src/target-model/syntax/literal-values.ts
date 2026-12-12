@@ -1,5 +1,10 @@
 export function parseFiniteNumberLiteral(text: string): number | undefined {
-  const value = Number(removeNumericSeparators(text));
+  const normalized = removeNumericSeparators(text);
+  const sign = normalized[0];
+  const magnitude = sign === "-" || sign === "+" ? normalized.slice(1) : normalized;
+  if (magnitude.length === 0 || magnitude.startsWith("-") || magnitude.startsWith("+")
+    || magnitude.trimStart() !== magnitude) return undefined;
+  const value = sign === "-" ? -Number(magnitude) : Number(magnitude);
   return Number.isFinite(value) ? value : undefined;
 }
 

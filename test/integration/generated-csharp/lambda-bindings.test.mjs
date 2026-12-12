@@ -39,7 +39,7 @@ test("lambda binding patterns share parameter lowering and preserve evaluation o
   }
   writeFileSync(join(root, "Program.cs"), 'if (!Tsonic.Generated.Index.run()) throw new System.Exception("lambda bindings");');
   writeFileSync(join(root, "Proof.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
-<OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable>
+<OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable>
 <TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup><ItemGroup>
 <ProjectReference Include="${join(testRepositoryRoots.csharpJs, "src/Tsonic.CSharp.Js/Tsonic.CSharp.Js.csproj")}" />
 </ItemGroup></Project>`);

@@ -1,5 +1,3 @@
-import type { TargetDiagnostic } from "@tsonic/target-api/artifacts";
-
 export function sanitizeIdentifier(value: string): string {
   const identifier = tryCsharpIdentifier(value);
   if (identifier === undefined) {
@@ -9,7 +7,7 @@ export function sanitizeIdentifier(value: string): string {
 }
 
 export function tryCsharpIdentifier(value: string): string | undefined {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) {
+  if (!/^[_\p{L}\p{Nl}][_\p{L}\p{Nl}\p{Nd}\p{Pc}\p{Mn}\p{Mc}]*$/u.test(value)) {
     return undefined;
   }
   return csharpReservedIdentifiers.has(value) ? `@${value}` : value;
@@ -19,22 +17,14 @@ export function isPlainCsharpIdentifier(value: string): boolean {
   return tryCsharpIdentifier(value) === value;
 }
 
-export function requireCsharpIdentifier(
-  value: string,
-  diagnostics: TargetDiagnostic[],
-  description: string,
-): string {
-  const identifier = tryCsharpIdentifier(value);
-  if (identifier !== undefined) {
-    return identifier;
+export function tryCsharpNamespace(value: string): string | undefined {
+  const segments: string[] = [];
+  for (const segment of value.split(".")) {
+    const name = tryCsharpIdentifier(segment);
+    if (name === undefined) return undefined;
+    segments.push(name);
   }
-  diagnostics.push({
-    code: "CSHARP_INVALID_IDENTIFIER",
-    category: "error",
-    source: "tsonic-csharp",
-    message: `${description} '${value}' is not a valid C# identifier. Add an explicit target name/fact instead of relying on backend name rewriting.`,
-  });
-  return "__invalid";
+  return segments.join(".");
 }
 
 export function sanitizePathSegment(value: string): string {

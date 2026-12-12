@@ -13,8 +13,9 @@ export function printCsharpStatement(
   context: CsharpPrintContext,
 ): string {
   switch (statement.kind) {
+    case "EmptyStatement": return ";";
     case "ReturnStatement":
-      return statement.expression === undefined ? "return;" : `return ${context.printExpression(statement.expression)};`;
+      return statement.expression === undefined ? "return;" : `return ${statement.byRef ? "ref " : ""}${context.printExpression(statement.expression)};`;
     case "YieldReturnStatement":
       return `yield return ${context.printExpression(statement.expression)};`;
     case "YieldBreakStatement":

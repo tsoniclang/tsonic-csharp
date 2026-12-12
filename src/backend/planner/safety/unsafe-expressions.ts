@@ -6,14 +6,13 @@ import type {
 } from "../../target-ast/roslyn/index.js";
 import {
   csharpTypeRequiresUnsafe,
-} from "../types/target-types.js";
+} from "../types/target-type-unsafe.js";
 import {
   lambdaParameterRequiresUnsafe,
   optionalTypeRequiresUnsafe,
 } from "./unsafe-type-members.js";
 
 export type BlockUnsafeChecker = (block: CsharpBlock) => boolean;
-type CsharpUnsafeScanMode = "context" | "permission";
 
 export function optionalExpressionRequiresUnsafe(
   expression: CsharpExpression | undefined,
@@ -29,39 +28,6 @@ export function expressionRequiresUnsafe(
   expression: CsharpExpression,
   blockRequiresUnsafe: BlockUnsafeChecker,
 ): boolean {
-  return expressionContainsUnsafe(
-    expression,
-    blockRequiresUnsafe,
-    "context",
-  );
-}
-
-export function optionalExpressionRequiresUnsafePermission(
-  expression: CsharpExpression | undefined,
-  blockRequiresUnsafePermission: BlockUnsafeChecker,
-): boolean {
-  return expression !== undefined && expressionRequiresUnsafePermission(
-    expression,
-    blockRequiresUnsafePermission,
-  );
-}
-
-export function expressionRequiresUnsafePermission(
-  expression: CsharpExpression,
-  blockRequiresUnsafePermission: BlockUnsafeChecker,
-): boolean {
-  return expressionContainsUnsafe(
-    expression,
-    blockRequiresUnsafePermission,
-    "permission",
-  );
-}
-
-function expressionContainsUnsafe(
-  expression: CsharpExpression,
-  blockContainsUnsafe: BlockUnsafeChecker,
-  mode: CsharpUnsafeScanMode,
-): boolean {
   switch (expression.kind) {
     case "AliasQualifiedName":
     case "ArrayType":
@@ -73,168 +39,151 @@ function expressionContainsUnsafe(
     case "PredefinedType":
     case "QualifiedName":
     case "TupleType":
-      return mode === "context" && csharpTypeRequiresUnsafe(expression);
+      return csharpTypeRequiresUnsafe(expression);
     case "ParenthesizedExpression":
     case "AwaitExpression":
     case "CheckedExpression":
-      return expressionContainsUnsafe(
+    case "UncheckedExpression":
+      return expressionRequiresUnsafe(
         expression.expression,
-        blockContainsUnsafe,
-        mode,
+        blockRequiresUnsafe,
       );
     case "UnsafeExpression":
-      return mode === "permission";
+      return false;
     case "InvocationExpression":
-      return expressionContainsUnsafe(
+      return expressionRequiresUnsafe(
         expression.callee,
-        blockContainsUnsafe,
-        mode,
-      ) || expression.arguments.some((argument) => argumentContainsUnsafe(
+        blockRequiresUnsafe,
+      ) || expression.arguments.some((argument) => argumentRequiresUnsafe(
         argument,
-        blockContainsUnsafe,
-        mode,
+        blockRequiresUnsafe,
       ));
     case "ObjectCreationExpression":
-      return (mode === "context" && csharpTypeRequiresUnsafe(expression.type)) ||
-        (expression.arguments ?? []).some((argument) => argumentContainsUnsafe(
+      return csharpTypeRequiresUnsafe(expression.type) ||
+        (expression.arguments ?? []).some((argument) => argumentRequiresUnsafe(
           argument,
-          blockContainsUnsafe,
-          mode,
+          blockRequiresUnsafe,
         )) ||
         (expression.assignments ?? []).some((assignment) =>
-          expressionContainsUnsafe(
+          expressionRequiresUnsafe(
             assignment.expression,
-            blockContainsUnsafe,
-            mode,
+            blockRequiresUnsafe,
           )) ||
         (expression.collectionInitializers ?? []).some((initializer) =>
           collectionInitializerContainsUnsafe(
             initializer,
-            blockContainsUnsafe,
-            mode,
+            blockRequiresUnsafe,
           ));
     case "CastExpression":
-      return (mode === "context" && csharpTypeRequiresUnsafe(expression.type)) ||
-        expressionContainsUnsafe(
+      return csharpTypeRequiresUnsafe(expression.type) ||
+        expressionRequiresUnsafe(
           expression.expression,
-          blockContainsUnsafe,
-          mode,
+          blockRequiresUnsafe,
         );
     case "SimpleMemberAccessExpression":
     case "ConditionalAccessExpression":
-      return expressionContainsUnsafe(
+      return expressionRequiresUnsafe(
         expression.receiver,
-        blockContainsUnsafe,
-        mode,
+        blockRequiresUnsafe,
       );
     case "ElementAccessExpression":
     case "ConditionalElementAccessExpression":
-      return expressionContainsUnsafe(
+      return expressionRequiresUnsafe(
         expression.receiver,
-        blockContainsUnsafe,
-        mode,
-      ) || expression.arguments.some((argument) => expressionContainsUnsafe(
+        blockRequiresUnsafe,
+      ) || expression.arguments.some((argument) => expressionRequiresUnsafe(
           argument,
-          blockContainsUnsafe,
-          mode,
+          blockRequiresUnsafe,
         ));
     case "BinaryExpression":
     case "AssignmentExpression":
-      return expressionContainsUnsafe(
+      return expressionRequiresUnsafe(
         expression.left,
-        blockContainsUnsafe,
-        mode,
-      ) || expressionContainsUnsafe(
+        blockRequiresUnsafe,
+      ) || expressionRequiresUnsafe(
         expression.right,
-        blockContainsUnsafe,
-        mode,
+        blockRequiresUnsafe,
       );
     case "IsPatternExpression":
-      return expressionContainsUnsafe(
+      return expressionRequiresUnsafe(
         expression.expression,
-        blockContainsUnsafe,
-        mode,
-      ) || (mode === "context" && csharpTypeRequiresUnsafe(expression.type));
+        blockRequiresUnsafe,
+      ) || csharpTypeRequiresUnsafe(expression.type);
     case "NullPatternExpression":
-      return expressionContainsUnsafe(
+    case "ThrowExpression":
+      return expressionRequiresUnsafe(
         expression.expression,
-        blockContainsUnsafe,
-        mode,
+        blockRequiresUnsafe,
       );
+    case "SwitchExpression":
+      return expressionRequiresUnsafe(expression.expression, blockRequiresUnsafe) || expression.arms.some(arm =>
+        (arm.pattern.kind === "DeclarationPattern" && csharpTypeRequiresUnsafe(arm.pattern.type)) ||
+        (arm.pattern.kind === "ConstantPattern" && expressionRequiresUnsafe(arm.pattern.expression, blockRequiresUnsafe)) ||
+        (arm.when !== undefined && expressionRequiresUnsafe(arm.when, blockRequiresUnsafe)) ||
+        expressionRequiresUnsafe(arm.expression, blockRequiresUnsafe));
     case "PrefixUnaryExpression":
       return expression.operatorToken.kind === "AsteriskToken" ||
-        expressionContainsUnsafe(
+        expressionRequiresUnsafe(
           expression.operand,
-          blockContainsUnsafe,
-          mode,
+          blockRequiresUnsafe,
         );
     case "PostfixUnaryExpression":
-      return expressionContainsUnsafe(
+      return expressionRequiresUnsafe(
         expression.operand,
-        blockContainsUnsafe,
-        mode,
+        blockRequiresUnsafe,
       );
     case "ConditionalExpression":
-      return expressionContainsUnsafe(
+      return expressionRequiresUnsafe(
         expression.condition,
-        blockContainsUnsafe,
-        mode,
-      ) || expressionContainsUnsafe(
+        blockRequiresUnsafe,
+      ) || expressionRequiresUnsafe(
         expression.whenTrue,
-        blockContainsUnsafe,
-        mode,
-      ) || expressionContainsUnsafe(
+        blockRequiresUnsafe,
+      ) || expressionRequiresUnsafe(
         expression.whenFalse,
-        blockContainsUnsafe,
-        mode,
+        blockRequiresUnsafe,
       );
     case "ArrayCreationExpression":
       if (expression.size !== undefined) {
-        return (mode === "context" && optionalTypeRequiresUnsafe(
+        return optionalTypeRequiresUnsafe(
           expression.elementType,
-        )) || expressionContainsUnsafe(
+        ) || expressionRequiresUnsafe(
           expression.size,
-          blockContainsUnsafe,
-          mode,
-        ) || expression.elements.some((element) => expressionContainsUnsafe(
+          blockRequiresUnsafe,
+        ) || expression.elements.some((element) => expressionRequiresUnsafe(
           element,
-          blockContainsUnsafe,
-          mode,
+          blockRequiresUnsafe,
         ));
       }
-      return (mode === "context" && optionalTypeRequiresUnsafe(
+      return optionalTypeRequiresUnsafe(
         expression.elementType,
-      )) || expression.elements.some((element) => expressionContainsUnsafe(
+      ) || expression.elements.some((element) => expressionRequiresUnsafe(
         element,
-        blockContainsUnsafe,
-        mode,
+        blockRequiresUnsafe,
       ));
     case "CollectionExpression":
-      return expression.elements.some(element => expressionContainsUnsafe(element.expression, blockContainsUnsafe, mode));
+      return expression.elements.some(element => expressionRequiresUnsafe(element.expression, blockRequiresUnsafe));
     case "TupleExpression":
-      return expression.elements.some((element) => expressionContainsUnsafe(
+      return expression.elements.some((element) => expressionRequiresUnsafe(
         element,
-        blockContainsUnsafe,
-        mode,
+        blockRequiresUnsafe,
       ));
     case "DefaultExpression":
-      return mode === "context" && csharpTypeRequiresUnsafe(expression.type);
+      return csharpTypeRequiresUnsafe(expression.type);
     case "LambdaExpression":
-      return (mode === "context" && expression.parameters.some(
+      return expression.parameters.some(
         lambdaParameterRequiresUnsafe,
-      )) || (expression.body.kind === "Block"
-        ? blockContainsUnsafe(expression.body)
-        : expressionContainsUnsafe(
+      ) || (expression.body.kind === "Block"
+        ? blockRequiresUnsafe(expression.body)
+        : expressionRequiresUnsafe(
             expression.body,
-            blockContainsUnsafe,
-            mode,
+            blockRequiresUnsafe,
           ));
     case "InterpolatedStringExpression":
       return expression.parts.some((part) =>
-        part.kind === "Interpolation" && expressionContainsUnsafe(
+        part.kind === "Interpolation" && expressionRequiresUnsafe(
           part.expression,
-          blockContainsUnsafe,
-          mode,
+          blockRequiresUnsafe,
         )
       );
     case "LiteralExpression":
@@ -249,43 +198,18 @@ export function argumentRequiresUnsafe(argument: CsharpArgument, blockRequiresUn
   return expressionRequiresUnsafe(argument.expression, blockRequiresUnsafe);
 }
 
-export function argumentRequiresUnsafePermission(
-  argument: CsharpArgument,
-  blockRequiresUnsafePermission: BlockUnsafeChecker,
-): boolean {
-  return expressionRequiresUnsafePermission(
-    argument.expression,
-    blockRequiresUnsafePermission,
-  );
-}
-
-function argumentContainsUnsafe(
-  argument: CsharpArgument,
-  blockContainsUnsafe: BlockUnsafeChecker,
-  mode: CsharpUnsafeScanMode,
-): boolean {
-  return expressionContainsUnsafe(
-    argument.expression,
-    blockContainsUnsafe,
-    mode,
-  );
-}
-
 function collectionInitializerContainsUnsafe(
   initializer: CsharpCollectionInitializerElement,
-  blockContainsUnsafe: BlockUnsafeChecker,
-  mode: CsharpUnsafeScanMode,
+  blockRequiresUnsafe: BlockUnsafeChecker,
 ): boolean {
   switch (initializer.kind) {
     case "IndexerInitializer":
-      return initializer.arguments.some((argument) => expressionContainsUnsafe(
+      return initializer.arguments.some((argument) => expressionRequiresUnsafe(
         argument,
-        blockContainsUnsafe,
-        mode,
-      )) || expressionContainsUnsafe(
+        blockRequiresUnsafe,
+      )) || expressionRequiresUnsafe(
         initializer.expression,
-        blockContainsUnsafe,
-        mode,
+        blockRequiresUnsafe,
       );
   }
 }

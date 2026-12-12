@@ -1,39 +1,19 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
-import {
-  evaluateArchitecture,
-  formatArchitectureFindings,
-} from "../../../tsonic/test/architecture/tooling/architecture-rules.mjs";
-import { classifyFiles } from "../../../tsonic/test/architecture/tooling/layer-classification.mjs";
-import { buildTypeScriptModuleAnalysis } from "../../../tsonic/test/architecture/tooling/module-graph.mjs";
-import { csharpLayerPolicies, csharpLayerRules } from "./layer-policy.mjs";
 
 test("C# packaged-provider model is a provider model, not a source/provider implementation", () => {
-  const sources = new Map([
-    ["src/providers/packages/model.ts", 'import type { Policy } from "../model/fixture.js"; export interface Package { policy: Policy; }'],
-    ["src/providers/model/fixture.ts", "export interface Policy {}"],
-    ["src/providers/packages/source-provider.ts", 'import type { Package } from "./model.js"; export function createProvider(input: Package) {}'],
-    ["src/target-model/types/fixture.ts", "export interface Type {}"],
-    ["src/source/fixture.ts", "export interface Source {}"],
+  const model = readFileSync(new URL("../../src/providers/packages/model.ts", import.meta.url), "utf8");
+  assert.deepEqual([...model.matchAll(/\bimport\s+type\b[^;]*?\bfrom\s+"([^"]+)"/gu)].map(match => match[1]).sort(), [
+    "../../target-model/project/runtime.js",
+    "../model/provider-policy-contribution.js",
+    "@tsonic/tsts",
   ]);
-  assert.deepEqual(boundaryFindings(sources), []);
-  const classification = classifyFiles(sources.keys(), csharpLayerRules);
-  assert.equal(classification.classifications.get("src/providers/packages/model.ts"), "provider-model");
-  assert.equal(classification.classifications.get("src/providers/packages/source-provider.ts"), "provider-implementation");
-  for (const [file, importText, ruleId] of [
-    ["src/providers/packages/model.ts", 'import { createProvider } from "./source-provider.js";', "ARCH-PROVIDER-001"],
-    ["src/providers/packages/model.ts", 'import type { Source } from "../../source/fixture.js";', "ARCH-PROVIDER-001"],
-    ["src/target-model/types/fixture.ts", 'import { createProvider } from "../../providers/packages/source-provider.js";', "ARCH-POLICY-001"],
-  ]) {
-    const mutated = new Map(sources);
-    mutated.set(file, importText);
-    assert.ok(boundaryFindings(mutated).some((finding) => finding.source === file && finding.ruleId === ruleId), file);
-  }
+  assert.doesNotMatch(model, /\bimport\s*(?!\s*type\b)(?:["'{(]|[\w$]+\s+from\b)/u);
 });
 
 test("the public C# SDK exposes one package factory, not its source-provider machinery", async () => {
-  const sdk = await import("../../dist/public/provider.js");
+  const sdk = await import("@tsonic/target-csharp/provider");
   assert.equal(typeof sdk.createCsharpProviderPackage, "function");
   for (const name of ["createCsharpPackageSourceProvider", "snapshotCsharpProviderPackage", "rebaseProviderExport", "providerImportsForExports"]) {
     assert.equal(Object.hasOwn(sdk, name), false, name);
@@ -51,16 +31,3 @@ test("C# package transport contains no capability-specific module, surface or ru
     assert.doesNotMatch(source, /@tsonic\/(?:csharp-nodejs|rust-nodejs)|Tsonic\.CSharp\.Node|["']node:|includeJsSurfaceMembers|\.includes\(["']js["']\)/u, file);
   }
 });
-
-function boundaryFindings(sources) {
-  const classification = classifyFiles(sources.keys(), csharpLayerRules);
-  const modules = buildTypeScriptModuleAnalysis(sources);
-  const result = evaluateArchitecture({
-    sourceFiles: sources,
-    edges: modules.edges,
-    classifications: classification.classifications,
-    layerPolicies: csharpLayerPolicies,
-  });
-  assert.deepEqual(classification.findings, [], formatArchitectureFindings(classification.findings));
-  return result.findings;
-}

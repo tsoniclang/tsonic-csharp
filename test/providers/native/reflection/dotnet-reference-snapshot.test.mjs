@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { createTestWorkspace } from "../../../../../tsonic/test/scripts/test-workspaces.mjs";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -23,7 +22,9 @@ import {
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 function fixtureDirectory(name) {
-  return createTestWorkspace(join(repoRoot, ".temp/dotnet-reference-snapshot"), `${name}-`);
+  const parent = join(repoRoot, ".temp/dotnet-reference-snapshot");
+  mkdirSync(parent, { recursive: true });
+  return mkdtempSync(join(parent, `${name}-`));
 }
 
 function makeReferenceDirectory(name) {

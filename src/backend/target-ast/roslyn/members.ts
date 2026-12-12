@@ -54,7 +54,7 @@ export interface CsharpConstructorDeclaration {
   readonly modifiers: readonly CsharpModifier[];
   readonly attributes?: readonly CsharpAttribute[];
   readonly parameters: readonly CsharpParameter[];
-  readonly baseArguments?: readonly CsharpArgument[];
+  readonly initializer?: { readonly kind: "base" | "this"; readonly arguments: readonly CsharpArgument[] };
   readonly body: CsharpBlock;
 }
 
@@ -65,8 +65,10 @@ export interface CsharpStaticConstructorDeclaration {
 }
 
 export interface CsharpMethodDeclaration {
+  readonly returnRef?: "ref" | "ref readonly";
   readonly kind: "MethodDeclaration";
   readonly shadowsEnclosingTypeParameter?: true;
+  readonly asyncWithoutAwait?: true;
   readonly explicitInterface?: CsharpTypeNode;
   readonly name: string;
   readonly modifiers: readonly CsharpModifier[];
@@ -138,4 +140,4 @@ export interface CsharpAttribute {
 
 export type CsharpAttributeTargetSpecifier = "field" | "property" | "param" | "return";
 
-export type CsharpModifier = "public" | "internal" | "private" | "static" | "readonly" | "required" | "abstract" | "virtual" | "override" | "new" | "async" | "safe" | "unsafe";
+export type CsharpModifier = "public" | "internal" | "private" | "protected" | "static" | "readonly" | "required" | "abstract" | "virtual" | "override" | "new" | "async" | "safe" | "unsafe";

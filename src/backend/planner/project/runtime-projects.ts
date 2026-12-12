@@ -1,12 +1,11 @@
 import { createHash } from "node:crypto";
-import { basename, join } from "node:path";
-import type { CsharpPlanningContext } from "../context.js";
+import { basename, posix } from "node:path";
+import type { CsharpRuntimeSourceProject } from "../../../target-model/project/runtime.js";
 import type { CsharpRuntimeProjectInstance } from "../../artifact-model/project/runtime.js";
 
-export function planCsharpRuntimeProjects(input: CsharpPlanningContext): readonly CsharpRuntimeProjectInstance[] {
-  const sources = new Map(input.program.project.runtimeSources.map((source) => [source.projectPath, source]));
+export function planCsharpRuntimeProjects(runtimeSources: readonly CsharpRuntimeSourceProject[], framework: string): readonly CsharpRuntimeProjectInstance[] {
+  const sources = new Map(runtimeSources.map(source => [source.projectPath, source]));
   const planned = new Map<string, CsharpRuntimeProjectInstance>();
-  const framework = input.program.configuration.targetFramework;
   const visit = (sourcePath: string): CsharpRuntimeProjectInstance => {
     const cached = planned.get(sourcePath);
     if (cached !== undefined) return cached;
@@ -15,7 +14,7 @@ export function planCsharpRuntimeProjects(input: CsharpPlanningContext): readonl
     const dependencies = Object.freeze(Object.fromEntries(Object.entries(source.dependencies).map(([name, path]) => [name, visit(path).path])));
     const identity = createHash("sha256").update(JSON.stringify([source.projectPath, source.propertiesPath, framework, dependencies])).digest("hex");
     const project = Object.freeze({
-      path: join(input.host.paths.cacheRoot, "csharp", "runtime", framework, identity, basename(source.projectPath)),
+      path: posix.join(".tsonic", "runtime", framework, identity, basename(source.projectPath)),
       sourceProject: source.projectPath,
       sourceProperties: source.propertiesPath,
       framework,

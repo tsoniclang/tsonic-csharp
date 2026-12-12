@@ -40,6 +40,7 @@ export function printCsharpCompilationUnit(
       case "ClassDeclaration":
       case "StructDeclaration":
       case "InterfaceDeclaration":
+      case "UnionDeclaration":
       case "EnumDeclaration":
         lines.push(...printTypeDeclarationLines(member, context));
         break;
@@ -55,6 +56,8 @@ function printTypeDeclarationLines(
   context: CsharpPrintContext,
 ): string[] {
   const modifiers = declaration.modifiers.length === 0 ? "" : `${declaration.modifiers.join(" ")} `;
+  if (declaration.kind === "UnionDeclaration")
+    return [`${modifiers}union ${declaration.name}(${declaration.cases.map(context.printType).join(", ")});`];
   if (declaration.kind === "EnumDeclaration") {
     return [
       ...context.printAttributes(declaration.attributes),
@@ -167,12 +170,12 @@ function printConstructorLines(
 ): string[] {
   const modifiers = constructor.modifiers.length === 0 ? "" : `${constructor.modifiers.join(" ")} `;
   const parameters = constructor.parameters.map(context.printParameter).join(", ");
-  const baseInitializer = constructor.baseArguments === undefined
+  const initializer = constructor.initializer === undefined
     ? ""
-    : ` : base(${constructor.baseArguments.map(context.printArgument).join(", ")})`;
+    : ` : ${constructor.initializer.kind}(${constructor.initializer.arguments.map(context.printArgument).join(", ")})`;
   return [
     ...context.printAttributes(constructor.attributes),
-    `${modifiers}${constructor.name}(${parameters})${baseInitializer}`,
+    `${modifiers}${constructor.name}(${parameters})${initializer}`,
     "{",
     ...indentLines(context.printStatements(constructor.body.statements)),
     "}",
@@ -197,22 +200,29 @@ function printMethodLines(method: CsharpMethodDeclaration, context: CsharpPrintC
   const typeParameters = context.printTypeParameters(method.typeParameters);
   const constraintLines = context.printTypeParameterConstraintLines(method.typeParameters);
   const parameters = method.parameters.map(context.printParameter).join(", ");
+  const returnType = (method.returnRef === undefined ? "" : method.returnRef + " ") + context.printType(method.returnType);
   if (method.body === undefined) {
-    const header = `${modifiers}${context.printType(method.returnType)} ${qualifier}${method.name}${typeParameters}(${parameters})`;
+    const header = `${modifiers}${returnType} ${qualifier}${method.name}${typeParameters}(${parameters})`;
     const signature = [header, ...constraintLines];
     return [...context.printAttributes(method.attributes), ...typeParameterShadowingPragma(method, "disable"),
       ...signature.slice(0, -1), `${signature[signature.length - 1]};`, ...typeParameterShadowingPragma(method, "restore")];
   }
   return [
+    ...asyncWithoutAwaitPragma(method, "disable"),
     ...context.printAttributes(method.attributes),
     ...typeParameterShadowingPragma(method, "disable"),
-    `${modifiers}${context.printType(method.returnType)} ${qualifier}${method.name}${typeParameters}(${parameters})`,
+    `${modifiers}${returnType} ${qualifier}${method.name}${typeParameters}(${parameters})`,
     ...constraintLines,
     ...typeParameterShadowingPragma(method, "restore"),
     "{",
     ...indentLines(context.printStatements(method.body.statements)),
     "}",
+    ...asyncWithoutAwaitPragma(method, "restore"),
   ];
+}
+
+function asyncWithoutAwaitPragma(method: CsharpMethodDeclaration, action: "disable" | "restore"): readonly string[] {
+  return method.asyncWithoutAwait === true ? [`#pragma warning ${action} CS1998`] : [];
 }
 
 function typeParameterShadowingPragma(

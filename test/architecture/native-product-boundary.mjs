@@ -6,9 +6,7 @@ import { maskNonCode } from "./source-code-mask.mjs";
 export const approvedProductPackages = Object.freeze([
   "@tsonic/csharp-js",
   "@tsonic/csharp-runtime",
-  "@tsonic/js-source-profile",
-  "@tsonic/source-core",
-  "@tsonic/target-api",
+  "@tsonic/host",
   "@tsonic/tsts",
 ]);
 
@@ -52,7 +50,7 @@ export const nativeProductBoundaryCodeRules = Object.freeze([
   },
   {
     id: "typescript-namespace-declaration",
-    pattern: /\b(?:declare\s+)?namespace\s+[A-Za-z_$][\w$]*/g,
+    pattern: /(?<![.\p{ID_Continue}$])(?:declare\s+)?namespace\s+[\p{ID_Start}_$][\p{ID_Continue}$]*(?:\s*\.\s*[\p{ID_Start}_$][\p{ID_Continue}$]*)*\s*\{/gu,
     replacement: "Use standard ECMAScript modules; TypeScript namespace declarations are banned.",
     text: "code",
   },
@@ -130,6 +128,10 @@ export const nativeProductBoundaryImportRules = Object.freeze([
   {
     id: "unapproved-product-import",
     replacement: `Product source may import only approved first-party packages: ${approvedProductPackages.join(", ")}.`,
+  },
+  {
+    id: "host-private-product-import",
+    replacement: "Consume the selected target handoff through the public @tsonic/host package entry.",
   },
 ]);
 
@@ -271,7 +273,11 @@ function collectSpecifierFindings(file, text, index, specifier) {
     return [finding(file, "node-builtin-without-node-prefix", text, index, specifier)];
   }
 
-  return approvedProductPackageSet.has(packageNameForSpecifier(specifier))
+  const packageName = packageNameForSpecifier(specifier);
+  if (packageName === "@tsonic/host" && specifier !== packageName)
+    return [finding(file, "host-private-product-import", text, index, specifier)];
+
+  return approvedProductPackageSet.has(packageName)
     ? []
     : [finding(file, "unapproved-product-import", text, index, specifier)];
 }

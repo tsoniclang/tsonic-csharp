@@ -449,6 +449,7 @@ function createPropertyFixture(options = {}) {
     facts,
     properties: [[source.expression, source.evidence]],
     nodeTypes: [[source.evidence.receiver.expression, receiverTarget]],
+    storageTypes: [[source.evidence.receiver.expression, receiverTarget]],
     semanticTypes: [
       [source.evidence.receiver.type, receiverTarget],
       [

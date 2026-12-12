@@ -11,15 +11,39 @@ import {
 } from "../../../dist/policy/types/index.js";
 import { csharpEmptyObjectTargetType, csharpTsValueTargetType } from "../../../dist/target-model/types/runtime-carriers.js";
 import { retainCsharpBroadValueCarrier } from "../../../dist/policy/types/resolution/selected-type-evidence.js";
+import { csharpNullableReferenceTargetType } from "../../../dist/target-model/types/nullable.js";
+import { conversionIsImplicitlyApplicable } from "../../../dist/policy/conversions/selection/core.js";
 
 const int32 = csharpSourcePrimitiveTargetType("int32");
 const string = csharpStringTargetType();
+
+test("native construction proof does not inherit source payload extraction through nested conversions", () => {
+  const wrap = conversion => ({ kind: "implicit", proof: "runtime-union-arm", armIndex: 0,
+    armType: string, sourceToArm: { kind: "nullable-map", sourceElement: string, targetElement: string, conversion } });
+  assert.equal(conversionIsImplicitlyApplicable(wrap({ kind: "identity" })), true);
+  for (const conversion of [{ kind: "js-value-cast" }, { kind: "runtime-union-projection", path: [],
+    armType: string, retainsAbsence: false }, { kind: "js-value-box" }, { kind: "rejected", reason: "no native relation" }]) {
+    assert.equal(conversionIsImplicitlyApplicable(wrap(conversion)), false);
+  }
+});
+
+test("flow-unreachable reads retain their declared carrier without changing genuine never expressions", () => {
+  const never = { kind: "opaque", id: "never" };
+  for (const stored of [int32, string, csharpTsValueTargetType()]) {
+    assert.equal(reconcileCsharpSelectedTargetType(stored, never, "unrelated"), stored);
+  }
+  assert.equal(reconcileCsharpSelectedTargetType(undefined, never, "unrelated"), never);
+  assert.equal(reconcileCsharpSelectedTargetType(never, never, "identical"), never);
+});
 
 test("non-nullish broad values do not become empty object identities", () => {
   const broad = csharpTsValueTargetType();
   const empty = csharpEmptyObjectTargetType();
   assert.equal(retainCsharpBroadValueCarrier(broad, empty), broad);
   assert.equal(reconcileCsharpSelectedTargetType(broad, empty, "unrelated"), broad);
+  const optionalEmpty = csharpNullableReferenceTargetType(empty);
+  assert.equal(retainCsharpBroadValueCarrier(broad, optionalEmpty), broad);
+  assert.equal(reconcileCsharpSelectedTargetType(broad, optionalEmpty, "unrelated"), broad);
   for (const selected of [int32, string, { kind: "target-named", id: "source.Record", csharpSourceDeclarationKind: "class" }]) {
     assert.equal(retainCsharpBroadValueCarrier(broad, selected), undefined);
     assert.equal(reconcileCsharpSelectedTargetType(broad, selected, "unrelated"), selected);
@@ -28,6 +52,21 @@ test("non-nullish broad values do not become empty object identities", () => {
   assert.equal(retainCsharpBroadValueCarrier(empty, empty), undefined);
   assert.equal(retainCsharpBroadValueCarrier(undefined, empty), undefined);
   assert.equal(retainCsharpBroadValueCarrier(broad, undefined), undefined);
+});
+
+test("array category narrowing does not invent the erased backing's native element layout", () => {
+  const broad = csharpTsValueTargetType();
+  for (const selected of [{ kind: "array", element: broad }, { kind: "array", element: string },
+    { kind: "tuple", elements: [string, int32] }, csharpJsArrayTargetType(broad), csharpJsArrayTargetType(string)]) {
+    assert.equal(retainCsharpBroadValueCarrier(broad, selected), broad);
+    assert.equal(reconcileCsharpSelectedTargetType(broad, selected, "unrelated"), broad);
+    const optional = csharpNullableReferenceTargetType(selected);
+    assert.equal(retainCsharpBroadValueCarrier(broad, optional), broad);
+    assert.equal(retainCsharpBroadValueCarrier(string, selected), undefined);
+  }
+  const typed = csharpJsArrayTargetType(string);
+  assert.equal(retainCsharpBroadValueCarrier(typed, csharpJsArrayTargetType(broad)), undefined);
+  assert.equal(retainCsharpBroadValueCarrier(broad, csharpReadOnlyListTargetType(string)), undefined);
 });
 
 test("array binding policy preserves raw and JS array rest carriers", () => {

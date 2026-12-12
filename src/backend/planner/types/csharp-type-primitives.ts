@@ -2,6 +2,10 @@ import type {
   CsharpTypeNode,
 } from "../../target-ast/roslyn/index.js";
 
+export const systemType = (type: string): CsharpTypeNode => ({
+  kind: "AliasQualifiedName", alias: "global", name: qualifiedCsharpType("System", type),
+});
+
 export function invalidCsharpType(reason: string): CsharpTypeNode {
   return { kind: "InvalidType", reason };
 }

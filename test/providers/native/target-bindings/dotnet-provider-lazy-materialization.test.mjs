@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { createTestWorkspace } from "../../../../../tsonic/test/scripts/test-workspaces.mjs";
 import {
   createCompilerSessionFromFiles,
   formatDiagnostics,
@@ -354,20 +354,7 @@ test("TSTS checking rebuilds the program after exact .NET export demand", () => 
       };
     },
   };
-  const sourceProfileDeclarations = csharpSourceProfileContributions({
-    project: { entryPoint: "index.ts", rootDir: ".", targets: [] },
-    projectDirectory: "/src",
-    target: { id: "csharp" },
-    paths: {
-      projectFilePath: "/src/tsonic.json",
-      projectRoot: "/src",
-      outputRoot: "/src/out",
-      targetOutputRoot: "/src/out/csharp",
-      cacheRoot: "/src/.tsonic/cache",
-    },
-    selectedSurfaceIds: [],
-    capabilities: [],
-  }).declarations ?? [];
+  const sourceProfileDeclarations = csharpSourceProfileContributions([]).declarations;
   const extension = {
     identity: {
       id: "test.dotnet.lazy-session.extension",
@@ -422,8 +409,11 @@ test("TSTS checking rebuilds the program after exact .NET export demand", () => 
   ]);
 });
 
-test("persistent reflection cache isolates identity headers from exact completed exports", () => {
-  const cacheRoot = createTestWorkspace(join(process.cwd(), ".temp/provider-cache/dotnet-reflection-lazy-materialization"), "cache-");
+test("persistent reflection cache isolates identity headers from exact completed exports", context => {
+  const parent = join(process.cwd(), ".temp/provider-cache/dotnet-reflection-lazy-materialization");
+  mkdirSync(parent, { recursive: true });
+  const cacheRoot = mkdtempSync(join(parent, "cache-"));
+  context.after(() => rmSync(cacheRoot, { recursive: true, force: true }));
   const populate = createDotnetReflectionTypeDataProvider({
     storage: dotnetReflectionProviderStorage({ cacheRoot }),
   });

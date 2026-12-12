@@ -47,7 +47,7 @@ test("numeric fixed arrays execute with exact cross-file element carriers and or
   writeFileSync(join(root, "Program.cs"), 'if (!Tsonic.Generated.Index.run(new int[] { 2, 3, 4 }, new byte[0], new byte[] { 7 }, new int[][] { new int[] { 1, 2, 3 }, new int[] { 4, 5, 6 } })) throw new System.Exception("fixed-array contract");');
   const runtime = join(testRepositoryRoots.csharpRuntime, "src/Tsonic.CSharp.Runtime/Tsonic.CSharp.Runtime.csproj");
   writeFileSync(join(root, "Proof.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
-<OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework>
+<OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework>
 <Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors>
 </PropertyGroup><ItemGroup><ProjectReference Include="${runtime}" /></ItemGroup></Project>`);
   const native = spawnSync("dotnet", ["run", "--project", join(root, "Proof.csproj"), "-c", "Release", "--verbosity", "quiet"], {

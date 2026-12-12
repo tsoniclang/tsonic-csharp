@@ -6,7 +6,7 @@ import type {
 } from "../../../target-model/types/model.js";
 import {
   substituteTargetTypeParameters,
-} from "./substitution.js";
+} from "../../../target-model/types/substitution.js";
 
 export function csharpTargetBindingSubstitutions(
   binding: CsharpTargetBindingFact,
@@ -118,12 +118,7 @@ export function substituteTargetConstraint(
   constraint: TargetConstraint,
   substitutions: ReadonlyMap<string, TargetTypeRef>,
 ): TargetConstraint {
-  return constraint.kind === "implements" &&
-      constraint.typeArguments !== undefined
-    ? {
-        ...constraint,
-        typeArguments: constraint.typeArguments.map((argument) =>
-          substituteTargetTypeParameters(argument, substitutions)),
-      }
+  return constraint.kind === "implements"
+    ? { ...constraint, contract: substituteTargetTypeParameters(constraint.contract, substitutions) }
     : constraint;
 }

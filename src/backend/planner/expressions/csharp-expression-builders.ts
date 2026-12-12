@@ -5,6 +5,8 @@ import type {
   CsharpTypeNode,
 } from "../../target-ast/roslyn/index.js";
 
+export const identifier = (value: string): CsharpExpression => ({ kind: "IdentifierName", name: value });
+
 export function callStatic(type: CsharpTypeNode, name: string, args: readonly CsharpExpression[]): CsharpExpression {
   return {
     kind: "InvocationExpression",
@@ -31,6 +33,10 @@ export function assign(left: CsharpExpression, right: CsharpExpression): CsharpS
 
 export function and(left: CsharpExpression, right: CsharpExpression): CsharpExpression {
   return binary(left, { kind: "AmpersandAmpersandToken" }, right);
+}
+
+export function nullForgiving(operand: CsharpExpression): CsharpExpression {
+  return { kind: "PostfixUnaryExpression", operand, operatorToken: { kind: "ExclamationToken" } };
 }
 
 export function lessThan(left: CsharpExpression, right: CsharpExpression): CsharpExpression {
@@ -62,6 +68,13 @@ export function literalNumber(value: number): CsharpExpression {
     kind: "LiteralExpression",
     value,
   };
+}
+
+export function evaluatedConstant(expression: CsharpExpression, value: string | number | boolean | null): CsharpExpression {
+  const literal: CsharpExpression = { kind: "LiteralExpression", value };
+  return expression.kind === "LiteralExpression" || expression.kind === "IntegerLiteralExpression" ||
+    expression.kind === "NumericLiteralExpression" || expression.kind === "CharacterLiteralExpression" ? literal
+    : { kind: "SwitchExpression", expression, arms: [{ pattern: { kind: "DiscardPattern" }, expression: literal }] };
 }
 
 function binary(left: CsharpExpression, operatorToken: CsharpBinaryOperatorToken, right: CsharpExpression): CsharpExpression {

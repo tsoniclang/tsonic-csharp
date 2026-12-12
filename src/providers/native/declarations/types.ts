@@ -74,7 +74,7 @@ function dotnetTypeSourceMembers(
         parentTypeParameterNames,
       ),
     })
-    .map((member) => mergeInheritedOverloadSignatures(member, inherited.membersByKey, parentTypeParameterNames))
+    .map((member) => mergeInheritedOverloadSignatures(member, inherited, parentTypeParameterNames, declaration.targetId, context))
     .filter((member): member is ProviderMemberDeclaration => member !== undefined)));
   context.sourceMembersByTargetId.set(declaration.targetId, ownMembers);
   return ownMembers.length === 0 ? undefined : ownMembers;
@@ -89,7 +89,7 @@ function inheritedSourceMembers(
     return emptyInheritedProviderMembers();
   }
   const membersByKey = new Map<string, ProviderMemberDeclaration[]>();
-  const concreteMethodsByKey = new Map<string, ProviderMemberDeclaration[]>();
+  const concreteMethodsByKey = new Map<string, InheritedNativeMethod[]>();
   const baseHeritage = tryDotnetBaseTypeToProviderHeritage(declaration.baseType, `${declaration.targetId}.baseType`);
   const baseType = baseHeritage?.type;
   if (baseType?.kind !== "provider-ref") {
@@ -125,7 +125,7 @@ function inheritedSourceMembers(
     const key = providerMemberInheritanceKey(substitutedMember);
     if (key !== undefined) {
       const methods = concreteMethodsByKey.get(key) ?? [];
-      methods.push(substitutedMember);
+      methods.push({ declaration: baseDeclaration.targetId, member: substitutedMember });
       concreteMethodsByKey.set(key, methods);
     }
   }
@@ -137,7 +137,7 @@ function inheritedSourceMembers(
     membersByKey.set(key, existing);
   }
   for (const [key, methods] of inherited.concreteMethodsByKey) {
-    const substitutedMethods = methods.map((member) => substituteProviderMember(member, substitutions));
+    const substitutedMethods = methods.map(({ declaration, member }) => ({ declaration, member: substituteProviderMember(member, substitutions) }));
     const existing = concreteMethodsByKey.get(key) ?? [];
     existing.push(...substitutedMethods);
     concreteMethodsByKey.set(key, existing);
@@ -147,7 +147,12 @@ function inheritedSourceMembers(
 
 interface InheritedProviderMembers {
   readonly membersByKey: ReadonlyMap<string, readonly ProviderMemberDeclaration[]>;
-  readonly concreteMethodsByKey: ReadonlyMap<string, readonly ProviderMemberDeclaration[]>;
+  readonly concreteMethodsByKey: ReadonlyMap<string, readonly InheritedNativeMethod[]>;
+}
+
+interface InheritedNativeMethod {
+  readonly declaration: string;
+  readonly member: ProviderMemberDeclaration;
 }
 
 function emptyInheritedProviderMembers(): InheritedProviderMembers {
@@ -158,12 +163,12 @@ function emptyInheritedProviderMembers(): InheritedProviderMembers {
 }
 
 function providerConcreteMethodCallShapes(
-  membersByKey: ReadonlyMap<string, readonly ProviderMemberDeclaration[]>,
+  membersByKey: InheritedProviderMembers["concreteMethodsByKey"],
   parentTypeParameterNames: readonly string[],
 ): ReadonlyMap<string, ReadonlySet<string>> {
   return new Map([...membersByKey.entries()].map(([key, members]) => [
     key,
-    new Set(members.flatMap((member) =>
+    new Set(members.flatMap(({ member }) =>
       (member.signatures ?? []).map((signature) =>
         providerSignatureCallShapeKey(
           normalizeProviderSignatureTypeParameterScope(
@@ -176,14 +181,16 @@ function providerConcreteMethodCallShapes(
 
 function mergeInheritedOverloadSignatures(
   member: ProviderMemberDeclaration,
-  inheritedMembers: ReadonlyMap<string, readonly ProviderMemberDeclaration[]>,
+  inheritedMembers: InheritedProviderMembers,
   parentTypeParameterNames: readonly string[],
+  exportId: string,
+  context: DotnetDeclarationContext,
 ): ProviderMemberDeclaration | undefined {
   const key = providerMemberInheritanceKey(member);
   if (key === undefined) {
     return member;
   }
-  const inherited = inheritedMembers.get(key) ?? [];
+  const inherited = inheritedMembers.membersByKey.get(key) ?? [];
   if (inherited.length === 0) {
     return member;
   }
@@ -199,6 +206,15 @@ function mergeInheritedOverloadSignatures(
   ]);
   if (mergedSignatures === undefined || mergedSignatures.length === 0) {
     return undefined;
+  }
+  if (context.recordInheritedSignature !== undefined) {
+    const native = inheritedMembers.concreteMethodsByKey.get(key) ?? [];
+    for (const signature of mergedSignatures) {
+      if (localSignatureIds.has(signature.id)) continue;
+      const declaring = native.find(row => row.member.signatures?.some(original => original.id === signature.id) === true);
+      if (declaring !== undefined) context.recordInheritedSignature({ exportId, memberId: member.id, signatureId: signature.id,
+        declaringExportId: declaring.declaration, declaringMemberId: declaring.member.id });
+    }
   }
   return { ...member, signatures: mergedSignatures };
 }

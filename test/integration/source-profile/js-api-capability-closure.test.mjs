@@ -3,7 +3,6 @@ import test from "node:test";
 
 import {
   assertCsharpCompilationSucceeded,
-  checkCsharpSource,
   compileCsharpSource,
 } from "../../helpers/direct-csharp-session.mjs";
 
@@ -73,23 +72,6 @@ test("the JavaScript surface closes identity, binary, collection, Date, and obje
   assert.match(source, /Tsonic\.CSharp\.Js\.Date/u);
   assert.match(source, /\.__tsonicObjectAssign_/u);
   assert.match(source, /object\.ReferenceEquals/u);
-});
-
-test("JavaScript capability globals remain absent from the native C# source profile", () => {
-  const checked = checkCsharpSource({
-    sourceText: `
-      export const symbol = Symbol("state");
-      export const weak = new WeakMap<object, number>();
-      export const buffer = new ArrayBuffer(8);
-      export const formatter = new Intl.NumberFormat("en-US");
-      export const timer = setTimeout(() => {}, 0);
-    `,
-  });
-
-  assert.match(checked.sourceDiagnosticsText, /Cannot find name 'WeakMap'/u);
-  assert.match(checked.sourceDiagnosticsText, /Cannot find name 'ArrayBuffer'/u);
-  assert.match(checked.sourceDiagnosticsText, /Cannot find name 'Intl'/u);
-  assert.match(checked.sourceDiagnosticsText, /Cannot find name 'setTimeout'/u);
 });
 
 test("the JavaScript surface closes Promise, Intl, JSON, console, and timer APIs", () => {

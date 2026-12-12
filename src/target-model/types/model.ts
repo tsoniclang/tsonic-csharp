@@ -7,7 +7,6 @@ import type {
   Type,
 } from "@tsonic/tsts";
 
-export type CsharpTypeofRuntimeKind = "string" | "number" | "boolean" | "bigint" | "object";
 
 export type CsharpSourceMemberKey =
   | { readonly kind: "property"; readonly name: string }
@@ -54,6 +53,7 @@ export interface CsharpObjectShapeFact {
   readonly methodImplementation?: {
     readonly declaration: Node;
     readonly identity: string;
+    readonly methods: readonly Node[];
     readonly captures: readonly {
       readonly declaration: Node;
       readonly reference: Node;
@@ -90,21 +90,15 @@ export type TargetTypeRef =
   | { readonly kind: "pointer"; readonly pointee: TargetTypeRef; readonly mutability?: "const" | "mut" | "target-defined" }
   | { readonly kind: "function-pointer"; readonly args: readonly TargetTypeRef[]; readonly result: TargetTypeRef; readonly abi?: readonly string[] }
   | { readonly kind: "opaque"; readonly id: string }
-  | { readonly kind: "associated-type"; readonly owner: TargetTypeRef; readonly name: string }
-  | { readonly kind: "lifetime"; readonly name: string }
   | { readonly kind: "target-specific"; readonly target: string; readonly name: string; readonly payloadId?: string };
 
 export type TargetConstraint =
-  | { readonly kind: "implements"; readonly contract: string; readonly typeArguments?: readonly TargetTypeRef[] }
+  | { readonly kind: "implements"; readonly contract: TargetTypeRef }
   | { readonly kind: "value-type" }
   | { readonly kind: "reference-type" }
   | { readonly kind: "constructible" }
   | { readonly kind: "unmanaged" }
-  | { readonly kind: "copy" }
-  | { readonly kind: "clone" }
   | { readonly kind: "default" }
-  | { readonly kind: "sized" }
-  | { readonly kind: "lifetime"; readonly name: string }
   | { readonly kind: "target-specific"; readonly target: string; readonly name: string; readonly payloadId?: string };
 
 export interface TargetTypeParameter {
@@ -138,7 +132,7 @@ export interface TargetBindingFact {
   readonly sourceName: string;
   readonly targetName: string;
   readonly target: "csharp";
-  readonly kind: "class" | "struct" | "interface" | "trait" | "enum" | "delegate" | "function" | "opaque";
+  readonly kind: "class" | "struct" | "interface" | "enum" | "delegate" | "function" | "opaque";
   readonly typeParameters?: readonly TargetTypeParameter[];
   readonly members?: readonly TargetMember[];
   readonly implementedContracts?: readonly TargetConstraint[];
@@ -195,8 +189,7 @@ export type CsharpTargetNamedTypeRef = Extract<TargetTypeRef, { readonly kind: "
   readonly csharpNullableReference?: true;
   readonly csharpRender?: CsharpTargetTypeRenderShape;
   readonly csharpThrowable?: true;
-  readonly csharpTypeofRuntimeKind?: CsharpTypeofRuntimeKind;
-  readonly csharpSpecialType?: "string" | "void" | "nullable";
+  readonly csharpSpecialType?: "string" | "void" | "nullable" | "union";
   readonly csharpSourceDeclarationKind?: "class" | "interface" | "enum" | "struct";
   readonly csharpBaseType?: TargetTypeRef;
   readonly csharpValueType?: true;
@@ -207,6 +200,7 @@ export type CsharpTargetNamedTypeRef = Extract<TargetTypeRef, { readonly kind: "
   readonly csharpStructuralContract?: true;
   readonly csharpArrayLiteralElementType?: TargetTypeRef;
   readonly csharpArrayLiteralConstructionType?: TargetTypeRef;
+  readonly csharpArrayLiteralBuilder?: { readonly appendElementMethod: string; readonly capacityConstructor: boolean };
   readonly csharpImplicitArrayInputElementType?: TargetTypeRef;
   readonly csharpEnumerableElementType?: TargetTypeRef;
   readonly csharpArrayLikeElementType?: TargetTypeRef;
@@ -222,7 +216,7 @@ export type CsharpTargetNamedTypeRef = Extract<TargetTypeRef, { readonly kind: "
   readonly csharpPropertyKeyIteration?: CsharpPropertyKeyIterationPolicy;
   readonly csharpDelegateSignature?: CsharpDelegateSignatureShape;
   readonly csharpClassFactory?: import("./class-factories.js").CsharpClassFactoryType;
-  readonly csharpGenericMethodValue?: {
+  readonly csharpMethodValue?: {
     readonly owner: TargetTypeRef;
     readonly method: string;
     readonly identity: string;
@@ -233,8 +227,6 @@ export type CsharpTargetNamedTypeRef = Extract<TargetTypeRef, { readonly kind: "
   readonly csharpGeneratorProtocol?: CsharpGeneratorProtocol;
   readonly csharpIteratorResultProtocol?: CsharpIteratorResultProtocol;
   readonly csharpFlowRefinementRepresentation?: "identity";
-  readonly csharpRuntimeUnionArms?: readonly TargetTypeRef[];
-  readonly csharpRuntimeUnionObjectShapes?: readonly (CsharpObjectShapeFact | undefined)[];
   readonly csharpJsSurfaceKind?:
     | "map"
     | "set"
@@ -306,9 +298,15 @@ export interface CsharpTargetUnsupportedDefaultValueFact {
   readonly evidence?: readonly { readonly message: string }[];
 }
 
+export type DotnetParameterDefaultValue =
+  | { readonly kind: "null" }
+  | { readonly kind: "string"; readonly value: string }
+  | { readonly kind: "source-primitive"; readonly name: SourcePrimitiveKind; readonly value: string | boolean }
+  | { readonly kind: "enum"; readonly value: string; readonly fieldName?: string };
+
 export interface CsharpTargetParameter extends TargetParameter {
   readonly csharpSequenceHolePolicy?: "number-nan";
-  readonly defaultValue?: unknown;
+  readonly defaultValue?: DotnetParameterDefaultValue;
   readonly unsupportedDefaultValue?: CsharpTargetUnsupportedDefaultValueFact;
   readonly attributes?: readonly CsharpTargetAttributeFact[];
   readonly unsupportedAttributes?: readonly CsharpTargetUnsupportedAttributeFact[];
@@ -519,8 +517,6 @@ export interface CsharpTargetBindingFact extends Omit<TargetBindingFact, "member
   readonly attributes?: readonly CsharpTargetAttributeFact[];
   readonly unsupportedAttributes?: readonly CsharpTargetUnsupportedAttributeFact[];
   readonly conversionOperators?: readonly CsharpTargetConversionOperatorFact[];
-  readonly csharpAbstract?: true;
-  readonly csharpUnmanagedTypeParameterIndexes?: readonly number[];
 }
 
 export function csharpTargetBindingFact(binding: TargetBindingFact | undefined): CsharpTargetBindingFact | undefined {
@@ -549,9 +545,4 @@ export type CsharpDelegateTargetTypeRef = CsharpTargetNamedTypeRef & {
 
 export type CsharpTaskTargetTypeRef = CsharpTargetNamedTypeRef & {
   readonly csharpTaskResultType: TargetTypeRef;
-};
-
-export type CsharpRuntimeUnionTargetTypeRef = CsharpTargetNamedTypeRef & {
-  readonly csharpRuntimeUnionArms: readonly TargetTypeRef[];
-  readonly csharpRuntimeUnionObjectShapes?: readonly (CsharpObjectShapeFact | undefined)[];
 };

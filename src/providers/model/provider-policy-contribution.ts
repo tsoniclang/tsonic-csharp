@@ -1,4 +1,3 @@
-import type { TargetCapabilityContribution } from "@tsonic/target-api/provider";
 import type {
   CsharpProviderTargetRejection,
   CsharpProviderTargetRelation,
@@ -7,19 +6,18 @@ import type {
   CsharpTargetBinaryExecutionDriver,
 } from "../../target-model/types/model.js";
 import {
-  freezeContributionValue,
   hasExactContributionFields,
   isContributionRecord,
   nonEmptyContributionString,
 } from "./contribution-values.js";
+import { snapshotCsharpMetadata } from "../../target-model/metadata/immutable.js";
 import {
   canonicalProviderValue,
 } from "./canonical-value.js";
 
 export const csharpProviderPolicyContributionKind = "csharp-provider-policy";
 
-export interface CsharpProviderPolicyContribution
-  extends TargetCapabilityContribution {
+export interface CsharpProviderPolicyContribution {
   readonly kind: typeof csharpProviderPolicyContributionKind;
   readonly providerId: string;
   readonly providerVersion: string;
@@ -64,7 +62,7 @@ export function csharpProviderPolicyContribution(
   rejections: readonly CsharpProviderTargetRejection[],
   binaryExecutionDriver?: CsharpProviderBinaryExecutionDriver,
 ): CsharpProviderPolicyContribution {
-  return freezeContributionValue({
+  return snapshotCsharpMetadata({
     kind: csharpProviderPolicyContributionKind,
     providerId,
     providerVersion,
@@ -79,10 +77,10 @@ export function csharpProviderPolicyContribution(
 export function validateCsharpProviderPolicyContribution(
   capabilityId: string,
   moduleOwnership: readonly { readonly specifierPrefix: string }[],
-  contribution: TargetCapabilityContribution,
+  contribution: unknown,
 ): CsharpProviderPolicyContribution {
   if (
-    !isContributionRecord(contribution) ||
+    !isContributionRecord(contribution) || contribution.kind !== csharpProviderPolicyContributionKind ||
     !hasExactContributionFields(contribution, [
       "kind",
       "providerId",
@@ -100,7 +98,7 @@ export function validateCsharpProviderPolicyContribution(
       `C# target capability '${capabilityId}' supplied an invalid '${csharpProviderPolicyContributionKind}' contribution.`,
     );
   }
-  const snapshot = freezeContributionValue(contribution) as unknown as
+  const snapshot = snapshotCsharpMetadata(contribution) as unknown as
     CsharpProviderPolicyContribution;
   for (const relation of snapshot.relations) {
     validateCsharpProviderRelation(

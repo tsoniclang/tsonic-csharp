@@ -53,7 +53,7 @@ test("C# target composes capability-owned .NET source providers", () => {
           assemblyName: "Acme.CapabilityContracts",
           packageName,
         }],
-        targetFramework: "net10.0",
+        targetFramework: "net11.0",
       }];
     },
   };

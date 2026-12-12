@@ -22,7 +22,7 @@ export function applyCsharpLanguageRequiredUnsafeContexts(
   unit: CsharpCompilationUnit,
   dialect: CsharpLanguageDialect,
 ): CsharpCompilationUnit {
-  if (dialect !== "csharp14") {
+  if (dialect !== "csharp15") {
     return unit;
   }
   return {
@@ -44,7 +44,7 @@ function applyMemberUnsafeContexts(member: CsharpMember): CsharpMember {
 function applyTypeDeclarationUnsafeContexts(
   declaration: CsharpTypeDeclaration,
 ): CsharpTypeDeclaration {
-  if (declaration.kind === "EnumDeclaration") {
+  if (declaration.kind === "EnumDeclaration" || declaration.kind === "UnionDeclaration") {
     return declaration;
   }
   const modifiers = typeDeclarationHeaderRequiresUnsafe(declaration)

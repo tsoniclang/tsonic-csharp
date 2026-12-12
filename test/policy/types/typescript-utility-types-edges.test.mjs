@@ -1,27 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  checkCsharpSource,
-  compileCsharpSource,
-} from "../../helpers/direct-csharp-session.mjs";
+import { formatDiagnostics } from "@tsonic/tsts";
+import { checkNativeSource, compileReflectedSource } from "../../helpers/native-source-package.mjs";
 
-test("utility transformations preserve modifiers, overload selection, variadic parameters, recursion, and canonical identity", () => {
-  const compiled = compileCsharpSource({
-    sourceText: edgeUtilitySource,
-    files: {
-      "overloads.d.ts": overloadDeclarations,
-      "shadows.d.ts": shadowUtilityDeclarations,
-    },
+async function emitUtilities(input, entries, sources = {}) {
+  const result = await compileReflectedSource(input, entries, (program, options, session) => session.handoff(program, options), [], { sources });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  assert.deepEqual(result.diagnostics, []);
+  return result.value.artifacts.filter(row => row.kind === "source").map(row => row.text).join("\n");
+}
+
+test("utility transformations preserve modifiers, overload selection, variadic parameters, recursion, and canonical identity", async () => {
+  const source = await emitUtilities(edgeUtilitySource, [...expectedFunctions, "localPartial", "localParameters", "localReturn", "localDetached"], {
+    "overloads.d.ts": overloadDeclarations, "shadows.d.ts": shadowUtilityDeclarations,
   });
-
-  assert.equal(compiled.sourceDiagnosticsText, "");
-  assert.deepEqual(compiled.extensionDiagnostics, []);
-  assert.deepEqual(compiled.targetDiagnostics, []);
-  const source = [...compiled.artifacts.entries()]
-    .filter(([path]) => path.endsWith(".cs"))
-    .map(([, text]) => text)
-    .join("\n");
   for (const functionName of expectedFunctions) {
     assert.match(source, new RegExp(`\\b${functionName}\\b`, "u"));
   }
@@ -34,23 +27,14 @@ test("utility transformations preserve modifiers, overload selection, variadic p
   assert.doesNotMatch(source, /\b(?:Partial|Required|Readonly|Pick|Record|Exclude|Extract|Omit|NonNullable|Parameters|ConstructorParameters|ReturnType|InstanceType|Awaited|ThisParameterType|OmitThisParameter|Uppercase|Lowercase|Capitalize|Uncapitalize|NoInfer|ThisType)\b/u);
 });
 
-test("the source checker resolves utility shapes that intentionally have no native runtime carrier", () => {
-  const checked = checkCsharpSource({ sourceText: sourceOnlyUtilityEdges });
-
-  assert.equal(checked.sourceDiagnosticsText, "");
+test("the source checker resolves utility shapes that intentionally have no native runtime carrier", async () => {
+  const checked = await checkNativeSource(sourceOnlyUtilityEdges);
+  assert.equal(formatDiagnostics(checked.diagnostics), "");
   assert.deepEqual(checked.extensionDiagnostics, []);
 });
 
-test("utility tuple literals materialize only checker-proven trailing optional defaults", () => {
-  const compiled = compileCsharpSource({ sourceText: optionalTupleLiteralSource });
-
-  assert.equal(compiled.sourceDiagnosticsText, "");
-  assert.deepEqual(compiled.extensionDiagnostics, []);
-  assert.deepEqual(compiled.targetDiagnostics, []);
-  const source = [...compiled.artifacts.entries()]
-    .filter(([path]) => path.endsWith(".cs"))
-    .map(([, text]) => text)
-    .join("\n");
+test("utility tuple literals materialize only checker-proven trailing optional defaults", async () => {
+  const source = await emitUtilities(optionalTupleLiteralSource, ["optionalTupleSummary"]);
   assert.match(
     source,
     /optionalTuple\(\(1, default\(string\?\), default\(bool\?\)\)\)/u,
@@ -76,7 +60,7 @@ const expectedFunctions = [
 ];
 
 const edgeUtilitySource = `
-import type { int32 } from "@tsonic/core/types.js";
+import type { int as int32 } from "@tsonic/csharp/types.js";
  import type { Overloaded } from "./overloads.js";
  import type {
   OmitThisParameter as LocalOmitThisParameter,
@@ -200,7 +184,7 @@ export function localIdentitySummary(): string {
 `;
 
 const overloadDeclarations = `
-import type { int32 } from "@tsonic/core/types.js";
+import type { int as int32 } from "@tsonic/csharp/types.js";
 
 export interface Overloaded {
   (value: int32): int32;
@@ -209,7 +193,7 @@ export interface Overloaded {
 `;
 
 const sourceOnlyUtilityEdges = `
-import type { int32 } from "@tsonic/core/types.js";
+import type { int as int32 } from "@tsonic/csharp/types.js";
 
 interface CallableOverload {
   (value: int32): int32;
@@ -272,7 +256,7 @@ export function retainSourceChecks(): void {
 `;
 
 const optionalTupleLiteralSource = `
-import type { int32 } from "@tsonic/core/types.js";
+import type { int as int32 } from "@tsonic/csharp/types.js";
 
 type OptionalTuple = (
   value: int32,
@@ -296,7 +280,7 @@ export function optionalTupleSummary(): string {
 `;
 
 const shadowUtilityDeclarations = `
-import type { int32 } from "@tsonic/core/types.js";
+import type { int as int32 } from "@tsonic/csharp/types.js";
 
 export type Partial<T> = string;
 export type Parameters<T> = [string];

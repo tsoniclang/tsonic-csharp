@@ -1,16 +1,9 @@
+import { TstsSourceProviderContractVersion } from "@tsonic/tsts";
 import type {
+  ExtensionDiagnostic,
   ProviderDeclarationModel,
-  ProviderImportDeclaration,
   SourceDeclarationProvider,
 } from "@tsonic/tsts";
-import {
-  createSourceSemanticsVirtualModuleProvider,
-  nativePointerProviderDeclaration,
-  providerExportDeclarationsForSemanticsModule,
-  safetyProviderDeclarations,
-  unsafeContextProviderDeclaration,
-} from "@tsonic/source-core/extension";
-import { tsonicCoreLangModule } from "@tsonic/source-core/facts";
 import {
   csharpLangModule,
   csharpProviderVersion,
@@ -18,53 +11,58 @@ import {
 } from "../../target-model/identities/source.js";
 import { csharpSourceSemanticsModules } from "./source-modules.js";
 import {
-  csharpNativePointerExport,
-  csharpSafetyProviderNames,
-} from "../extension/explicit-safety.js";
+  csharpAliasDeclaration, csharpAttributeDeclarations, csharpPointerDeclaration, csharpSafetyDeclarations,
+} from "./language-declarations.js";
 import { csharpRankedArrayDescriptors } from "./ranked-arrays.js";
 
+const virtualFileName = (specifier: string): string => `tsts-provider://csharp-source/${encodeURIComponent(specifier)}.d.ts`;
+const declarationEvidence = Object.freeze({ message: "C# target supplies source alias semantics as a complete virtual module." });
+
+function declarationError(extensionCode: string, numericCode: number, message: string): ExtensionDiagnostic {
+  return { extensionId: csharpSourceVirtualModulesProviderId, extensionCode, numericCode, message, category: "error" };
+}
+
 export function createCsharpSourceVirtualModulesProvider(): SourceDeclarationProvider {
-  return createSourceSemanticsVirtualModuleProvider({
-    id: csharpSourceVirtualModulesProviderId,
-    version: csharpProviderVersion,
-    displayName: "Tsonic C# source alias modules",
-    virtualDirectory: "csharp-source",
-    modules: csharpSourceSemanticsModules(),
-    importsForModule(module) {
-      return module.moduleSpecifier === csharpLangModule
-        ? csharpLangProviderImports()
-        : [];
+  const modules = new Map(csharpSourceSemanticsModules().map(module => [module.moduleSpecifier, module]));
+  return {
+    identity: { id: csharpSourceVirtualModulesProviderId, version: csharpProviderVersion,
+      extensionContractVersion: TstsSourceProviderContractVersion, displayName: "Tsonic C# source alias modules" },
+    declarationMaterialization: "complete",
+    ownsModule(specifier) {
+      return modules.has(specifier) ? { kind: "owned" } : { kind: "unowned" };
     },
-    exportsForModule: csharpProviderExportsForModule,
-    evidenceMessage:
-      "C# target supplies source alias semantics as a complete virtual module.",
-    diagnostics: {
-      unowned: {
-        extensionCode: "CSHARP_SOURCE_MODULE_UNOWNED",
-        numericCode: 9100001,
-      },
-      declarationMissing: {
-        extensionCode: "CSHARP_SOURCE_MODULE_DECLARATION_MISSING",
-        numericCode: 9100002,
-      },
+    resolveModule(specifier) {
+      const module = modules.get(specifier);
+      if (module === undefined) return declarationError("CSHARP_SOURCE_MODULE_UNOWNED", 9100001,
+        `Source-semantics provider '${csharpSourceVirtualModulesProviderId}' does not own '${specifier}'.`);
+      return { kind: "virtual", moduleSpecifier: specifier, providerModuleId: specifier, virtualFileName: virtualFileName(specifier),
+        ...(module.packageName === undefined ? {} : { packageName: module.packageName }),
+        ...(module.packageVersion === undefined ? {} : { packageVersion: module.packageVersion }), evidence: [declarationEvidence] };
     },
-  });
+    getDeclarationModel(resolution) {
+      const { moduleSpecifier, providerModuleId } = resolution;
+      const module = modules.get(moduleSpecifier);
+      if (module === undefined || providerModuleId !== moduleSpecifier || resolution.virtualFileName !== virtualFileName(moduleSpecifier))
+        return declarationError("CSHARP_SOURCE_MODULE_DECLARATION_MISSING", 9100002,
+          `Source-semantics provider '${csharpSourceVirtualModulesProviderId}' has no declaration model for '${moduleSpecifier}'.`);
+      return { moduleSpecifier, providerModuleId,
+        exports: csharpProviderExportsForModule(module), evidence: [declarationEvidence] };
+    },
+  };
 }
 
 export function csharpProviderExportsForModule(
   module: ReturnType<typeof csharpSourceSemanticsModules>[number],
 ): ProviderDeclarationModel["exports"] {
-  const semantics = providerExportDeclarationsForSemanticsModule(module);
+  const semantics = module.exports.map(csharpAliasDeclaration);
   return module.moduleSpecifier !== csharpLangModule
     ? semantics
     : [
         ...semantics,
-        nativePointerProviderDeclaration(
-          csharpNativePointerExport,
-        ),
+        ...csharpAttributeDeclarations(),
+        csharpPointerDeclaration(),
         ...csharpRankedArrayProviderDeclarations(),
-        unsafeContextProviderDeclaration(csharpSafetyProviderNames),
-        ...safetyProviderDeclarations(csharpSafetyProviderNames),
+        ...csharpSafetyDeclarations(),
       ];
 }
 
@@ -120,21 +118,4 @@ function csharpRankedArrayProviderDeclarations(): ProviderDeclarationModel["expo
       ],
     };
   });
-}
-
-function csharpLangProviderImports(): readonly ProviderImportDeclaration[] {
-  return [{
-    moduleSpecifier: tsonicCoreLangModule,
-    typeOnly: true,
-    namedImports: [
-      {
-        exportedName: "__TsonicAttributeBuilder",
-        kind: "type",
-      },
-      {
-        exportedName: "__TsonicAttributeMemberBuilder",
-        kind: "type",
-      },
-    ],
-  }];
 }

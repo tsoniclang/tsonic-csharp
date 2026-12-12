@@ -3,11 +3,11 @@ import { isAbsolute } from "node:path";
 import type {
   ExtensionDiagnostic,
   ProviderDeclarationMaterialization,
-  ProviderDeclarationModel,
 } from "@tsonic/tsts";
+import type { NativeNominalHoldingOf, NativeResultLocationOf } from "@tsonic/host";
 import type {
   TargetBindingFact,
-} from "../../../policy/types/index.js";
+} from "../../../target-model/types/model.js";
 import type {
   DotnetModuleModel,
 } from "../model/index.js";
@@ -53,6 +53,7 @@ import {
   dotnetModuleSpecifierForMetadataName,
   dotnetModuleSpecifierForTargetId,
 } from "../modules/lookup.js";
+import { dotnetProviderModuleRequest } from "../modules/request.js";
 import {
   dotnetProviderGlobalTelemetry,
 } from "./telemetry.js";
@@ -89,6 +90,8 @@ import {
   dotnetProviderTargetRelationTemplates,
 } from "../relations/target-relations.js";
 import type {
+  DotnetTargetMemberProjection,
+  DotnetTargetFunctionProjection,
   DotnetProviderTargetRelationTemplate,
 } from "../relations/target-relations.js";
 import {
@@ -128,6 +131,14 @@ export interface DotnetReflectionTypeDataProviderOptions {
 }
 
 export interface DotnetReflectionTypeDataProvider extends DotnetTypeDataProvider {
+  readonly nominalHoldingOf: NativeNominalHoldingOf;
+  readonly resultLocationOf: NativeResultLocationOf;
+  qualifiedNominalBinding(declaration: Parameters<NativeNominalHoldingOf>[0]): TargetBindingFact | undefined;
+  qualifiedMember(declaration: Parameters<NativeResultLocationOf>[0]): readonly DotnetTargetMemberProjection[];
+  qualifiedMemberSignatures(moduleSpecifier: string, providerModuleId: string, exportId: string, memberId: string,
+    signatureId: string): readonly DotnetTargetMemberProjection[];
+  qualifiedFunctionSignatures(moduleSpecifier: string, providerModuleId: string, exportId: string,
+    signatureId: string): readonly DotnetTargetFunctionProjection[];
   validateReferences(): ExtensionDiagnostic | undefined;
   findTargetBindingByTargetId(targetId: string): TargetBindingFact | undefined;
   findTargetBindingByMetadataName(metadataName: string): TargetBindingFact | undefined;
@@ -403,8 +414,42 @@ export function createDotnetReflectionTypeDataProvider(
     return [...new Set(values)].sort();
   }
 
+  function qualifiedNominalBinding(declaration: Parameters<NativeNominalHoldingOf>[0]): TargetBindingFact | undefined {
+    if (declaration.providerId !== providerIdentity.id || declaration.providerVersion !== providerIdentity.version
+      || dotnetProviderModuleRequest(declaration.moduleSpecifier, moduleSpecifierPolicy)?.moduleSpecifier !== declaration.providerModuleId)
+      return undefined;
+    return targetBindingIndex.getQualifiedNominal(declaration.providerModuleId, declaration.exportId);
+  }
+
   const typeDataProvider: DotnetReflectionTypeDataProvider = {
     identity: providerIdentity,
+    qualifiedNominalBinding,
+    qualifiedMember(declaration) {
+      if (declaration.memberId === null || declaration.signatureId !== null
+        || qualifiedNominalBinding({ ...declaration.module, exportId: declaration.exportId }) === undefined) return [];
+      return targetBindingIndex.getTargetMembersForProviderMember(declaration.memberId)
+        .filter(candidate => candidate.targetBinding.id === declaration.exportId);
+    },
+    nominalHoldingOf(declaration) {
+      const binding = qualifiedNominalBinding(declaration);
+      return binding?.kind === "class" || binding?.kind === "interface" ? "by-reference" : binding?.kind === "struct" ? "in-place" : null;
+    },
+    resultLocationOf(signature) {
+      const { module, exportId, memberId, signatureId } = signature;
+      if (signatureId === null || module.providerId !== providerIdentity.id || module.providerVersion !== providerIdentity.version) return null;
+      const candidates = memberId === null
+        ? typeDataProvider.qualifiedFunctionSignatures(module.moduleSpecifier, module.providerModuleId, exportId, signatureId)
+        : typeDataProvider.qualifiedMemberSignatures(module.moduleSpecifier, module.providerModuleId, exportId, memberId, signatureId);
+      return candidates.length === 1 ? candidates[0]?.targetMember.csharpReturnPassing ?? null : null;
+    },
+    qualifiedMemberSignatures(moduleSpecifier, providerModuleId, exportId, memberId, signatureId) {
+      if (dotnetProviderModuleRequest(moduleSpecifier, moduleSpecifierPolicy)?.moduleSpecifier !== providerModuleId) return [];
+      return targetBindingIndex.getQualifiedMemberSignatures(moduleSpecifier, exportId, memberId, signatureId);
+    },
+    qualifiedFunctionSignatures(moduleSpecifier, providerModuleId, exportId, signatureId) {
+      if (dotnetProviderModuleRequest(moduleSpecifier, moduleSpecifierPolicy)?.moduleSpecifier !== providerModuleId) return [];
+      return targetBindingIndex.getTargetFunctionsForProviderSignature(providerModuleId, exportId, signatureId);
+    },
     validateReferences(): ExtensionDiagnostic | undefined {
       const result = validateReferenceSnapshot();
       return result === undefined ? undefined : dotnetProviderDiagnosticToExtensionDiagnostic(providerIdentity.id, result);
@@ -415,7 +460,8 @@ export function createDotnetReflectionTypeDataProvider(
     getModule(specifier: string, context: DotnetProviderDeclarationContext): DotnetProviderModuleResult {
       return loadModule(specifier, context);
     },
-    recordVirtualDeclarationModel(model: ProviderDeclarationModel, elapsedMs: number): void {
+    recordVirtualDeclarationModel(model, inherited, elapsedMs): void {
+      targetBindingIndex.rememberInheritedSignatures(model, inherited);
       const startedAt = performance.now();
       const declarationCount = countProviderVirtualDeclarations(model);
       const declarationBytes = JSON.stringify(model).length;

@@ -47,7 +47,7 @@ test("logical locations and native pointer shapes remain independent", () => {
   assert.match(source, /public static unsafe delegate\*<int, bool> callback\(delegate\*<int, bool> value\)/u);
   assert.match(source, /public static unsafe delegate\*<int, bool> callbackAlias\(delegate\*<int, bool> value\)/u);
   assert.doesNotMatch(source, /unsafe static class Index/u);
-  assert.match(compiled.artifacts.get("TsonicGenerated.csproj"), /<LangVersion>14\.0<\/LangVersion>/u);
+  assert.match(compiled.artifacts.get("TsonicGenerated.csproj"), /<LangVersion>15\.0<\/LangVersion>/u);
   assert.match(compiled.artifacts.get("TsonicGenerated.csproj"), /<AllowUnsafeBlocks>true<\/AllowUnsafeBlocks>/u);
 });
 
@@ -142,7 +142,7 @@ test("C# 15 preview unsafe expressions do not imply declaration safety", () => {
       return unsafecontext(loadnativeptr(pointer));
     }
   `, {
-    targetOptions: { languageDialect: "csharp15-preview" },
+    targetOptions: { languageDialect: "preview" },
   });
 
   const source = compiled.artifacts.get("src/Index.cs");
@@ -162,7 +162,7 @@ test("C# 15 pointer existence does not imply a caller contract or unsafe project
       return pointer;
     }
   `, {
-    targetOptions: { languageDialect: "csharp15-preview" },
+    targetOptions: { languageDialect: "preview" },
   });
 
   const source = compiled.artifacts.get("src/Index.cs");
@@ -194,7 +194,7 @@ test("C# aliases preserve exact unsafe evidence and local shadows remain ordinar
       return unsafe(value);
     }
   `, {
-    targetOptions: { languageDialect: "csharp15-preview" },
+    targetOptions: { languageDialect: "preview" },
   });
 
   const source = compiled.artifacts.get("src/Index.cs");
@@ -225,7 +225,7 @@ test("declaration safety contracts attach only to exact selected declarations", 
     safety<NativeApi>().property(api => api.snapshot).getter().requiresunsafe();
   `, {
     targetOptions: {
-      languageDialect: "csharp15-preview",
+      languageDialect: "preview",
       memorySafetyRules: "preview",
     },
   });
@@ -270,7 +270,7 @@ test("C# safety aliases preserve cross-file selected declaration identity", () =
       `,
     },
     targetOptions: {
-      languageDialect: "csharp15-preview",
+      languageDialect: "preview",
       memorySafetyRules: "preview",
     },
   });
@@ -297,7 +297,7 @@ for (const moduleSpecifier of ["@tsonic/core/lang.js", "@tsonic/csharp/lang.js"]
         contracts.safety<Owner>().method(owner => owner.read).requiresUnsafe();
       `,
       targetOptions: {
-        languageDialect: "csharp15-preview",
+        languageDialect: "preview",
         memorySafetyRules: "preview",
       },
     });
@@ -326,7 +326,7 @@ test("declaration caller contracts reject dialects that cannot express them", ()
     compiled.targetDiagnostics.map(({ code, message }) => ({ code, message })),
     [{
       code: "CSHARP_SAFETY_CONTRACT_DIALECT_UNSUPPORTED",
-      message: "C# declaration caller-safety contracts require target option languageDialect='csharp15-preview'.",
+      message: "C# declaration caller-safety contracts require target option languageDialect='preview'.",
     }],
   );
 });
@@ -343,7 +343,7 @@ test("declaration caller contracts never create lexical unsafe permission", () =
       safety(read).requiresunsafe();
     `,
     targetOptions: {
-      languageDialect: "csharp15-preview",
+      languageDialect: "preview",
       memorySafetyRules: "preview",
     },
   });
@@ -395,7 +395,7 @@ test("bodyless members and constructors retain independent declaration safety", 
     safety<ImplicitNative>().constructor().requiresunsafe();
   `, {
     targetOptions: {
-      languageDialect: "csharp15-preview",
+      languageDialect: "preview",
       memorySafetyRules: "preview",
     },
   });
@@ -427,7 +427,7 @@ test("accessor safety contracts fail closed when C# emits no matching accessor",
       safety<ReadonlyIndex>().indexer(value => value[""]).setter().requiresunsafe();
     `,
     targetOptions: {
-      languageDialect: "csharp15-preview",
+      languageDialect: "preview",
       memorySafetyRules: "preview",
     },
   });
@@ -457,7 +457,7 @@ test("preview syntax does not implicitly opt into updated memory-safety rules", 
       export function selected(value: int32): int32 { return value; }
       safety(selected).requiresunsafe();
     `,
-    targetOptions: { languageDialect: "csharp15-preview" },
+    targetOptions: { languageDialect: "preview" },
   });
 
   assert.equal(compiled.sourceDiagnosticsText, "");
@@ -480,7 +480,7 @@ test("ordinary declarations reject the target-specific safe modifier", () => {
       safety(selected).safe();
     `,
     targetOptions: {
-      languageDialect: "csharp15-preview",
+      languageDialect: "preview",
       memorySafetyRules: "preview",
     },
   });
@@ -506,7 +506,7 @@ test("conflicting declaration safety contracts fail closed once", () => {
       safety(selected).requiresunsafe();
     `,
     targetOptions: {
-      languageDialect: "csharp15-preview",
+      languageDialect: "preview",
       memorySafetyRules: "preview",
     },
   });
@@ -539,7 +539,7 @@ test("unsafe expression syntax rejects the stable C# dialect", () => {
     compiled.targetDiagnostics.map(({ code, message }) => ({ code, message })),
     [{
       code: "CSHARP_UNSAFE_EXPRESSION_DIALECT_UNSUPPORTED",
-      message: "C# unsafe expressions require target option languageDialect='csharp15-preview'.",
+      message: "C# unsafe expressions require target option languageDialect='preview'.",
     }],
   );
 });

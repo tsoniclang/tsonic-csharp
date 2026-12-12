@@ -22,6 +22,8 @@ const csharpPrimitiveAliasDeclarations = [
   sourcePrimitive("uint", "uint32", "number", false, 32),
   sourcePrimitive("long", "int64", "bigint", true, 64),
   sourcePrimitive("ulong", "uint64", "bigint", false, 64),
+  sourcePrimitive("Int128", "int128", "bigint", true, 128),
+  sourcePrimitive("UInt128", "uint128", "bigint", false, 128),
   sourcePrimitive("nint", "native-int", "number", true),
   sourcePrimitive("nuint", "native-uint", "number", false),
   sourcePrimitive("float", "float32", "number", true, 32),
@@ -40,23 +42,25 @@ const csharpMarkerAliasDeclarations = [
   { kind: "type-marker", exportName: "fnptr", marker: "function-pointer" },
 ] satisfies SourceSemanticsModule["exports"];
 
-export function csharpSourceSemanticsModules(): readonly SourceSemanticsModule[] {
-  return [
-    {
-      moduleSpecifier: csharpTypesModule,
-      packageName: "@tsonic/csharp",
-      subpath: "types.js",
-      capabilities: ["primitive"],
-      exports: csharpPrimitiveAliasDeclarations,
-    },
-    {
-      moduleSpecifier: csharpLangModule,
-      packageName: "@tsonic/csharp",
-      subpath: "lang.js",
-      capabilities: ["call-marker", "type-marker"],
-      exports: csharpMarkerAliasDeclarations,
-    },
-  ];
+export type CsharpSourceAlias = typeof csharpPrimitiveAliasDeclarations[number] | typeof csharpMarkerAliasDeclarations[number];
+export type CsharpSourceModule = SourceSemanticsModule & { readonly exports: readonly CsharpSourceAlias[] };
+
+export function createCsharpPrimitiveSemantics(): CsharpSourceModule {
+  return {
+    moduleSpecifier: csharpTypesModule, packageName: "@tsonic/csharp", subpath: "types.js",
+    capabilities: ["primitive"], exports: csharpPrimitiveAliasDeclarations,
+  };
+}
+
+export function createCsharpLanguageSemantics(): CsharpSourceModule {
+  return {
+    moduleSpecifier: csharpLangModule, packageName: "@tsonic/csharp", subpath: "lang.js",
+    capabilities: ["call-marker", "type-marker"], exports: csharpMarkerAliasDeclarations,
+  };
+}
+
+export function csharpSourceSemanticsModules(): readonly CsharpSourceModule[] {
+  return [createCsharpPrimitiveSemantics(), createCsharpLanguageSemantics()];
 }
 
 export function csharpSourcePrimitiveKindForProviderVirtualDeclaration(

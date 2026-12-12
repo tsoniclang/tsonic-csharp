@@ -155,7 +155,7 @@ function targetConstraintKindOrName(constraint) {
   if (constraint.kind !== "implements") {
     return constraint.kind;
   }
-  return stripAssemblyQualifiers(constraint.contract).split(".").at(-1);
+  return stripAssemblyQualifiers(constraint.contract.id).split(".").at(-1);
 }
 
 function idEndsWith(id, metadataSuffix) {

@@ -1,3 +1,4 @@
+import type { DotnetParameterDefaultValue } from "../../../target-model/types/model.js";
 import type {
   ArgumentPassingMode,
   SourcePrimitiveKind,
@@ -104,8 +105,6 @@ export interface DotnetTypeDeclaration {
   readonly sourceShape?: DotnetTypeRef;
   readonly targetType?: DotnetTypeRef;
   readonly throwable?: boolean;
-  readonly abstract?: true;
-  readonly unmanagedTypeParameterIndexes?: readonly number[];
 }
 
 export interface DotnetNamespaceDeclaration {
@@ -331,11 +330,7 @@ export interface DotnetUnsupportedAttributeDeclaration {
   readonly evidence?: readonly { readonly message: string }[];
 }
 
-export type DotnetParameterDefaultValue =
-  | { readonly kind: "null" }
-  | { readonly kind: "string"; readonly value: string }
-  | { readonly kind: "source-primitive"; readonly name: SourcePrimitiveKind; readonly value: string | boolean }
-  | { readonly kind: "enum"; readonly value: string; readonly fieldName?: string };
+export type { DotnetParameterDefaultValue } from "../../../target-model/types/model.js";
 
 export interface DotnetUnsupportedDefaultValueDeclaration {
   readonly kind: "unsupported-default-value";

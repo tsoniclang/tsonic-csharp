@@ -147,6 +147,7 @@ function collectDeclaredTypeNames(
         record.kind === "ClassDeclaration" ||
         record.kind === "StructDeclaration" ||
         record.kind === "InterfaceDeclaration" ||
+        record.kind === "UnionDeclaration" ||
         record.kind === "EnumDeclaration"
       ) &&
       typeof record.name === "string" &&

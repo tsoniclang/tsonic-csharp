@@ -15,6 +15,7 @@ import type {
   SourceDeclarationProvider,
 } from "@tsonic/tsts";
 import { dotnetModuleToProviderDeclarationModel } from "./declarations/index.js";
+import type { DotnetInheritedSignature } from "./declarations/context.js";
 import {
   validateDotnetProviderDeclarationModelContract,
 } from "./model/contract.js";
@@ -59,7 +60,7 @@ export interface DotnetTypeDataProvider {
   readonly identity: DotnetProviderIdentity;
   ownsModule(specifier: string, context: DotnetProviderModuleContext): DotnetProviderOwnership;
   getModule(specifier: string, context: DotnetProviderDeclarationContext): DotnetProviderModuleResult;
-  recordVirtualDeclarationModel?(model: ProviderDeclarationModel, elapsedMs: number): void;
+  recordVirtualDeclarationModel?(model: ProviderDeclarationModel, inherited: readonly DotnetInheritedSignature[], elapsedMs: number): void;
 }
 
 export interface DotnetProviderModuleContext {
@@ -270,21 +271,22 @@ export function resolveDotnetProviderDeclarationProjection(
     );
   }
   const startedAt = performance.now();
-  const model = buildProviderDeclarationModel(
+  const projected = buildProviderDeclarationModel(
     resolution,
     effectiveResolutionContext,
     augmentedModule,
     extensionId,
     resolveDependencyModule,
   );
-  if ("extensionId" in model) {
-    return model;
+  if ("extensionId" in projected) {
+    return projected;
   }
+  const { model, inherited } = projected;
   const declarationContractDiagnostic = validateDotnetProviderDeclarationModelContract(model);
   if (declarationContractDiagnostic !== undefined) {
     return dotnetProviderDiagnosticToExtensionDiagnostic(extensionId, declarationContractDiagnostic);
   }
-  options.provider.recordVirtualDeclarationModel?.(model, performance.now() - startedAt);
+  options.provider.recordVirtualDeclarationModel?.(model, inherited, performance.now() - startedAt);
   return model;
 }
 
@@ -294,14 +296,16 @@ function buildProviderDeclarationModel(
   module: DotnetModuleModel,
   extensionId: string,
   resolveDependencyModule: ResolveDotnetDependencyModule,
-): ProviderDeclarationModel | ExtensionDiagnostic {
+): { readonly model: ProviderDeclarationModel; readonly inherited: readonly DotnetInheritedSignature[] } | ExtensionDiagnostic {
   const resolvedModule = {
     ...sliceDotnetModuleExports(module, resolutionContext),
     moduleSpecifier: resolution.moduleSpecifier,
   };
   try {
-    return dotnetModuleToProviderDeclarationModel(resolvedModule, {
+    const inherited: DotnetInheritedSignature[] = [];
+    const model = dotnetModuleToProviderDeclarationModel(resolvedModule, {
       providerModuleId: resolution.providerModuleId,
+      recordInheritedSignature: signature => inherited.push(signature),
       resolveModule(specifier, requestedExports, materialization) {
         return resolveDependencyModule(
           specifier,
@@ -311,6 +315,7 @@ function buildProviderDeclarationModel(
         );
       },
     });
+    return { model, inherited };
   } catch (error) {
     return dotnetProviderDeclarationModelInvalidDiagnostic(extensionId, resolution.moduleSpecifier, error);
   }
@@ -388,6 +393,8 @@ function resolveDotnetDependencyModuleFrom(
   };
 }
 
+export class DotnetRegistrationConflict extends Error {}
+
 function validateDotnetProviderRegistrations(
   registrations: readonly DotnetBindingProviderOptions[],
 ): void {
@@ -398,17 +405,19 @@ function validateDotnetProviderRegistrations(
       registration.provider.identity.id,
       registration.provider.identity.version,
     ]);
-    if (!identities.add(identity)) {
-      throw new Error(
+    if (identities.has(identity)) {
+      throw new DotnetRegistrationConflict(
         `.NET source provider registration duplicates '${registration.provider.identity.id}@${registration.provider.identity.version}'.`,
       );
     }
     const prefix = (registration.moduleSpecifierPolicy ?? dotnetModuleSpecifierPolicy).modulePrefix;
-    if (!prefixes.add(prefix)) {
-      throw new Error(
+    if (prefixes.has(prefix)) {
+      throw new DotnetRegistrationConflict(
         `.NET source provider registration duplicates module prefix '${prefix}'.`,
       );
     }
+    identities.add(identity);
+    prefixes.add(prefix);
   }
 }
 

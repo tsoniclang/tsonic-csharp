@@ -1,8 +1,8 @@
 import type { CsharpProjectReference } from "../project/references.js";
 
 export type CsharpOutputType = "Exe" | "Library";
-export type CsharpLanguageDialect = "csharp14" | "csharp15-preview";
-export type CsharpMemorySafetyRules = "csharp14" | "preview";
+export type CsharpLanguageDialect = "csharp15" | "preview";
+export type CsharpMemorySafetyRules = "csharp15" | "preview";
 
 export type CsharpProjectConfiguration =
   | { readonly kind: "generated" }

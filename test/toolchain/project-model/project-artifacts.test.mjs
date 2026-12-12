@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { planCsharpProject, planCsharpProjectFile } from "../../../dist/backend/planner/project/project-artifacts.js";
-import { materializeCsharpOutputPlan } from "../../../dist/backend/emission/materialize.js";
-import { createCsharpTargetPack } from "../../../dist/descriptor/csharp-target-pack.js";
+import { materializeCsharpOutputPlan } from "../../../dist/backend/emission/project.js";
+import { createTsonicPlugin } from "@tsonic/target-csharp";
+import { compileReflectedSource, selectedPaths } from "../../helpers/native-source-package.mjs";
 import { printCsharpProjectFile } from "../../../dist/print/project/csharp-project.js";
-import { createDotnetToolchain } from "../../../dist/toolchain/dotnet-toolchain.js";
 import {
   createCsharpTargetConfiguration,
   validateCsharpTargetOptions,
@@ -17,7 +17,6 @@ import {
 } from "../../../dist/analysis/project/index.js";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const tsonicLangRoot = dirname(repoRoot);
 const fixtureProjectRoot = join(repoRoot, ".temp", "project-artifacts-installed-runtime");
 mkdirSync(fixtureProjectRoot, { recursive: true });
 writeFileSync(join(fixtureProjectRoot, "global.json"), readFileSync(join(repoRoot, "global.json")));
@@ -77,6 +76,7 @@ test("user-owned project mode plans source-only output and never emits a generat
 
   const artifacts = materializeCsharpOutputPlan({
     project,
+    runtimeArtifacts: [],
     sources: [{
       path: "src/Index.cs",
       unit: { kind: "CompilationUnit", usings: [], members: [] },
@@ -117,11 +117,15 @@ test("project artifact emits NativeAOT only as an explicit C# target project pro
 });
 
 test("project artifact keeps language syntax and memory-safety rules independent", () => {
+  const stable = printCsharpProjectFile(planCsharpProjectFile(fakeInput({})));
+  assert.match(stable, /<TargetFramework>net11\.0<\/TargetFramework>/u);
+  assert.match(stable, /<LangVersion>15\.0<\/LangVersion>/u);
+  assert.doesNotMatch(stable, /<Features>|<LangVersion>preview/u);
   const syntaxOnly = printCsharpProjectFile(planCsharpProjectFile(fakeInput({
-    languageDialect: "csharp15-preview",
+    languageDialect: "preview",
   })));
   const updatedRules = printCsharpProjectFile(planCsharpProjectFile(fakeInput({
-    languageDialect: "csharp15-preview",
+    languageDialect: "preview",
     memorySafetyRules: "preview",
   })));
 
@@ -134,14 +138,18 @@ test("project artifact keeps language syntax and memory-safety rules independent
   );
   assert.throws(() => planCsharpProjectFile(fakeInput({
     memorySafetyRules: "preview",
-  })), /requires languageDialect='csharp15-preview'/u);
+  })), /requires languageDialect='preview'/u);
   assert.throws(() => planCsharpProjectFile(fakeInput({
-    languageDialect: "csharp15-preview",
+    languageDialect: "preview",
     memorySafetyRules: "latest",
   })), /memorySafetyRules/u);
 });
 
 test("C# target options reject retired compatibility controls", () => {
+  for (const languageDialect of ["csharp14", "csharp15-preview"]) {
+    assert.throws(() => validateCsharpTargetOptions({ id: "csharp", options: { languageDialect } }), /languageDialect/u);
+  }
+  assert.throws(() => validateCsharpTargetOptions({ id: "csharp", options: { memorySafetyRules: "csharp14" } }), /memorySafetyRules/u);
   assert.throws(
     () => validateCsharpTargetOptions({
       id: "csharp",
@@ -154,7 +162,7 @@ test("C# target options reject retired compatibility controls", () => {
       id: "csharp",
       options: { memorySafetyRules: "legacy" },
     }),
-    /must be either 'csharp14' or 'preview'/u,
+    /must be either 'csharp15' or 'preview'/u,
   );
 });
 
@@ -253,40 +261,28 @@ test("project artifact includes runtime references only from selected target or 
   assert.match(withRuntimeReferences, /<Reference Include="Example\.Assembly" HintPath="\.\.\/lib\/Example\.Assembly\.dll" \/>/);
 });
 
-test("the JS surface alone contributes its canonical runtime source project", () => {
-  const targetPack = createCsharpTargetPack();
-  const jsSurface = targetPack.surfaces.find((surface) => surface.id === "js");
-
-  assert.ok(targetPack.provider);
-  assert.ok(jsSurface);
-
-  const references = targetRuntimeReferences(targetPack, []);
-  const referencesWithJsSurface = targetRuntimeReferences(targetPack, ["js"]);
-
-  assert.equal(references.filter((reference) => reference.kind === "csharp-source-project" && reference.include.endsWith("/Tsonic.CSharp.Js.csproj")).length, 0);
-  assert.equal(referencesWithJsSurface.filter((reference) => reference.kind === "csharp-source-project" && reference.include.endsWith("/Tsonic.CSharp.Js.csproj")).length, 1);
-  assert.equal(references.filter((reference) => reference.kind === "csharp-source-project" && reference.include.endsWith("/Tsonic.CSharp.Runtime.csproj")).length, 1);
-  assert.equal(new Set(referencesWithJsSurface.filter((reference) => reference.kind === "csharp-source-project" && reference.include.endsWith("/Tsonic.CSharp.Runtime.csproj")).map(reference => reference.include)).size, 1);
-});
-
-test("dotnet toolchain reports deterministic source-to-source artifacts without publishing", () => {
-  const toolchain = createDotnetToolchain({});
-  const result = toolchain.prepare({
-    artifactsRoot: "out",
-    project: { targets: [] },
-    target: { id: "csharp", options: { publishAot: true, outputType: "Exe" } },
-    compileOutput: {
-      artifacts: [
-        { kind: "project", path: "App.csproj", text: "<Project />" },
-        { kind: "source", path: "Program.cs", language: "csharp", text: "namespace App {}" },
-      ],
-    },
-  });
-
-  assert.deepEqual(result, {
-    diagnostics: [],
-    producedArtifacts: ["App.csproj", "Program.cs"],
-  });
+test("the JS surface adds its runtime exactly once; emission returns paths without publishing", async () => {
+  const plugin = createTsonicPlugin();
+  assert.equal(plugin.provider.id, "csharp-provider");
+  assert.deepEqual(plugin.surfaces.map(surface => surface.id), ["js"]);
+  const outputPath = join(fixtureProjectRoot, "unpublished-runtime");
+  for (const library of ["native", "es5"]) {
+    const result = await compileReflectedSource("export function value():boolean {return true;}", ["value"],
+      (program, options, session) => session.handoff(program, options), [], {
+        library, paths: { ...selectedPaths, targetOutputRoot: outputPath },
+      });
+    assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+    const { artifacts } = result.value;
+    assert.equal(new Set(artifacts.map(artifact => artifact.path)).size, artifacts.length);
+    const project = artifacts.find(artifact => artifact.kind === "project" && !artifact.path.includes("/"));
+    assert.ok(project);
+    for (const [suffix, count] of [["Runtime", 1], ["Js", library === "native" ? 0 : 1]]) {
+      const references = artifacts.filter(row => row.kind === "project" && row.path.endsWith(`/Tsonic.CSharp.${suffix}.csproj`));
+      assert.equal(references.length, count);
+      for (const reference of references) assert.equal(project.text.split(`<ProjectReference Include="${reference.path}"`).length, 2);
+    }
+    assert.equal(existsSync(outputPath), false);
+  }
 });
 
 function fakeInput(options = {}, runtimeReferences = []) {
@@ -308,7 +304,7 @@ function fakeInput(options = {}, runtimeReferences = []) {
     throw new Error(project.diagnostics.map((diagnostic) =>
       diagnostic.message).join("\n"));
   }
-  return { program: { configuration, project: project.value }, host: { paths } };
+  return { configuration, project: project.value };
 }
 
 function ensureUserProjectFile(relativePath) {
@@ -320,59 +316,4 @@ function ensureUserProjectFile(relativePath) {
 
 function assertUserProjectConfigurationError(options, messagePattern) {
   assert.throws(() => fakeInput(options), messagePattern);
-}
-
-function fakeCompositionContext(selectedSurfaceIds) {
-  ensureInstalledRuntimeFixtureProject();
-  return {
-    project: { targets: [] },
-    projectDirectory: fixtureProjectRoot,
-    target: { id: "csharp", options: {} },
-    selectedCapabilityIds: [],
-    selectedSurfaceIds,
-    paths: {
-      projectFilePath: join(fixtureProjectRoot, "tsonic.json"),
-      projectRoot: fixtureProjectRoot,
-      outputRoot: join(fixtureProjectRoot, "out"),
-      targetOutputRoot: join(fixtureProjectRoot, "out/csharp"),
-      cacheRoot: join(fixtureProjectRoot, ".tsonic/cache"),
-    },
-  };
-}
-
-function targetRuntimeReferences(targetPack, selectedSurfaceIds) {
-  const context = {
-    ...fakeCompositionContext(selectedSurfaceIds),
-    capabilities: [],
-  };
-  const session = targetPack.createCompilationSession(context);
-  try {
-    session.sourceProfileContributions();
-    session.sourceCompilerContributions();
-    const references = [...(session.runtimeContributions().references ?? [])];
-    for (const surface of targetPack.surfaces.filter((candidate) =>
-      selectedSurfaceIds.includes(candidate.id))) {
-      references.push(...(surface.runtimeContributions(context).references ?? []));
-    }
-    return references;
-  } finally {
-    session.close();
-  }
-}
-
-function ensureInstalledRuntimeFixtureProject() {
-  mkdirSync(join(fixtureProjectRoot, "node_modules", "@tsonic"), { recursive: true });
-  linkInstalledRuntimePackage("@tsonic/csharp-runtime", join(tsonicLangRoot, "csharp-runtime"));
-  linkInstalledRuntimePackage("@tsonic/csharp-js", join(tsonicLangRoot, "csharp-js"));
-}
-
-function linkInstalledRuntimePackage(packageName, packageRoot) {
-  const linkPath = join(fixtureProjectRoot, "node_modules", ...packageName.split("/"));
-  try {
-    symlinkSync(packageRoot, linkPath, "dir");
-  } catch (error) {
-    if (error?.code !== "EEXIST") {
-      throw error;
-    }
-  }
 }

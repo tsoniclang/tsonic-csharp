@@ -4,7 +4,7 @@ import { TstsSourceProviderContractVersion } from "@tsonic/tsts";
 import {
   createCsharpProviderPackage,
   csharpProviderPolicyContribution,
-} from "../../../dist/public/provider.js";
+} from "@tsonic/target-csharp/provider";
 
 const providerIdentity = {
   id: "fixture.measurements",
@@ -45,7 +45,7 @@ function definition() {
   };
 }
 
-function extension(plugin, selectedSurfaceIds = []) {
+function registeredProvider(plugin, selectedSurfaceIds = []) {
   const contributions = plugin.sourceCompilerContributions({
     project: { entryPoint: "index.ts", rootDir: ".", targets: [] },
     projectDirectory: process.cwd(),
@@ -54,15 +54,9 @@ function extension(plugin, selectedSurfaceIds = []) {
     selectedSurfaceIds,
     capability: plugin,
   });
-  assert.equal(contributions.extensions.length, 1);
-  return contributions.extensions[0];
-}
-
-function registeredProvider(sourceExtension) {
-  const providers = [];
-  sourceExtension.initialize({ registerSourceDeclarationProvider: (provider) => providers.push(provider) });
-  assert.equal(providers.length, 1);
-  return providers[0];
+  assert.equal(contributions.extensions, undefined);
+  assert.equal(contributions.declarationProviders.length, 1);
+  return contributions.declarationProviders[0];
 }
 
 function declarationModel(provider, specifier) {
@@ -72,6 +66,23 @@ function declarationModel(provider, specifier) {
   assert.equal(model.moduleSpecifier, specifier);
   return model;
 }
+
+test("package ownership uses disjoint roots without changing exact declaration aliases", () => {
+  const input = definition();
+  const alias = moduleSpecifier => ({ moduleSpecifier, canonicalModuleSpecifier: "measurements/core" });
+  input.moduleSpecifiers.unshift(alias("measure/start"), alias("node:child"));
+  input.moduleSpecifiers.push(alias("measure-tools"), alias("node:"), alias("lib/"), alias("lib/data"));
+  const plugin = createCsharpProviderPackage(input);
+  assert.deepEqual(plugin.moduleOwnership.map(row => row.specifierPrefix),
+    ["measurements/core", "measure", "measure-tools", "node:", "lib/"]);
+  assert.equal(plugin.moduleOwnership[1].message, "Install measurement support.");
+  const provider = registeredProvider(plugin);
+  for (const { moduleSpecifier } of input.moduleSpecifiers) {
+    assert.equal(provider.ownsModule(moduleSpecifier, {}).kind, "owned");
+    assert.equal(provider.resolveModule(moduleSpecifier, {}).providerModuleId, "core-model-v3");
+  }
+  assert.equal(provider.ownsModule("measure/private", {}).kind, "unowned");
+});
 
 test("C# package SDK composes a non-Node complete provider without materializing declarations", () => {
   const input = definition();
@@ -96,9 +107,7 @@ test("C# package SDK composes a non-Node complete provider without materializing
     specifierPrefix: entry.moduleSpecifier,
     ...(entry.message === undefined ? {} : { message: entry.message }),
   })));
-  const sourceExtension = extension(plugin, ["measurement-units"]);
-  assert.deepEqual(sourceExtension.identity, { id: providerIdentity.id, version: providerIdentity.version });
-  const provider = registeredProvider(sourceExtension);
+  const provider = registeredProvider(plugin, ["measurement-units"]);
   assert.deepEqual(provider.identity, providerIdentity);
   assert.equal(provider.declarationMaterialization, "complete");
   assert.deepEqual(provider.ownsModule("measure", {}), { kind: "owned" });
@@ -130,9 +139,8 @@ test("package metadata and surface selection are snapshots, not live definition 
   const plugin = createCsharpProviderPackage(input);
   const targetContributions = plugin.createTargetContributions({ selectedSurfaceIds: [] });
   const surfaces = ["units"];
-  const sourceExtension = extension(plugin, surfaces);
+  const provider = registeredProvider(plugin, surfaces);
   surfaces.splice(0);
-  const provider = registeredProvider(sourceExtension);
   input.id = "changed";
   input.providerIdentity.id = "changed";
   input.providerIdentity.diagnosticRange.start = 1;
@@ -158,7 +166,7 @@ test("package metadata and surface selection are snapshots, not live definition 
   assert.equal(provider.resolveModule("unknown", {}).extensionCode, "MEASUREMENTS_UNOWNED");
   assert.equal(declarationModel(provider, "measure").exports[0].name, "WithUnits");
   assert.equal(declarationModel(provider, "measurements/core").exports[0].name, "WithUnits");
-  const nativeProvider = registeredProvider(extension(plugin));
+  const nativeProvider = registeredProvider(plugin);
   assert.equal(declarationModel(nativeProvider, "measure").exports[0].name, "Native");
   assert.equal(declarationModel(provider, "measure").exports[0].name, "WithUnits");
   assert.equal(capturedSelections.every(Object.isFrozen), true);
@@ -203,7 +211,7 @@ test("alias rebasing preserves exact default, member and signature identities th
   const input = definition();
   const original = nestedDeclaration("measurements/core");
   input.modules[0].getExports = () => [original];
-  const provider = registeredProvider(extension(createCsharpProviderPackage(input)));
+  const provider = registeredProvider(createCsharpProviderPackage(input));
   assert.deepEqual(declarationModel(provider, "measure").exports, [nestedDeclaration("measure")]);
   assert.deepEqual(declarationModel(provider, "measurements/core").exports, [nestedDeclaration("measurements/core")]);
   assert.deepEqual(original, nestedDeclaration("measurements/core"));
@@ -240,7 +248,7 @@ test("package imports are deterministic, de-duplicated and promote only class ex
     heritage: [{ kind: "extends", type: reference("measurements/alpha", "Contract") }],
   }];
   input.modules[0].getExports = () => declarations;
-  const provider = registeredProvider(extension(createCsharpProviderPackage(input)));
+  const provider = registeredProvider(createCsharpProviderPackage(input));
   const imports = declarationModel(provider, "measure").imports;
   assert.deepEqual(imports, [
     { moduleSpecifier: "measurements/alpha", namedImports: [
@@ -280,7 +288,7 @@ test("policy, rejections, execution driver and runtime data are retained per sel
   policy.relations[0].source.exportId = "changed";
   policy.rejections[0].diagnostic.message = "changed";
   policy.binaryExecutionDriver.runMethodName = "changed";
-  const provider = registeredProvider(extension(plugin));
+  const provider = registeredProvider(plugin);
   declarationModel(provider, "measure");
   declarationModel(provider, "measurements/core");
   assert.equal(plugin.createTargetContributions({ selectedSurfaceIds: [] })[0], contributions[0]);
@@ -294,7 +302,7 @@ test("policy, rejections, execution driver and runtime data are retained per sel
 test("unowned prefixes and forged module identities preserve package diagnostics without invoking exports", () => {
   const input = definition();
   input.modules[0].getExports = () => { throw new Error("invalid query reached exports"); };
-  const provider = registeredProvider(extension(createCsharpProviderPackage(input)));
+  const provider = registeredProvider(createCsharpProviderPackage(input));
   for (const specifier of ["measure/child", "measurements/core-extra", "node:fs", "unknown"]) {
     assert.deepEqual(provider.ownsModule(specifier, {}), { kind: "unowned" });
     assert.deepEqual(provider.resolveModule(specifier, {}), input.moduleDiagnostic("unowned", specifier));

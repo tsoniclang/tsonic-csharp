@@ -44,7 +44,8 @@ export function printTypeParameterConstraintSuffix(
 
 export function printCsharpArgument(argument: CsharpArgument, context: CsharpPrintContext): string {
   const expression = context.printExpression(argument.expression);
-  return argument.passing === undefined ? expression : `${argument.passing} ${expression}`;
+  const name = argument.name === undefined ? "" : `${argument.name}: `;
+  return `${name}${argument.passing === undefined ? expression : `${argument.passing} ${expression}`}`;
 }
 
 export function printCsharpParameter(parameter: CsharpParameter, context: CsharpPrintContext): string {

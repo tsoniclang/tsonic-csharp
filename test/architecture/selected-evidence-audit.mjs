@@ -2,10 +2,6 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { maskNonCode } from "./source-code-mask.mjs";
 
-export const selectedEvidenceClassifications = Object.freeze([
-  "shared-source-semantics-query",
-]);
-
 const sourceQueryRules = Object.freeze([
   { id: "source-query.getResolvedSignature", pattern: /\bgetResolvedSignature\s*\(/gu },
   { id: "source-query.getResolvedSymbol", pattern: /\bgetResolvedSymbol\s*\(/gu },
@@ -37,7 +33,7 @@ export const selectedEvidenceForbiddenRules = Object.freeze([
   { id: "local-method-type-argument-reconstruction", pattern: /\b(?:getSourceCallTypeParameterSubstitutions|addInferredTargetTypeParameterSubstitutions)\b/gu },
   { id: "source-marker-name-reconstruction", pattern: /\b(?:attributeBuilderChainMethods|isAttributeSelectorCallbackExpression|isAttributeBuilderExpression)\b/gu },
   { id: "target-operation-lifecycle", pattern: /\b(?:registerTargetSemanticProvider|TargetSemanticProvider|TargetOperationFact|SelectedTargetSignatureFact|deferObservation|recordCsharpCheckedOperationFactsBeforeFinalization)\b/gu },
-  { id: "target-operation-fact", pattern: /\b(?:csharpRuntimeCarrierFactKey|recordCsharpRuntimeCarrierFact|csharpTargetOperationFact|surfaceTargetOperationFact)\b/gu },
+  { id: "target-operation-fact", pattern: /\b(?:targetOperationFactKey|csharpRuntimeCarrierFactKey|recordCsharpRuntimeCarrierFact|csharpTargetOperationFact|surfaceTargetOperationFact)\b/gu },
   { id: "lifecycle-source-walk", pattern: /\bvisitAstReaderNodes\s*\(/gu },
   { id: "provider-signature-id-fallback", pattern: /\bproviderSourceSignatureId\b/gu },
 ]);
@@ -46,27 +42,6 @@ export const selectedEvidenceRiskRules = Object.freeze([
   ...sourceQueryRules,
   ...selectedEvidenceForbiddenRules,
 ]);
-
-export const expectedSharedSourceQuerySites = Object.freeze(new Map());
-
-export function buildSelectedEvidenceAuditRows(repoRoot) {
-  return collectSelectedEvidenceFindings(repoRoot).map((finding) => {
-    const expected = expectedSharedSourceQuerySites.get(
-      findingKey(finding.file, finding.ruleId),
-    );
-    return {
-      ...finding,
-      classification: expected === undefined
-        ? "forbidden-or-unclassified"
-        : "shared-source-semantics-query",
-      purpose: expected?.purpose ?? "Forbidden or unclassified source-semantic reconstruction.",
-      action: expected === undefined
-        ? "Remove or route through the shared source-semantics contract."
-        : "Retain only while the exact shared query remains necessary at this target policy or translation site.",
-      coverage: "selected-evidence audit exact-site and forbidden-pattern gates",
-    };
-  });
-}
 
 export function collectSelectedEvidenceFindings(repoRoot) {
   return sourceFiles(join(repoRoot, "src")).flatMap((filePath) => {
@@ -88,19 +63,6 @@ export function collectSelectedEvidenceFindingsForSource(file, text) {
       enclosingSymbol: enclosingSymbolAt(text, match.index ?? 0),
     }));
   });
-}
-
-export function findingCounts(findings) {
-  const counts = new Map();
-  for (const finding of findings) {
-    const key = findingKey(finding.file, finding.ruleId);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return counts;
-}
-
-function findingKey(file, ruleId) {
-  return `${file}::${ruleId}`;
 }
 
 function sourceFiles(directory) {

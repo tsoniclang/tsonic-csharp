@@ -9,6 +9,8 @@ import type {
 import {
   isCsharpVoidTargetType,
 } from "./identity.js";
+import { csharpCarrierAdmitsSourceAbsence } from "./runtime-carriers.js";
+import { targetTypeRefEquals } from "./equality.js";
 import {
   csharpQualifiedTypeRenderShape,
 } from "./render-shapes.js";
@@ -18,6 +20,11 @@ import {
 import {
   csharpTargetNamedType,
 } from "./factories.js";
+import { csharpNullableTargetType, getCsharpNullableElementTargetType } from "./nullable.js";
+
+export function csharpManagedDelegateName(kind: "System.Action" | "System.Func"): "Action" | "Func" {
+  return kind === "System.Action" ? "Action" : "Func";
+}
 
 export function csharpDelegateTargetType(
   kind: "System.Action" | "System.Func",
@@ -36,7 +43,7 @@ export function csharpDelegateTargetType(
     : `System.Func\`${parameters.length + 1}`;
   const targetType = csharpTargetNamedType(id, typeArguments, {
     kind: "named",
-    name: kind === "System.Action" ? "Action" : "Func",
+    name: csharpManagedDelegateName(kind),
     usingNamespace: ["System"],
   });
   return {
@@ -72,6 +79,8 @@ export function csharpTaskTargetType(resultType: TargetTypeRef): CsharpTaskTarge
     ...(targetType.typeArguments !== undefined ? { typeArguments: targetType.typeArguments } : {}),
     ...(targetType.csharpRender !== undefined ? { csharpRender: targetType.csharpRender } : {}),
     csharpTaskResultType: resultType,
+    ...(!isCsharpVoidTargetType(resultType)
+      ? { csharpBaseType: csharpTaskTargetType(csharpVoidTargetType()) } : {}),
   } satisfies CsharpTaskTargetTypeRef;
 }
 
@@ -81,8 +90,32 @@ export function getCsharpTaskResultTargetType(type: TargetTypeRef | undefined): 
     : undefined;
 }
 
+export function getCsharpAwaitResultTargetType(type: TargetTypeRef | undefined): TargetTypeRef | undefined {
+  const result = getCsharpTaskResultTargetType(type);
+  return result === undefined || isCsharpVoidTargetType(result) || getCsharpNullableElementTargetType(type) === undefined
+    ? result : csharpNullableTargetType(result);
+}
+
+export function csharpVoidReturnCompletion(source: TargetTypeRef | undefined, target: TargetTypeRef | undefined): "void" | "absence" | undefined {
+  if (!isCsharpVoidTargetType(source)) return undefined;
+  if (isCsharpVoidTargetType(target)) return "void";
+  return csharpCarrierAdmitsSourceAbsence(target) ? "absence" : undefined;
+}
+
 export function getCsharpDelegateSignature(type: TargetTypeRef | undefined): CsharpDelegateSignatureShape | undefined {
   return type?.kind === "target-named"
     ? (type as Partial<CsharpDelegateTargetTypeRef>).csharpDelegateSignature
     : undefined;
+}
+
+export function isCsharpSourceDelegateTargetType(type: TargetTypeRef | undefined): boolean {
+  const value = getCsharpNullableElementTargetType(type) ?? type;
+  const signature = getCsharpDelegateSignature(value);
+  if (value === undefined || signature === undefined || signature.returnPassing !== undefined) return false;
+  return targetTypeRefEquals(value, csharpDelegateTargetType(
+    isCsharpVoidTargetType(signature.returnType) ? "System.Action" : "System.Func",
+    signature.parameters,
+    isCsharpVoidTargetType(signature.returnType) ? undefined : signature.returnType,
+    signature,
+  ));
 }

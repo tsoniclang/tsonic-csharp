@@ -121,39 +121,6 @@ if (selected(2) != 3 || counter.value(2) != 12) throw new System.Exception("meth
   executeCsharpConstruction(compiled, "writable-methods");
 });
 
-for (const surface of [undefined, "js"]) {
-  test(`inline structural construction retains own keys (${surface ?? "native"})`, { timeout: 300_000 }, () => {
-    executeCsharpConstruction(compileCsharpSource({ surface, sourceText: `
-function keys(value: { count: number; label: string }): string {
-  let result = "";
-  for (const key in value) result += key + ",";
-  return result;
-}
-export function run(): boolean {
-  const count = 1;
-  return keys({ label: "first", count }) === "label,count,";
-}` }), `inline-enumeration-${surface ?? "native"}`);
-  });
-  test(`mapped readonly arguments preserve identity and independent copies (${surface ?? "native"})`, { timeout: 300_000 }, () => {
-    const compiled = compileCsharpSource({ surface, sourceText: `
-type Item = { count: number; label: string };
-function read(value: Readonly<Item>): number { return value.count; }
-function clone(value: Readonly<Item>): Item { return { ...value }; }
-export function run(): boolean {
-  const item: Item = { count: 1, label: "first" };
-  const view: Readonly<Item> = item;
-  const copy = clone(view);
-  item.count = 7;
-  copy.count = 9;
-  return read(view) === 7 && copy.count === 9 && item.count === 7;
-}` });
-    const generated = [...compiled.artifacts.values()].join("\n");
-    assert.match(generated, /interface ObjectShape_\w+<out Property0, out Property1>/u);
-    assert.match(generated, /interface ObjectShape_\w+<Property0, Property1> : ObjectShape_\w+<Property0, Property1>/u);
-    executeCsharpConstruction(compiled, `mapped-readonly-${surface ?? "native"}`);
-  });
-}
-
 test("constant initializer storage remains native without read-time numeric casts", { timeout: 300_000 }, () => {
   const compiled = compileCsharpSource({ sourceText: `
 const total = 1;

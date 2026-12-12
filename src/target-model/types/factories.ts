@@ -4,7 +4,6 @@ import type {
 import type {
   CsharpTargetNamedTypeRef,
   CsharpTargetTypeRenderShape,
-  CsharpTypeofRuntimeKind,
 } from "./model.js";
 
 export function csharpTargetNamedType(
@@ -14,6 +13,7 @@ export function csharpTargetNamedType(
   metadata: {
     readonly arrayLiteralElementType?: TargetTypeRef;
     readonly arrayLiteralConstructionType?: TargetTypeRef;
+    readonly arrayLiteralBuilder?: CsharpTargetNamedTypeRef["csharpArrayLiteralBuilder"];
     readonly implicitArrayInputElementType?: TargetTypeRef;
     readonly enumerableElementType?: TargetTypeRef;
     readonly arrayLikeElementType?: TargetTypeRef;
@@ -30,7 +30,6 @@ export function csharpTargetNamedType(
     readonly baseType?: TargetTypeRef;
     readonly structuralContract?: true;
     readonly throwable?: true;
-    readonly typeofRuntimeKind?: CsharpTypeofRuntimeKind;
     readonly valueType?: true;
     readonly absorbsNullish?: true;
     readonly jsValueCarrier?: true;
@@ -45,6 +44,7 @@ export function csharpTargetNamedType(
     ...(renderShape !== undefined ? { csharpRender: renderShape } : {}),
     ...(metadata.arrayLiteralElementType !== undefined ? { csharpArrayLiteralElementType: metadata.arrayLiteralElementType } : {}),
     ...(metadata.arrayLiteralConstructionType !== undefined ? { csharpArrayLiteralConstructionType: metadata.arrayLiteralConstructionType } : {}),
+    ...(metadata.arrayLiteralBuilder !== undefined ? { csharpArrayLiteralBuilder: metadata.arrayLiteralBuilder } : {}),
     ...(metadata.implicitArrayInputElementType !== undefined ? { csharpImplicitArrayInputElementType: metadata.implicitArrayInputElementType } : {}),
     ...(metadata.enumerableElementType !== undefined ? { csharpEnumerableElementType: metadata.enumerableElementType } : {}),
     ...(metadata.arrayLikeElementType !== undefined ? { csharpArrayLikeElementType: metadata.arrayLikeElementType } : {}),
@@ -67,9 +67,8 @@ export function csharpTargetNamedType(
     ...(metadata.baseType !== undefined ? { csharpBaseType: metadata.baseType } : {}),
     ...(metadata.structuralContract === true ? { csharpStructuralContract: true as const } : {}),
     ...(metadata.throwable === true ? { csharpThrowable: true } : {}),
-    ...(metadata.typeofRuntimeKind !== undefined ? { csharpTypeofRuntimeKind: metadata.typeofRuntimeKind } : {}),
-    ...(metadata.valueType === true ? { csharpValueType: true } : {}),
-    ...(metadata.absorbsNullish === true ? { csharpAbsorbsNullish: true } : {}),
+    ...(metadata.valueType === true || metadata.specialType === "union" ? { csharpValueType: true } : {}),
+    ...(metadata.absorbsNullish === true || metadata.specialType === "union" ? { csharpAbsorbsNullish: true } : {}),
     ...(metadata.jsValueCarrier === true
       ? { csharpJsValueCarrier: true }
       : {}),

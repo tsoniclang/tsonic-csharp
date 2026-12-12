@@ -7,7 +7,7 @@ export function preserveCsharpAuthoredNames(unit: CsharpCompilationUnit): Csharp
 }
 
 function preserveTypeNames(declaration: CsharpTypeDeclaration): CsharpTypeDeclaration {
-  if (declaration.kind === "EnumDeclaration") return declaration;
+  if (declaration.kind === "EnumDeclaration" || declaration.kind === "UnionDeclaration") return declaration;
   const enclosingNames = new Set(declaration.typeParameters?.map(parameter => identifierName(parameter.name)));
   const preserveMethod = <Method extends CsharpMethodDeclaration | CsharpInterfaceMethodDeclaration>(method: Method): Method => {
     const { shadowsEnclosingTypeParameter, ...rest } = method;

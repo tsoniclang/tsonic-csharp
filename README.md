@@ -29,6 +29,7 @@ contains a complete source file, project configuration, native build, and run.
 | Export | Purpose |
 | --- | --- |
 | `@tsonic/target-csharp` | Target plugin |
+| `@tsonic/target-csharp/source` | C# native declaration files, declaration provider, language semantics, and safety marker identities |
 | `@tsonic/target-csharp/provider` | Generic C# provider-authoring contract |
 | `@tsonic/target-csharp/provider/dotnet` | .NET provider-authoring helpers |
 
@@ -36,6 +37,14 @@ Provider authors calling `createDotnetReflectionTypeDataProvider` directly
 must supply absolute, caller-owned `storage.toolBuildRoot` and
 `storage.cacheRoot` paths. Normal Tsonic projects receive project-owned cache
 paths from the compiler and do not configure these values.
+
+In the selected C# session, `providerReferences.assemblies` and
+`providerReferences.directories` supply reflection metadata for checking
+source. They do not add links to generated projects. To both check against
+and link a DLL in a generated project, use `references.assemblies` with its
+`include` and `hintPath`. Relative paths resolve from the project directory,
+not the generated output directory. In user-owned mode the pack emits source
+without editing the native project.
 
 ## Develop this target pack
 
@@ -48,4 +57,5 @@ npm run build
 npm test
 ```
 
-`npm test` runs the repository through Tsonic's bounded parallel test harness.
+`npm run build` uses the package's pinned native TypeScript compiler and installed declarations.
+`npm test` builds the package and .NET fixtures before running the full C# test bank serially under the Host resource guard.

@@ -1,6 +1,8 @@
 import type {
+  CsharpDelegateSignatureShape,
+  CsharpTargetTypeRenderShape,
   TargetTypeRef,
-} from "../../../policy/types/index.js";
+} from "../../../target-model/types/model.js";
 import type {
   DotnetRenderShape,
   DotnetTypeDeclaration,
@@ -9,15 +11,12 @@ import type {
 import {
   csharpBigIntegerTargetType,
   csharpBooleanTargetType,
-  csharpDelegateTargetType,
-  type CsharpDelegateSignatureShape,
-  csharpNullableValueTargetType,
-  csharpNullableReferenceTargetType,
-  type CsharpTargetTypeRenderShape,
   csharpStringTargetType,
-  csharpTargetNamedType,
   csharpVoidTargetType,
-} from "../../../policy/types/index.js";
+} from "../../../target-model/types/scalar-types.js";
+import { csharpDelegateTargetType } from "../../../target-model/types/delegates.js";
+import { csharpNullableValueTargetType, csharpNullableReferenceTargetType } from "../../../target-model/types/nullable.js";
+import { csharpTargetNamedType } from "../../../target-model/types/factories.js";
 
 export function dotnetTypeRefToTargetTypeRef(type: DotnetTypeRef): TargetTypeRef {
   switch (type.kind) {

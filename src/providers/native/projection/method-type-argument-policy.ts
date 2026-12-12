@@ -1,6 +1,6 @@
 import type {
   CsharpMethodTypeArgumentProjection,
-} from "../../../policy/types/index.js";
+} from "../../../target-model/types/model.js";
 import type {
   DotnetMemberDeclaration,
   DotnetSignatureDeclaration,

@@ -1,5 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { createTestWorkspace } from "../../../../../tsonic/test/scripts/test-workspaces.mjs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { assert, dirname, join, test, fileURLToPath, augmentDotnetModuleWithNativeArray, completeDotnetProviderContext, completeProviderDeclarationRequest, createDotnetProviderTelemetry, createDotnetReflectionTypeDataProvider, createDotnetSourceDeclarationProvider, dotnetNativeArrayCreateMemberId, dotnetNativeArrayIndexerMemberId, dotnetNativeArrayLengthMemberId, dotnetNativeArrayTypeId, dotnetModuleToProviderDeclarationModel, dotnetTypeRefToProviderType, dotnetTypeRefToTargetTypeRef, validateDotnetProviderDeclarationModelContract, dotnetExportToTargetBinding, tryDotnetTypeRefToProviderType, buildDotnetFixture, repoRoot, testAssemblyId, testTargetId, namedDotnetTypeRef, methodMember, dotnetTestTypeMetadataName, sourcePrimitiveTestMetadataName, getDotnetDeclaration, getDotnetTargetId, getDotnetBinding, requireDotnetMember, requireProviderDeclarationMember, idEndsWith, findByIdSuffix, stripAssemblyQualifiers, collectProviderRefs, assertProviderDeclarationRefsFullyQualified, unsupportedMembersByMetadataName, constructorSignature, methodSignature, parameterFacts, stripTargetPayload, typeFact, omitLocalName, buildAttributeFixture, buildConstructorFixture, buildUnsupportedEventFixture, buildUnsupportedMemberFixture, buildConstraintFixture, buildConversionFixture, buildSignatureIdentityFixture } from "../../../fixtures/dotnet-provider/dotnet-provider.helpers.mjs";
 
 import { getCompleteDotnetModule } from "../../../fixtures/dotnet-provider/dotnet-provider.helpers.mjs";
@@ -8,7 +7,9 @@ import {
 } from "../../../helpers/dotnet-reflection-provider.mjs";
 
 test(".NET reflection provider reloads requested export slices from persistent cache without rerunning reflection", () => {
-  const cacheRoot = createTestWorkspace(join(repoRoot, ".temp/provider-cache/dotnet-reflection-test-slices"), "cache-");
+  const parent = join(repoRoot, ".temp/provider-cache/dotnet-reflection-test-slices");
+  mkdirSync(parent, { recursive: true });
+  const cacheRoot = mkdtempSync(join(parent, "cache-"));
   const populateTelemetry = createDotnetProviderTelemetry();
   const populateProvider = createDotnetReflectionTypeDataProvider({
     storage: dotnetReflectionProviderStorage({ cacheRoot }),
@@ -83,7 +84,7 @@ test(".NET reflection provider target-binding cache preserves member-complete bi
   const binding = provider.findTargetBindingByMetadataName("System.Exception");
   assert.ok(binding);
   assert.equal(
-    binding.members?.some((member) => member.id === `${binding.id}..ctor(System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e::System.String)`),
+    binding.members?.some((member) => member.id === `${binding.id}..ctor(System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e::System.String)`),
     true,
   );
   assert.equal(

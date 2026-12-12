@@ -1,9 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  csharpTypeFromTargetTypeRef,
-} from "../../../dist/backend/planner/types/target-types.js";
-import { renderObjectShapeMembers } from "../../../dist/backend/planner/objects/declarations.js";
+import { csharpTypeFromTargetTypeRef } from "../../../dist/backend/planner/types/target-type-rendering.js";
+import { dotnetTypeRefToTargetTypeRef } from "../../../dist/providers/native/projection/type-ref.js";
+import { targetTypeRefEquals } from "../../../dist/target-model/types/equality.js";
 import {
   printCsharpCompilationUnit,
   printCsharpExpression,
@@ -11,20 +10,23 @@ import {
   printCsharpType,
 } from "../../../dist/print/source/index.js";
 import {
-  finalizeCsharpCompilationUnit,
-} from "../../../dist/backend/planner/program/compilation-unit.js";
-import {
   applyCsharpObjectShapeDisplayNames,
   selectCsharpObjectShapeDisplayNames,
 } from "../../../dist/backend/target-ast/normalization/object-shape-names.js";
-import {
-  csharpDelegateTargetType,
-  csharpPropertySourceMemberKey,
-  csharpTargetTypeFromBinding,
-  targetTypeRefEquals,
-} from "../../../dist/policy/types/index.js";
-
-const unbackedObjectStorage = Object.freeze({ nativeField: () => undefined });
+test("generated native expressions retain precedence and exact association at printing", () => {
+  const name = value => ({ kind: "IdentifierName", name: value });
+  const binary = (left, operator, right) => ({ kind: "BinaryExpression", left, operatorToken: { kind: operator }, right });
+  const conditional = { kind: "ConditionalExpression", condition: name("ready"), whenTrue: name("first"), whenFalse: name("second") };
+  assert.equal(printCsharpExpression(binary(conditional, "EqualsEqualsToken", name("value"))), "(ready ? first : second) == value");
+  assert.equal(printCsharpExpression(binary(name("value"), "EqualsEqualsToken", conditional)), "value == (ready ? first : second)");
+  assert.equal(printCsharpExpression({ kind: "NullPatternExpression", expression: conditional, negated: false }), "(ready ? first : second) is null");
+  assert.equal(printCsharpExpression(binary(binary(name("left"), "PlusToken", name("middle")), "AsteriskToken", name("right"))), "(left + middle) * right");
+  assert.equal(printCsharpExpression(binary(name("left"), "MinusToken", binary(name("middle"), "MinusToken", name("right")))), "left - (middle - right)");
+  assert.equal(printCsharpExpression(binary(name("left"), "PlusToken", binary(name("middle"), "PlusToken", name("right")))), "left + (middle + right)");
+  assert.equal(printCsharpExpression(binary(binary(name("left"), "QuestionQuestionToken", name("middle")), "QuestionQuestionToken", name("right"))), "(left ?? middle) ?? right");
+  assert.equal(printCsharpExpression(binary(name("left"), "QuestionQuestionToken", binary(name("middle"), "QuestionQuestionToken", name("right")))), "left ?? middle ?? right");
+  assert.equal(printCsharpExpression({ ...conditional, condition: conditional }), "(ready ? first : second) ? first : second");
+});
 
 test("null-forgiving expressions retain precedence and compose with member reads", () => {
   const assertion = operand => ({ kind: "PostfixUnaryExpression", operand, operatorToken: { kind: "ExclamationToken" } });
@@ -99,6 +101,7 @@ test("casts retain the complete lower-precedence operand inside checked expressi
     right: { kind: "IntegerLiteralExpression", digits: "8", suffix: "L" } };
   const cast = { kind: "CastExpression", type: { kind: "PredefinedType", name: "int" }, expression: operand };
   assert.equal(printCsharpExpression({ kind: "CheckedExpression", expression: cast }), "checked((int)(size - 8L))");
+  assert.equal(printCsharpExpression({ kind: "UncheckedExpression", expression: cast }), "unchecked((int)(size - 8L))");
   assert.equal(printCsharpExpression({ ...cast, expression: {
     kind: "ConditionalExpression", condition: { kind: "IdentifierName", name: "ready" },
     whenTrue: operand, whenFalse: { kind: "LiteralExpression", value: 0 },
@@ -107,6 +110,24 @@ test("casts retain the complete lower-precedence operand inside checked expressi
     kind: "AssignmentExpression", operatorToken: { kind: "EqualsToken" },
     left: { kind: "IdentifierName", name: "offset" }, right: operand,
   } }), "(int)(offset = size - 8L)");
+});
+
+test("numeric tokens retain floating values beyond the native integer literal range", () => {
+  for (const kind of ["LiteralExpression", "NumericLiteralExpression"]) {
+    for (const [value, expected] of [
+      [18446744073709551616, "18446744073709552000D"],
+      [-18446744073709551616, "-18446744073709552000D"],
+      [1e20, "100000000000000000000D"],
+      [1e21, "1e+21"],
+      [42, "42"],
+      [1.5, "1.5"],
+      [-0, "-0D"],
+    ]) assert.equal(printCsharpExpression({ kind, value }), expected);
+    for (const value of [NaN, Infinity, -Infinity]) {
+      assert.throws(() => printCsharpExpression({ kind, value }), /finite values/u);
+    }
+  }
+  assert.equal(printCsharpExpression({ kind: "NumericLiteralExpression", value: 1e20, suffix: "M" }), "100000000000000000000M");
 });
 
 test("printer preserves exact 64-bit integer literal digits", () => {
@@ -125,161 +146,6 @@ test("printer preserves exact 64-bit integer literal digits", () => {
       suffix: "L",
     }),
     /integer literal digits must be canonical unsigned decimal text/u,
-  );
-});
-
-test("compilation-unit normalization selects exact readable multiline strings", () => {
-  const value = 'first """ line\n  ${value} 😀\n';
-  const finalized = finalizeCsharpCompilationUnit({
-    kind: "CompilationUnit",
-    usings: [],
-    members: [{
-      kind: "ClassDeclaration",
-      name: "Strings",
-      modifiers: ["public", "static"],
-      members: [{
-        kind: "MethodDeclaration",
-        name: "read",
-        modifiers: ["public", "static"],
-        returnType: { kind: "PredefinedType", name: "string" },
-        parameters: [],
-        body: {
-          kind: "Block",
-          statements: [{
-            kind: "ReturnStatement",
-            expression: { kind: "LiteralExpression", value },
-          }],
-        },
-      }],
-    }],
-  }, "csharp14");
-  const source = printCsharpCompilationUnit(finalized.unit);
-  assert.match(source, /return """"\n        first """ line\n          \$\{value\} 😀\n\n        """";/u);
-  assert.doesNotMatch(source, /\\n/u);
-
-  const escaped = finalizeCsharpCompilationUnit({
-    kind: "CompilationUnit",
-    usings: [],
-    members: [{
-      kind: "ClassDeclaration",
-      name: "Strings",
-      modifiers: ["public"],
-      members: [{
-        kind: "FieldDeclaration",
-        name: "windows",
-        modifiers: ["public"],
-        type: { kind: "PredefinedType", name: "string" },
-        initializer: { kind: "LiteralExpression", value: "left\r\nright" },
-      }],
-    }],
-  }, "csharp14");
-  assert.match(
-    printCsharpCompilationUnit(escaped.unit),
-    /"left\\r\\nright"/u,
-  );
-
-  const shortNewline = finalizeCsharpCompilationUnit({
-    kind: "CompilationUnit",
-    usings: [],
-    members: [{
-      kind: "ClassDeclaration",
-      name: "ShortNewline",
-      modifiers: ["public"],
-      members: [{
-        kind: "FieldDeclaration",
-        name: "value",
-        modifiers: ["public"],
-        type: { kind: "PredefinedType", name: "string" },
-        initializer: { kind: "LiteralExpression", value: "\n" },
-      }],
-    }],
-  }, "csharp14");
-  assert.match(
-    printCsharpCompilationUnit(shortNewline.unit),
-    /"\\n"/u,
-  );
-});
-
-test("compilation-unit normalization retains only exact required using directives", () => {
-  const qualifiedOnly = finalizeCsharpCompilationUnit({
-    kind: "CompilationUnit",
-    usings: [{ kind: "UsingDirective", namespace: "System" }],
-    members: [{
-      kind: "ClassDeclaration",
-      name: "QualifiedOnly",
-      modifiers: ["public"],
-      members: [{
-        kind: "FieldDeclaration",
-        name: "value",
-        modifiers: ["public"],
-        type: {
-          kind: "QualifiedName",
-          left: { kind: "IdentifierName", name: "System" },
-          name: "String",
-        },
-      }],
-    }],
-  }, "csharp14");
-  assert.equal(qualifiedOnly.unit.usings.length, 0);
-
-  const required = finalizeCsharpCompilationUnit({
-    kind: "CompilationUnit",
-    usings: [],
-    members: [{
-      kind: "ClassDeclaration",
-      name: "Delegates",
-      modifiers: ["public"],
-      members: [{
-        kind: "FieldDeclaration",
-        name: "callback",
-        modifiers: ["public"],
-        type: {
-          kind: "IdentifierName",
-          name: "Func",
-          requiredUsingNamespace: "System",
-          typeArguments: [{ kind: "PredefinedType", name: "int" }],
-        },
-      }],
-    }],
-  }, "csharp14");
-  assert.deepEqual(required.unit.usings, [{
-    kind: "UsingDirective",
-    namespace: "System",
-  }]);
-
-  const collision = finalizeCsharpCompilationUnit({
-    kind: "CompilationUnit",
-    usings: [],
-    members: [{
-      kind: "ClassDeclaration",
-      name: "Func",
-      modifiers: ["public"],
-      members: [],
-    }, {
-      kind: "ClassDeclaration",
-      name: "Delegates",
-      modifiers: ["public"],
-      members: [{
-        kind: "FieldDeclaration",
-        name: "callback",
-        modifiers: ["public"],
-        type: {
-          kind: "IdentifierName",
-          name: "Func",
-          requiredUsingNamespace: "System",
-          typeArguments: [{ kind: "PredefinedType", name: "int" }],
-        },
-      }],
-    }],
-  }, "csharp14");
-  assert.deepEqual(collision.unit.usings, []);
-  assert.match(
-    printCsharpCompilationUnit(collision.unit),
-    /global::System\.Func<int> callback/u,
-  );
-  assert.doesNotMatch(
-    printCsharpCompilationUnit(collision.unit),
-    /extern alias global/u,
   );
 });
 
@@ -637,159 +503,71 @@ test("source-global target refs remain source evidence until wrapped by a C# tar
   assert.equal(printCsharpType(rendered), "System.Threading.Tasks.Task<int>");
 });
 
-test("target bindings require explicit C# render shape", () => {
-  assert.equal(csharpTargetTypeFromBinding({
-    id: "Example.Widget",
-    sourceName: "Widget",
-    targetName: "Example.Widget",
-    target: "csharp",
-    kind: "class",
-  }), undefined);
-
-  assert.deepEqual(csharpTargetTypeFromBinding({
-    id: "Example.Widget",
-    sourceName: "Widget",
-    targetName: "Example.Widget",
-    target: "csharp",
-    kind: "class",
-    csharpRender: { kind: "named", namespace: ["Example"], name: "Widget" },
-  }), {
-    kind: "target-named",
-    id: "Example.Widget",
-    csharpRender: { kind: "named", namespace: ["Example"], name: "Widget" },
-  });
+test("native provider types render only the declared CLR shape", () => {
+  const declaration = {
+    kind: "named",
+    targetId: "Fixture, Version=1.0.0.0::Example.Widget",
+    metadataName: "Example.Widget",
+  };
+  const unrendered = dotnetTypeRefToTargetTypeRef(declaration);
+  assert.equal(csharpTypeFromTargetTypeRef(unrendered), undefined);
+  const rendered = csharpTypeFromTargetTypeRef(dotnetTypeRefToTargetTypeRef({
+    ...declaration,
+    renderShape: { kind: "named", namespace: ["Example"], name: "Widget" },
+  }));
+  assert.ok(rendered);
+  assert.equal(printCsharpType(rendered), "Example.Widget");
 });
 
-test("object shape methods require explicit delegate signature metadata", () => {
-  const rawDelegateShape = {
-    targetType: { kind: "target-named", id: "__Shape" },
-    members: [{
-      sourceKey: csharpPropertySourceMemberKey("visit"),
-      sourceName: "visit",
-      targetName: "Visit",
-      memberKind: "method",
-      type: {
-        kind: "target-named",
-        id: "System.Action`1",
-        csharpRender: { kind: "named", namespace: ["System"], name: "Action" },
-        typeArguments: [{ kind: "source-primitive", name: "int32" }],
-      },
-    }],
+test("native delegate signatures come from provider metadata, not the CLR name", () => {
+  const integer = { kind: "source-primitive", name: "int32" };
+  const declaration = {
+    kind: "named",
+    targetId: "System.Private.CoreLib::System.Action`1",
+    metadataName: "System.Action`1",
+    renderShape: { kind: "named", namespace: ["System"], name: "Action", genericArity: 1 },
+    typeArguments: [integer],
   };
-  assert.equal(
-    renderObjectShapeMembers(
-      undefined,
-      rawDelegateShape,
-      false,
-      new Set(),
-      undefined,
-      undefined,
-      unbackedObjectStorage,
-    ),
-    undefined,
-  );
-
-  const metadataBackedShape = {
-    ...rawDelegateShape,
-    members: [{
-      ...rawDelegateShape.members[0],
-      type: csharpDelegateTargetType("System.Action", [{ kind: "source-primitive", name: "int32" }]),
-    }],
-  };
-  const members = renderObjectShapeMembers(
-    undefined,
-    metadataBackedShape,
-    false,
-    new Set(),
-    undefined,
-    undefined,
-    unbackedObjectStorage,
-  );
-  assert.ok(members);
-  assert.equal(members.length, 2);
-  assert.deepEqual(members[0].modifiers, ["public", "required"]);
-  assert.equal(members[1].kind, "MethodDeclaration");
-  assert.equal(members[1].parameters[0].name, "arg0");
-  assert.deepEqual(members[1].parameters[0].type, { kind: "PredefinedType", name: "int" });
-  assert.deepEqual(members[1].returnType, { kind: "PredefinedType", name: "void" });
-  assert.equal(members[1].body.statements[0].kind, "ExpressionStatement");
-
-  const missingReturnFactShape = {
-    ...rawDelegateShape,
-    members: [{
-      ...rawDelegateShape.members[0],
-      type: {
-        ...rawDelegateShape.members[0].type,
-        csharpDelegateSignature: {
-          parameters: [{ kind: "source-primitive", name: "int32" }],
-        },
-      },
-    }],
-  };
-  const diagnostics = [];
-  assert.equal(
-    renderObjectShapeMembers(
-      undefined,
-      missingReturnFactShape,
-      false,
-      new Set(),
-      diagnostics,
-      { Kind: "KindTypeLiteral" },
-      unbackedObjectStorage,
-    ),
-    undefined,
-  );
-  assert.match(diagnostics[0].message, /explicit return facts/);
+  const untyped = dotnetTypeRefToTargetTypeRef(declaration);
+  assert.equal(untyped.csharpDelegateSignature, undefined);
+  const typed = dotnetTypeRefToTargetTypeRef({
+    ...declaration,
+    sourceShape: {
+      kind: "function",
+      id: "Fixture::Invoke",
+      parameters: [{ name: "value", type: integer, passingMode: "by-value" }],
+      returnType: { kind: "void" },
+    },
+  });
+  assert.deepEqual(typed.csharpDelegateSignature.parameters, [integer]);
+  const returned = csharpTypeFromTargetTypeRef(typed.csharpDelegateSignature.returnType);
+  assert.ok(returned);
+  assert.equal(printCsharpType(returned), "void");
+  const rendered = csharpTypeFromTargetTypeRef(typed);
+  assert.ok(rendered);
+  assert.equal(printCsharpType(rendered), "System.Action<int>");
 });
 
-test("object shape declarations enforce required members while leaving optional members optional", () => {
-  const shape = {
-    targetType: { kind: "target-named", id: "__Shape" },
+test("printer retains distinct required and nullable member syntax", () => {
+  const text = { kind: "PredefinedType", name: "string" };
+  const optional = { kind: "NullableType", inner: text };
+  const source = printCsharpCompilationUnit({
+    kind: "CompilationUnit",
+    usings: [],
     members: [{
-      sourceKey: csharpPropertySourceMemberKey("requiredValue"),
-      sourceName: "requiredValue",
-      targetName: "requiredValue",
-      memberKind: "property",
-      type: { kind: "target-named", id: "System.String", csharpRender: { kind: "predefined", name: "string" } },
-    }, {
-      sourceKey: csharpPropertySourceMemberKey("optionalValue"),
-      sourceName: "optionalValue",
-      targetName: "optionalValue",
-      memberKind: "property",
-      type: {
-        kind: "target-named",
-        id: "System.String",
-        csharpRender: { kind: "predefined", name: "string" },
-        csharpNullableReference: true,
-      },
-      optional: true,
+      kind: "ClassDeclaration",
+      name: "Selected",
+      modifiers: ["public"],
+      members: [
+        { kind: "FieldDeclaration", name: "requiredField", type: text, modifiers: ["public", "required"] },
+        { kind: "FieldDeclaration", name: "optionalField", type: optional, modifiers: ["public"] },
+        { kind: "PropertyDeclaration", name: "requiredProperty", type: text, modifiers: ["public", "required"], autoGetter: true, autoSetter: true },
+        { kind: "PropertyDeclaration", name: "optionalProperty", type: optional, modifiers: ["public"], autoGetter: true, autoSetter: true },
+      ],
     }],
-  };
-
-  const fields = renderObjectShapeMembers(
-    undefined,
-    shape,
-    false,
-    new Set(),
-    undefined,
-    undefined,
-    unbackedObjectStorage,
-  );
-  assert.deepEqual(Object.fromEntries(fields?.map((member) => [member.name, member.modifiers]) ?? []), {
-    optionalValue: ["public"],
-    requiredValue: ["public", "required"],
   });
-  const properties = renderObjectShapeMembers(
-    undefined,
-    shape,
-    true,
-    new Set(),
-    undefined,
-    undefined,
-    unbackedObjectStorage,
-  );
-  assert.deepEqual(Object.fromEntries(properties?.map((member) => [member.name, member.modifiers]) ?? []), {
-    optionalValue: ["public"],
-    requiredValue: ["public", "required"],
-  });
+  assert.match(source, /public required string requiredField;/u);
+  assert.match(source, /public string\? optionalField;/u);
+  assert.match(source, /public required string requiredProperty\s*\{\s*get;\s*set;\s*\}/u);
+  assert.match(source, /public string\? optionalProperty\s*\{\s*get;\s*set;\s*\}/u);
 });

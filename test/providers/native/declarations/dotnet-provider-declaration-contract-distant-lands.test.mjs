@@ -18,11 +18,11 @@ const moduleSpecifier = "@tsonic/dotnet/System.js";
 function createSystemProvider() {
   const provider = createDotnetReflectionTypeDataProvider({
     disablePersistentCache: true,
-    targetFramework: "net10.0",
+    targetFramework: "net11.0",
   });
   return createDotnetSourceDeclarationProvider({
     provider,
-    targetFramework: "net10.0",
+    targetFramework: "net11.0",
   });
 }
 
@@ -171,11 +171,11 @@ test(".NET declaration contract rejects enum field shape and duplicate source su
 test("concrete properties suppress colliding extension-method projections", () => {
   const reflection = createDotnetReflectionTypeDataProvider({
     disablePersistentCache: true,
-    targetFramework: "net10.0",
+    targetFramework: "net11.0",
   });
   const provider = createDotnetSourceDeclarationProvider({
     provider: reflection,
-    targetFramework: "net10.0",
+    targetFramework: "net11.0",
   });
   const linqModuleSpecifier = "@tsonic/dotnet/System.Linq.js";
   const requestContext = {

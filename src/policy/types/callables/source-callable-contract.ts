@@ -18,6 +18,7 @@ export interface CsharpSourceCallableContract {
   readonly receiverTypeOwner?: Node;
   readonly parameters: readonly CsharpSourceCallableParameterContract[];
   readonly returnType: TargetTypeRef;
+  readonly sourceReturnType?: TargetTypeRef;
 }
 
 export type CsharpSourceCallableArtifactIdentity =
@@ -44,7 +45,7 @@ export function isCsharpSourceCallableArtifactDeclaration(
     return ast.as.AsFunctionExpression(declaration)?.Body !== undefined;
   }
   if (ast.is.IsMethodDeclaration(declaration)) {
-    return ast.as.AsMethodDeclaration(declaration)?.Body !== undefined;
+    return ast.as.AsMethodDeclaration(declaration)?.Body !== undefined || ast.hasModifierKind(declaration, "abstract");
   }
   if (ast.is.IsConstructorDeclaration(declaration)) {
     return ast.as.AsConstructorDeclaration(declaration)?.Body !== undefined;

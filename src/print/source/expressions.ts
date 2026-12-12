@@ -7,6 +7,7 @@ import type {
   CsharpInterpolatedStringPart,
   CsharpLambdaParameter,
   CsharpObjectInitializerAssignment,
+  CsharpPattern,
   CsharpPostfixUnaryOperatorToken,
   CsharpPrefixUnaryOperatorToken,
   CsharpTypeNode,
@@ -22,6 +23,7 @@ import {
   printNumericLiteral,
 } from "./format.js";
 import { isCsharpTypeSyntax } from "./types.js";
+import { csharpExpressionPrecedence } from "./precedence.js";
 
 export function printCsharpExpression(
   expression: CsharpExpression,
@@ -32,11 +34,11 @@ export function printCsharpExpression(
   }
   switch (expression.kind) {
     case "LiteralExpression":
-      return printLiteral(expression.value, expression.stringStyle);
+      return printLiteral(expression.value);
     case "NumericLiteralExpression":
       return printNumericLiteral(expression.value, expression.suffix);
     case "IntegerLiteralExpression":
-      return printIntegerLiteral(expression.digits, expression.suffix);
+      return printIntegerLiteral(expression);
     case "CharacterLiteralExpression":
       return printCharLiteral(expression.value);
     case "InterpolatedStringExpression":
@@ -54,11 +56,13 @@ export function printCsharpExpression(
     case "InvocationExpression":
       return `${printPostfixOperand(expression.callee, context)}(${expression.arguments.map(context.printArgument).join(", ")})`;
     case "AwaitExpression":
-      return `await ${context.printExpression(expression.expression)}`;
+      return `await ${printPostfixOperand(expression.expression, context)}`;
     case "UnsafeExpression":
       return `unsafe(${context.printExpression(expression.expression)})`;
     case "CheckedExpression":
       return `checked(${context.printExpression(expression.expression)})`;
+    case "UncheckedExpression":
+      return `unchecked(${context.printExpression(expression.expression)})`;
     case "ObjectCreationExpression":
       if (expression.collectionInitializers !== undefined) {
         return printCsharpCollectionInitializer(expression.type, expression.arguments ?? [], expression.collectionInitializers, context);
@@ -72,20 +76,29 @@ export function printCsharpExpression(
         ? `(${context.printType(expression.type)})(${printedExpression})`
         : `(${context.printType(expression.type)})${printedExpression}`;
     }
-    case "BinaryExpression":
-      return `${context.printExpression(expression.left)} ${printCsharpBinaryOperatorToken(expression.operatorToken)} ${context.printExpression(expression.right)}`;
+    case "BinaryExpression": {
+      const precedence = csharpExpressionPrecedence(expression);
+      const rightAssociative = expression.operatorToken.kind === "QuestionQuestionToken";
+      return `${printOperand(expression.left, precedence, rightAssociative, context)} ${printCsharpBinaryOperatorToken(expression.operatorToken)} ${printOperand(expression.right, precedence, !rightAssociative, context)}`;
+    }
     case "AssignmentExpression":
-      return `${context.printExpression(expression.left)} ${printCsharpAssignmentOperatorToken(expression.operatorToken)} ${context.printExpression(expression.right)}`;
+      return `${printOperand(expression.left, 1, true, context)} ${printCsharpAssignmentOperatorToken(expression.operatorToken)} ${context.printExpression(expression.right)}`;
     case "IsPatternExpression":
-      return `${context.printExpression(expression.expression)} is ${expression.negated === true ? "not " : ""}${context.printType(expression.type)}${expression.designation === undefined ? "" : ` ${expression.designation}`}`;
+      return `${printOperand(expression.expression, 10, false, context)} is ${expression.negated === true ? "not " : ""}${context.printType(expression.type)}${expression.designation === undefined ? "" : ` ${expression.designation}`}`;
     case "NullPatternExpression":
-      return `${context.printExpression(expression.expression)} is ${expression.negated ? "not " : ""}null`;
+      return `${printOperand(expression.expression, 10, false, context)} is ${expression.negated ? "not " : ""}null`;
     case "PrefixUnaryExpression":
-      return `${printCsharpPrefixUnaryOperatorToken(expression.operatorToken)}${context.printExpression(expression.operand)}`;
+      return `${printCsharpPrefixUnaryOperatorToken(expression.operatorToken)}${printPostfixOperand(expression.operand, context)}`;
     case "PostfixUnaryExpression":
       return `${printPostfixOperand(expression.operand, context)}${printCsharpPostfixUnaryOperatorToken(expression.operatorToken)}`;
     case "ConditionalExpression":
-      return `${context.printExpression(expression.condition)} ? ${context.printExpression(expression.whenTrue)} : ${context.printExpression(expression.whenFalse)}`;
+      return `${printOperand(expression.condition, 2, true, context)} ? ${context.printExpression(expression.whenTrue)} : ${context.printExpression(expression.whenFalse)}`;
+    case "SwitchExpression":
+      return `(${context.printExpression(expression.expression)}) switch { ${expression.arms.map(arm =>
+        `${printCsharpPattern(arm.pattern, context)}${arm.when === undefined ? "" : ` when ${context.printExpression(arm.when)}`} => ${context.printExpression(arm.expression)}`
+      ).join(", ")} }`;
+    case "ThrowExpression":
+      return `throw ${context.printExpression(expression.expression)}`;
     case "ArrayCreationExpression": {
       if (expression.size !== undefined) {
         return expression.elementType === undefined
@@ -110,18 +123,15 @@ export function printCsharpExpression(
   return failUnsupportedCsharpSyntax(expression, "expression");
 }
 
+function printOperand(expression: CsharpExpression, precedence: number, equal: boolean, context: CsharpPrintContext): string {
+  const printed = context.printExpression(expression);
+  const selected = csharpExpressionPrecedence(expression);
+  return selected < precedence || equal && selected === precedence ? `(${printed})` : printed;
+}
+
 function castOperandRequiresParentheses(expression: CsharpExpression): boolean {
-  switch (expression.kind) {
-    case "BinaryExpression":
-    case "AssignmentExpression":
-    case "ConditionalExpression":
-    case "IsPatternExpression":
-    case "NullPatternExpression":
-    case "LambdaExpression":
-      return true;
-    default:
-      return false;
-  }
+  return csharpExpressionPrecedence(expression) < 14 || expression.kind === "SwitchExpression"
+    || expression.kind === "PrefixUnaryExpression" && (expression.operatorToken.kind === "MinusToken" || expression.operatorToken.kind === "PlusToken");
 }
 
 function printPostfixOperand(
@@ -144,6 +154,7 @@ function postfixOperandRequiresParentheses(
     case "AwaitExpression":
     case "UnsafeExpression":
     case "CheckedExpression":
+    case "UncheckedExpression":
     case "CastExpression":
     case "BinaryExpression":
     case "AssignmentExpression":
@@ -151,6 +162,8 @@ function postfixOperandRequiresParentheses(
     case "NullPatternExpression":
     case "PrefixUnaryExpression":
     case "ConditionalExpression":
+    case "SwitchExpression":
+    case "ThrowExpression":
     case "LambdaExpression":
       return true;
     case "PostfixUnaryExpression":
@@ -173,6 +186,17 @@ function postfixOperandRequiresParentheses(
     case "DefaultExpression":
       return false;
   }
+}
+
+function printCsharpPattern(pattern: CsharpPattern, context: CsharpPrintContext): string {
+  switch (pattern.kind) {
+    case "TuplePattern": return `(${pattern.elements.map(item => printCsharpPattern(item, context)).join(", ")})`;
+    case "ConstantPattern": return context.printExpression(pattern.expression);
+    case "DeclarationPattern": return `${context.printType(pattern.type)} ${pattern.designation}`;
+    case "VarPattern": return `var ${pattern.designation}`;
+    case "DiscardPattern": return "_";
+  }
+  return failUnsupportedCsharpSyntax(pattern, "pattern");
 }
 
 function printMemberName(
@@ -265,6 +289,8 @@ function printCsharpAssignmentOperatorToken(token: CsharpAssignmentOperatorToken
 
 function printCsharpPrefixUnaryOperatorToken(token: CsharpPrefixUnaryOperatorToken): string {
   switch (token.kind) {
+    case "AmpersandToken":
+      return "&";
     case "AsteriskToken":
       return "*";
     case "PlusToken":

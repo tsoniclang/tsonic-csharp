@@ -28,7 +28,14 @@ export interface CsharpNamespace {
   readonly members: readonly CsharpTypeDeclaration[];
 }
 
-export type CsharpTypeDeclaration = CsharpClassDeclaration | CsharpStructDeclaration | CsharpInterfaceDeclaration | CsharpEnumDeclaration;
+export type CsharpTypeDeclaration = CsharpClassDeclaration | CsharpStructDeclaration | CsharpInterfaceDeclaration | CsharpEnumDeclaration | CsharpUnionDeclaration;
+
+export interface CsharpUnionDeclaration {
+  readonly kind: "UnionDeclaration";
+  readonly name: string;
+  readonly modifiers: readonly CsharpModifier[];
+  readonly cases: readonly CsharpTypeNode[];
+}
 
 export interface CsharpClassDeclaration {
   readonly kind: "ClassDeclaration";

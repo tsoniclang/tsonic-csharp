@@ -109,7 +109,7 @@ test(".NET explicit type-ref kinds carry special target semantics without metada
 
   const stringType = dotnetTypeRefToTargetTypeRef({ kind: "string" });
   assert.equal(stringType.csharpSpecialType, "string");
-  assert.equal(stringType.csharpTypeofRuntimeKind, "string");
+  assert.deepEqual(stringType.csharpRender, { kind: "predefined", name: "string" });
 
   const nullableType = dotnetTypeRefToTargetTypeRef({ kind: "nullable", elementType: intType });
   assert.equal(nullableType.csharpSpecialType, "nullable");
@@ -346,7 +346,6 @@ test(".NET named target refs do not derive C# special semantics from metadata na
 
   for (const type of namedRefs) {
     assert.equal(type.csharpSpecialType, undefined);
-    assert.equal(type.csharpTypeofRuntimeKind, undefined);
     assert.equal(type.csharpValueType, undefined);
   }
 });
@@ -369,10 +368,8 @@ test(".NET target declarations do not derive C# special semantics from metadata 
   });
 
   assert.equal(stringBinding.csharpType.csharpSpecialType, undefined);
-  assert.equal(stringBinding.csharpType.csharpTypeofRuntimeKind, undefined);
   assert.equal(stringBinding.csharpType.csharpValueType, undefined);
   assert.equal(booleanBinding.csharpType.csharpSpecialType, undefined);
-  assert.equal(booleanBinding.csharpType.csharpTypeofRuntimeKind, undefined);
   assert.equal(booleanBinding.csharpType.csharpValueType, true);
 });
 test(".NET target refs carry provider-proven collection literal element metadata", () => {

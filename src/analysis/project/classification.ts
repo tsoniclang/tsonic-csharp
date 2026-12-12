@@ -1,50 +1,43 @@
 import type {
-  TargetDiagnostic,
-  TargetRuntimeReference,
-  TargetStageResult,
-} from "@tsonic/target-api/artifacts";
-import {
-  rejectedTargetStage,
-  resolvedTargetStage,
-} from "@tsonic/target-api/artifacts";
-import type {
   CsharpTargetConfiguration,
 } from "../../target-model/configuration/model.js";
 import {
-  sanitizeIdentifier,
+  tryCsharpNamespace,
 } from "../../target-model/names/identifiers.js";
-import type {
-  CsharpProjectProperty,
-} from "../../target-model/project/model.js";
+import { csharpAssemblyName, csharpProjectProperties } from "../../target-model/project/settings.js";
 import type {
   CsharpProjectReference,
 } from "../../target-model/project/references.js";
 import type {
   CsharpProjectClassifications,
 } from "./model.js";
-import type { CsharpRuntimeSourceProject } from "../../target-model/project/runtime.js";
+import type { CsharpRuntimeReference, CsharpRuntimeSourceProject } from "../../target-model/project/runtime.js";
 import { classifyCsharpRuntimeSource, validateCsharpRuntimeSources } from "./runtime-sources.js";
 
-const targetOwnedProjectProperties = new Set([
-  "AllowUnsafeBlocks",
-  "Features",
-  "ImplicitUsings",
-  "LangVersion",
-  "Nullable",
-  "OutputType",
-  "PublishAot",
-  "TargetFramework",
-]);
+interface CsharpProjectIssue {
+  readonly code: string;
+  readonly category: "error";
+  readonly source: "tsonic-csharp";
+  readonly message: string;
+  readonly evidence: readonly string[];
+}
+
+type CsharpProjectResult =
+  | { readonly kind: "resolved"; readonly value: CsharpProjectClassifications }
+  | { readonly kind: "rejected"; readonly diagnostics: readonly [CsharpProjectIssue, ...CsharpProjectIssue[]] };
 
 export function analyzeCsharpProject(
   configuration: CsharpTargetConfiguration,
-  runtimeReferences: readonly TargetRuntimeReference[],
-): TargetStageResult<CsharpProjectClassifications> {
-  const diagnostics: TargetDiagnostic[] = [];
-  const assemblyName = csharpAssemblyName(
-    configuration.assemblyName ?? "TsonicGenerated",
-    diagnostics,
-  );
+  runtimeReferences: readonly CsharpRuntimeReference[],
+): CsharpProjectResult {
+  const diagnostics: CsharpProjectIssue[] = [];
+  const requestedAssembly = configuration.assemblyName ?? "TsonicGenerated";
+  const assemblyName = csharpAssemblyName(requestedAssembly);
+  if (assemblyName === undefined) diagnostics.push(projectDiagnostic(
+    "CSHARP_PROJECT_ASSEMBLY_NAME_INVALID",
+    "C# target assemblyName must be a file-safe .NET assembly name.",
+    [`target.project.assemblyName=${requestedAssembly}`],
+  ));
   const namespace = csharpNamespace(
     configuration.namespace ?? "Tsonic.Generated",
     diagnostics,
@@ -86,45 +79,30 @@ export function analyzeCsharpProject(
     [...configuration.references, ...runtimeProjectReferences],
     diagnostics,
   );
-  const properties = csharpProjectProperties(configuration, diagnostics);
-  if (
-    diagnostics.length > 0 ||
-    assemblyName === undefined ||
-    namespace === undefined
-  ) {
-    return rejectedTargetStage(diagnostics);
-  }
-  return resolvedTargetStage(Object.freeze({
+  const properties = csharpProjectProperties(configuration, name => diagnostics.push(projectDiagnostic(
+    "CSHARP_PROJECT_PROPERTY_OWNERSHIP_INVALID",
+    `C# target property '${name}' is target-owned and must use its dedicated target option.`,
+    [`target.project.property=${name}`],
+  )));
+  const [first, ...rest] = diagnostics;
+  if (first !== undefined) return { kind: "rejected", diagnostics: [first, ...rest] };
+  if (assemblyName === undefined || namespace === undefined) throw new Error("An invalid C# project name requires a diagnostic.");
+  return { kind: "resolved", value: Object.freeze({
     assemblyName,
     namespace,
     project: configuration.project,
     properties,
     references,
     runtimeSources,
-  }));
-}
-
-function csharpAssemblyName(
-  value: string,
-  diagnostics: TargetDiagnostic[],
-): string | undefined {
-  if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/u.test(value)) {
-    diagnostics.push(projectDiagnostic(
-      "CSHARP_PROJECT_ASSEMBLY_NAME_INVALID",
-      "C# target assemblyName must be a file-safe .NET assembly name.",
-      [`target.project.assemblyName=${value}`],
-    ));
-    return undefined;
-  }
-  return value;
+  }) };
 }
 
 function csharpNamespace(
   value: string,
-  diagnostics: TargetDiagnostic[],
+  diagnostics: CsharpProjectIssue[],
 ): string | undefined {
-  const segments = value.split(".");
-  if (segments.some((segment) => !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(segment))) {
+  const name = tryCsharpNamespace(value);
+  if (name === undefined) {
     diagnostics.push(projectDiagnostic(
       "CSHARP_PROJECT_NAMESPACE_INVALID",
       "C# target namespace must be a dot-separated C# identifier path.",
@@ -132,61 +110,24 @@ function csharpNamespace(
     ));
     return undefined;
   }
-  return segments.map(sanitizeIdentifier).join(".");
-}
-
-function csharpProjectProperties(
-  configuration: CsharpTargetConfiguration,
-  diagnostics: TargetDiagnostic[],
-): readonly CsharpProjectProperty[] {
-  const properties = new Map<string, string>();
-  properties.set("TargetFramework", configuration.targetFramework);
-  properties.set("Nullable", configuration.nullable === false ? "disable" : "enable");
-  properties.set("ImplicitUsings", configuration.implicitUsings === true ? "enable" : "disable");
-  properties.set(
-    "LangVersion",
-    configuration.languageDialect === "csharp14" ? "14.0" : "preview",
-  );
-  properties.set("OutputType", configuration.outputType);
-  if (configuration.memorySafetyRules === "preview") {
-    properties.set("Features", "updated-memory-safety-rules");
-  }
-  if (configuration.publishAot !== undefined) {
-    properties.set("PublishAot", configuration.publishAot ? "true" : "false");
-  }
-  for (const [name, value] of Object.entries(configuration.properties).sort(
-    ([left], [right]) => left.localeCompare(right, "en"),
-  )) {
-    if (targetOwnedProjectProperties.has(name)) {
-      diagnostics.push(projectDiagnostic(
-        "CSHARP_PROJECT_PROPERTY_OWNERSHIP_INVALID",
-        `C# target property '${name}' is target-owned and must use its dedicated target option.`,
-        [`target.project.property=${name}`],
-      ));
-      continue;
-    }
-    properties.set(name, String(value));
-  }
-  return Object.freeze([...properties.entries()].map(([name, value]) =>
-    Object.freeze({ name, value })));
+  return name;
 }
 
 type RuntimeReferenceResult =
   | { readonly kind: "resolved"; readonly reference: CsharpProjectReference }
-  | { readonly kind: "rejected"; readonly diagnostic: TargetDiagnostic };
+  | { readonly kind: "rejected"; readonly diagnostic: CsharpProjectIssue };
 
 function csharpRuntimeProjectReference(
-  value: unknown,
+  reference: CsharpRuntimeReference | undefined,
   index: number,
 ): RuntimeReferenceResult {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (typeof reference !== "object" || reference === null || Array.isArray(reference)) {
     return rejectedRuntimeReference(
       index,
       "reference must be an object.",
-      value,
+      reference,
     );
   }
-  const reference = value as Partial<TargetRuntimeReference>;
   if (typeof reference.include !== "string" || reference.include.length === 0) {
     return rejectedRuntimeReference(
       index,
@@ -251,7 +192,7 @@ function csharpRuntimeProjectReference(
 }
 
 function referenceShapeIssue(
-  reference: Partial<TargetRuntimeReference>,
+  reference: CsharpRuntimeReference,
   allowedAttributes: readonly string[],
   versionAllowed: boolean,
 ): string | undefined {
@@ -311,7 +252,7 @@ function rejectedRuntimeReference(
 
 function canonicalProjectReferences(
   references: readonly CsharpProjectReference[],
-  diagnostics: TargetDiagnostic[],
+  diagnostics: CsharpProjectIssue[],
 ): readonly CsharpProjectReference[] {
   const byIdentity = new Map<string, CsharpProjectReference>();
   for (const reference of references) {
@@ -363,7 +304,7 @@ function projectDiagnostic(
   code: string,
   message: string,
   evidence: readonly string[],
-): TargetDiagnostic {
+): CsharpProjectIssue {
   return {
     code,
     category: "error",

@@ -9,8 +9,10 @@ export type {
   TargetTypeRef,
 } from "../target-model/types/model.js";
 export { csharpTargetNamedType } from "../target-model/types/factories.js";
+export { csharpReadOnlyListTargetType } from "../target-model/types/collections.js";
 export {
   csharpSourcePrimitiveTargetType,
+  csharpExceptionTargetType,
   csharpStringTargetType,
   csharpVoidTargetType,
 } from "../target-model/types/scalar-types.js";
@@ -28,12 +30,7 @@ export {
 export { csharpJsDateTargetType } from "../policy/types/resolution/surface-types.js";
 export { csharpJsArrayTargetType } from "../policy/types/resolution/surface-types.js";
 export { csharpJsTypedArrayTargetType } from "../policy/types/resolution/surface-types.js";
-export { csharpTsValueTargetType } from "../target-model/types/runtime-carriers.js";
-export {
-  csharpRuntimeUnionTargetType,
-  csharpAbsenceTargetType,
-  combineCsharpTargetUnionMembers,
-} from "../target-model/types/runtime-carriers.js";
+export { csharpTsValueTargetType, csharpAbsenceTargetType } from "../target-model/types/runtime-carriers.js";
 export {
   csharpProviderPolicyContribution,
   csharpProviderPolicyContributionKind,
@@ -64,12 +61,12 @@ export type {
   CsharpProviderValueSourceIdentity,
   CsharpTargetReceiverRelation,
 } from "../providers/relations/index.js";
-export { substituteTargetTypeParameters } from "../policy/types/callables/substitution.js";
+export { substituteTargetTypeParameters } from "../target-model/types/substitution.js";
 export { csharpApplyExternAliasToTargetBinding } from "../policy/types/project/extern-aliases.js";
 export { csharpProviderVersion } from "../target-model/identities/source.js";
 export { createCsharpProviderPackage } from "../providers/packages/package.js";
 export { csharpCoreRuntimeSource, csharpJsRuntimeSource, csharpRuntimeSourceContributions } from "../providers/runtime/source-projects.js";
-export type { CsharpRuntimeProjectSource } from "../target-model/project/runtime.js";
+export type { CsharpRuntimeContributions, CsharpRuntimeProjectSource, CsharpRuntimeReference } from "../target-model/project/runtime.js";
 export type {
   CsharpProviderModuleDefinition,
   CsharpProviderModuleSpecifier,

@@ -7,9 +7,6 @@ import type {
 } from "../../../target-model/types/model.js";
 import type {
   CsharpDelegateSignatureShape,
-  CsharpObjectShapeFact,
-  CsharpObjectShapeMemberFact,
-  CsharpRuntimeUnionTargetTypeRef,
   CsharpTargetAttributeArgument,
   CsharpTargetAttributeFact,
   CsharpTargetAttributeValue,
@@ -83,15 +80,9 @@ export function csharpApplyExternAliasToTargetType(
         args: type.args.map((argument) => csharpApplyExternAliasToTargetType(argument, specifier)),
         result: csharpApplyExternAliasToTargetType(type.result, specifier),
       };
-    case "associated-type":
-      return {
-        ...type,
-        owner: csharpApplyExternAliasToTargetType(type.owner, specifier),
-      };
     case "source-primitive":
     case "type-parameter":
     case "opaque":
-    case "lifetime":
     case "target-specific":
       return type;
   }
@@ -102,8 +93,7 @@ function csharpApplyExternAliasToNamedTargetType(
   specifier: CsharpExternAliasSpecifier,
 ): TargetTypeRef {
   const csharpType = type as CsharpTargetNamedTypeRef &
-    Partial<CsharpTaskTargetTypeRef> &
-    Partial<CsharpRuntimeUnionTargetTypeRef>;
+    Partial<CsharpTaskTargetTypeRef>;
   const mappedDelegateSignature = csharpType.csharpDelegateSignature === undefined
     ? undefined
     : csharpApplyExternAliasToDelegateSignature(csharpType.csharpDelegateSignature, specifier);
@@ -124,10 +114,6 @@ function csharpApplyExternAliasToNamedTargetType(
     ...(csharpType.csharpDenseMutableElementType !== undefined ? { csharpDenseMutableElementType: csharpApplyExternAliasToTargetType(csharpType.csharpDenseMutableElementType, specifier) } : {}),
     ...(mappedDelegateSignature !== undefined ? { csharpDelegateSignature: mappedDelegateSignature } : {}),
     ...(csharpType.csharpTaskResultType !== undefined ? { csharpTaskResultType: csharpApplyExternAliasToTargetType(csharpType.csharpTaskResultType, specifier) } : {}),
-    ...(csharpType.csharpRuntimeUnionArms !== undefined ? { csharpRuntimeUnionArms: csharpType.csharpRuntimeUnionArms.map((arm) => csharpApplyExternAliasToTargetType(arm, specifier)) } : {}),
-    ...(csharpType.csharpRuntimeUnionObjectShapes !== undefined
-      ? { csharpRuntimeUnionObjectShapes: csharpType.csharpRuntimeUnionObjectShapes.map((shape) => shape === undefined ? undefined : csharpApplyExternAliasToObjectShape(shape, specifier)) }
-      : {}),
   };
 }
 
@@ -158,11 +144,8 @@ function csharpApplyExternAliasToConstraint(
   constraint: TargetConstraint,
   specifier: CsharpExternAliasSpecifier,
 ): TargetConstraint {
-  return constraint.kind === "implements" && constraint.typeArguments !== undefined
-    ? {
-        ...constraint,
-        typeArguments: constraint.typeArguments.map((argument) => csharpApplyExternAliasToTargetType(argument, specifier)),
-      }
+  return constraint.kind === "implements"
+    ? { ...constraint, contract: csharpApplyExternAliasToTargetType(constraint.contract, specifier) }
     : constraint;
 }
 
@@ -281,28 +264,6 @@ function csharpApplyExternAliasToDelegateSignature(
     ...(signature.restParameterIndex === undefined
       ? {}
       : { restParameterIndex: signature.restParameterIndex }),
-  };
-}
-
-function csharpApplyExternAliasToObjectShape(
-  shape: CsharpObjectShapeFact,
-  specifier: CsharpExternAliasSpecifier,
-): CsharpObjectShapeFact {
-  return {
-    ...shape,
-    targetType: csharpApplyExternAliasToTargetType(shape.targetType, specifier),
-    members: shape.members.map((member) => csharpApplyExternAliasToObjectShapeMember(member, specifier)),
-    ...(shape.implements !== undefined ? { implements: shape.implements.map((contract) => csharpApplyExternAliasToTargetType(contract, specifier)) } : {}),
-  };
-}
-
-function csharpApplyExternAliasToObjectShapeMember(
-  member: CsharpObjectShapeMemberFact,
-  specifier: CsharpExternAliasSpecifier,
-): CsharpObjectShapeMemberFact {
-  return {
-    ...member,
-    type: csharpApplyExternAliasToTargetType(member.type, specifier),
   };
 }
 

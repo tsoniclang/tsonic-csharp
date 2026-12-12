@@ -3,9 +3,9 @@ import type {
   ProviderExportDeclaration,
   ProviderMemberDeclaration,
   ProviderMemberKey,
-  ProviderPropertyName,
   ProviderSignatureDeclaration,
 } from "@tsonic/tsts";
+import { providerMemberKey } from "../../relations/relation-model.js";
 import type {
   CsharpProviderParameterRelation,
   CsharpProviderBindingTypeArgumentSource,
@@ -15,7 +15,7 @@ import type {
 import type {
   CsharpTargetBindingFact,
   CsharpTargetMember,
-} from "../../../policy/types/index.js";
+} from "../../../target-model/types/model.js";
 import type {
   DotnetTypeDeclaration,
 } from "../model/index.js";
@@ -36,6 +36,7 @@ export interface DotnetTargetMemberProjection {
   readonly targetBinding: CsharpTargetBindingFact;
   readonly targetMember: CsharpTargetMember;
   readonly sourceReceiverParameterIndex?: number;
+  readonly inheritedReceiver?: string;
 }
 
 export interface DotnetTargetFunctionProjection extends DotnetTargetMemberProjection {
@@ -53,6 +54,7 @@ export interface DotnetTargetRelationLookup {
     signatureId: string,
   ): readonly DotnetTargetMemberProjection[];
   getTargetFunctionsForProviderSignature(
+    providerModuleId: string,
     exportId: string,
     signatureId: string,
   ): readonly DotnetTargetFunctionProjection[];
@@ -103,7 +105,7 @@ export function dotnetProviderTargetRelationTemplates(
   lookup: DotnetTargetRelationLookup,
 ): readonly DotnetProviderTargetRelationTemplate[] {
   return Object.freeze(model.exports.flatMap((declaration) =>
-    dotnetProviderExportTargetRelationTemplates(declaration, lookup)));
+    dotnetProviderExportTargetRelationTemplates(model.providerModuleId, declaration, lookup)));
 }
 
 export function dotnetTypeTargetMemberProjections(
@@ -212,12 +214,14 @@ export function dotnetTypeTargetMemberProjections(
 }
 
 function dotnetProviderExportTargetRelationTemplates(
+  providerModuleId: string,
   declaration: ProviderExportDeclaration,
   lookup: DotnetTargetRelationLookup,
 ): readonly DotnetProviderTargetRelationTemplate[] {
   if (declaration.kind === "function") {
     return (declaration.signatures ?? []).flatMap((signature) =>
       lookup.getTargetFunctionsForProviderSignature(
+        providerModuleId,
         declaration.id,
         signature.id,
       ).map((projection) => ({
@@ -474,19 +478,4 @@ function freezeProjectionMap(
   return new Map(
     [...projections].map(([id, candidates]) => [id, Object.freeze(candidates)]),
   );
-}
-
-function providerMemberKey(name: ProviderPropertyName): ProviderMemberKey {
-  if (typeof name === "string") {
-    return { kind: "property-key", name };
-  }
-  switch (name.kind) {
-    case "identifier":
-    case "string-literal":
-      return { kind: "property-key", name: name.text };
-    case "number-literal":
-      return { kind: "property-key", name: String(name.value) };
-    case "well-known-symbol":
-      return name;
-  }
 }

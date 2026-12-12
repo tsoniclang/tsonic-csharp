@@ -1,10 +1,12 @@
 import type {
   CsharpTargetBindingFact,
   TargetBindingFact,
-} from "../../../policy/types/index.js";
+} from "../../../target-model/types/model.js";
 import type {
   DotnetModuleModel,
 } from "../model/index.js";
+import type { ProviderDeclarationModel } from "@tsonic/tsts";
+import type { DotnetInheritedSignature } from "../declarations/context.js";
 import {
   dotnetExportToTargetBinding,
 } from "../model/index.js";
@@ -29,24 +31,31 @@ import type {
 
 export interface DotnetTargetBindingIndex extends DotnetTargetRelationLookup {
   readonly rememberModule: (module: DotnetModuleModel, request: DotnetProviderCacheRequest) => void;
+  readonly rememberInheritedSignatures: (model: ProviderDeclarationModel, inherited: readonly DotnetInheritedSignature[]) => void;
+  readonly getQualifiedNominal: (moduleSpecifier: string, exportId: string) => TargetBindingFact | undefined;
   readonly getByTargetId: (targetId: string) => TargetBindingFact | undefined;
   readonly getUniqueByMetadataName: (metadataName: string) => TargetBindingFact | undefined;
+  readonly getQualifiedMemberSignatures: (moduleSpecifier: string, exportId: string, memberId: string,
+    signatureId: string) => readonly DotnetTargetMemberProjection[];
 }
 
 export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
   const targetBindingsByTargetId = new Map<string, TargetBindingFact>();
+  const sourceNominalsByModule = new Map<string, Set<string>>();
   const completeTargetIds = new Set<string>();
   const targetBindingsByMetadataName = new Map<string, TargetBindingFact | "ambiguous">();
   const memberProjectionsByProviderId = new Map<string, DotnetTargetMemberProjection[]>();
   const signatureProjectionsByProviderId = new Map<string, DotnetTargetMemberProjection[]>();
+  const sourceSignaturesByModule = new Map<string, Map<string, DotnetTargetMemberProjection[]>>();
   const canonicalSignatureProjectionsByProviderId = new Map<
     string,
     DotnetTargetMemberProjection[]
   >();
-  const functionProjectionsByProviderId = new Map<string, DotnetTargetFunctionProjection[]>();
+  const functionProjectionsBySource = new Map<string, DotnetTargetFunctionProjection[]>();
 
   function rememberModule(module: DotnetModuleModel, request: DotnetProviderCacheRequest): void {
     const targetOnlyDeclarations = new Set(module.targetOnlyTypes ?? []);
+    const sourceSignatures = sourceSignaturesByModule.get(request.moduleSpecifier) ?? new Map<string, DotnetTargetMemberProjection[]>();
     for (const declaration of [...module.exports, ...targetOnlyDeclarations]) {
       if (declaration.kind !== "type") {
         continue;
@@ -56,6 +65,14 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
         continue;
       }
       const mergedTargetBinding = rememberTargetBindingByTargetId(binding);
+      if (!targetOnlyDeclarations.has(declaration) && (binding.kind === "class" || binding.kind === "struct" || binding.kind === "interface")) {
+        let exported = sourceNominalsByModule.get(request.moduleSpecifier);
+        if (exported === undefined) {
+          exported = new Set();
+          sourceNominalsByModule.set(request.moduleSpecifier, exported);
+        }
+        exported.add(declaration.targetId);
+      }
       if (targetOnlyDeclarations.has(declaration) || sourceDeclarationIsComplete(declaration, request)) {
         completeTargetIds.add(binding.id);
       }
@@ -75,6 +92,8 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
       for (const [signatureId, candidates] of projections.signatureProjections) {
         for (const candidate of candidates) {
           rememberProjection(signatureProjectionsByProviderId, signatureId, candidate);
+          if (!targetOnlyDeclarations.has(declaration))
+            rememberProjection(sourceSignatures, providerSignatureProjectionKey(candidate.targetBinding.id, signatureId), candidate);
         }
       }
       for (
@@ -90,6 +109,7 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
         }
       }
     }
+    if (sourceSignatures.size > 0) sourceSignaturesByModule.set(request.moduleSpecifier, sourceSignatures);
     for (const declaration of module.exports) {
       if (declaration.kind !== "function") {
         continue;
@@ -115,11 +135,8 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
           continue;
         }
         rememberProjection(
-          functionProjectionsByProviderId,
-          providerSignatureProjectionKey(
-            declaration.targetId,
-            signature.sourceId,
-          ),
+          functionProjectionsBySource,
+          functionSignatureKey(request.moduleSpecifier, declaration.targetId, signature.sourceId),
           {
             targetBinding,
             targetMember: record.targetMember,
@@ -139,8 +156,30 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
     return merged;
   }
 
+  function rememberInheritedSignatures(model: ProviderDeclarationModel, inherited: readonly DotnetInheritedSignature[]): void {
+    if (inherited.length === 0) return;
+    const qualified = sourceSignaturesByModule.get(model.providerModuleId) ?? new Map<string, DotnetTargetMemberProjection[]>();
+    const exposed = new Map(model.exports.map(declaration => [declaration.id, declaration]));
+    for (const row of inherited) {
+      const member = exposed.get(row.exportId)?.members?.find(member => member.id === row.memberId);
+      if (member?.kind !== "method" || member.static === true || member.signatures?.some(signature => signature.id === row.signatureId) !== true) continue;
+      const declaring = signatureProjectionsByProviderId.get(providerSignatureProjectionKey(row.declaringMemberId, row.signatureId));
+      const exact = declaring?.filter(candidate => candidate.targetBinding.id === row.declaringExportId
+        && candidate.targetMember.static !== true && candidate.sourceReceiverParameterIndex === undefined);
+      const projection = exact?.[0];
+      if (exact?.length !== 1 || projection === undefined) continue;
+      const key = providerSignatureProjectionKey(row.exportId, providerSignatureProjectionKey(row.memberId, row.signatureId));
+      rememberProjection(qualified, key, { ...projection, inheritedReceiver: row.exportId });
+    }
+    if (qualified.size > 0) sourceSignaturesByModule.set(model.providerModuleId, qualified);
+  }
+
   return {
     rememberModule,
+    rememberInheritedSignatures,
+    getQualifiedNominal(moduleSpecifier, exportId) {
+      return sourceNominalsByModule.get(moduleSpecifier)?.has(exportId) === true ? targetBindingsByTargetId.get(exportId) : undefined;
+    },
     getByTargetId(targetId: string): TargetBindingFact | undefined {
       return completeTargetIds.has(targetId)
         ? targetBindingsByTargetId.get(targetId)
@@ -158,6 +197,10 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
     getTargetMembersForProviderMember(memberId: string): readonly DotnetTargetMemberProjection[] {
       return memberProjectionsByProviderId.get(memberId) ?? [];
     },
+    getQualifiedMemberSignatures(moduleSpecifier, exportId, memberId, signatureId) {
+      const memberSignature = providerSignatureProjectionKey(memberId, signatureId);
+      return sourceSignaturesByModule.get(moduleSpecifier)?.get(providerSignatureProjectionKey(exportId, memberSignature)) ?? [];
+    },
     getTargetMembersForProviderSignature(
       memberId: string,
       signatureId: string,
@@ -170,14 +213,17 @@ export function createDotnetTargetBindingIndex(): DotnetTargetBindingIndex {
         : canonicalSignatureProjectionsByProviderId.get(signatureId) ?? [];
     },
     getTargetFunctionsForProviderSignature(
+      providerModuleId: string,
       exportId: string,
       signatureId: string,
     ): readonly DotnetTargetFunctionProjection[] {
-      return functionProjectionsByProviderId.get(
-        providerSignatureProjectionKey(exportId, signatureId),
-      ) ?? [];
+      return functionProjectionsBySource.get(functionSignatureKey(providerModuleId, exportId, signatureId)) ?? [];
     },
   };
+}
+
+function functionSignatureKey(providerModuleId: string, exportId: string, signatureId: string): string {
+  return JSON.stringify([providerModuleId, exportId, signatureId]);
 }
 
 function typeParameterRelations(
@@ -265,10 +311,6 @@ function mergeTargetBindingFacts(
     ...(candidateDotnet.csharpType === undefined && existingDotnet.csharpType !== undefined ? { csharpType: existingDotnet.csharpType } : {}),
     ...(candidateDotnet.csharpBaseType === undefined && existingDotnet.csharpBaseType !== undefined ? { csharpBaseType: existingDotnet.csharpBaseType } : {}),
     ...(candidateDotnet.csharpRender === undefined && existingDotnet.csharpRender !== undefined ? { csharpRender: existingDotnet.csharpRender } : {}),
-    ...(candidateDotnet.csharpAbstract === undefined && existingDotnet.csharpAbstract !== undefined ? { csharpAbstract: existingDotnet.csharpAbstract } : {}),
-    ...(candidateDotnet.csharpUnmanagedTypeParameterIndexes === undefined && existingDotnet.csharpUnmanagedTypeParameterIndexes !== undefined
-      ? { csharpUnmanagedTypeParameterIndexes: existingDotnet.csharpUnmanagedTypeParameterIndexes }
-      : {}),
   };
 }
 

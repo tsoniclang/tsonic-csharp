@@ -93,30 +93,6 @@ function validateDotnetTypeDeclaration(
   validateOptionalDotnetAssemblyReference(declaration.assembly, `${path}.assembly`, collector);
   validateOptionalDotnetRenderShape(declaration.renderShape, `${path}.renderShape`, collector);
   validateDotnetTypeParameters(declaration.typeParameters ?? [], `${path}.typeParameters`, collector);
-  if (declaration.abstract !== undefined && declaration.abstract !== true) {
-    collector.add(`${path}.abstract`, "A .NET abstract-type fact, when present, must be true.", declaration.abstract);
-  }
-  if (declaration.abstract === true && declaration.typeKind !== "class") {
-    collector.add(`${path}.abstract`, "Only CLR class declarations may carry the abstract-type fact.", declaration.abstract);
-  }
-  if (declaration.unmanagedTypeParameterIndexes !== undefined) {
-    const indexes = declaration.unmanagedTypeParameterIndexes;
-    if (
-      declaration.typeKind !== "struct" && declaration.typeKind !== "enum" ||
-      new Set(indexes).size !== indexes.length ||
-      indexes.some((index) =>
-        !Number.isSafeInteger(index) ||
-        index < 0 ||
-        index >= (declaration.typeParameters?.length ?? 0)
-      )
-    ) {
-      collector.add(
-        `${path}.unmanagedTypeParameterIndexes`,
-        "An unmanaged CLR type fact must identify a unique subset of its own generic parameters on a struct or enum.",
-        indexes,
-      );
-    }
-  }
   validateOptionalDotnetTypeRef(declaration.baseType, `${path}.baseType`, collector, { allowLiteral: false, allowProviderRef: true, targetPosition: true });
   validateDotnetConstraints(declaration.implementedContracts ?? [], `${path}.implementedContracts`, collector);
   validateUnsupportedConstraints(declaration.unsupportedImplementedContracts ?? [], `${path}.unsupportedImplementedContracts`, collector);
@@ -218,14 +194,8 @@ function validateDotnetMemberList(
           if (!supportedReturnPassingModes.has(member.returnPassing)) {
             collector.add(`${memberPath}.returnPassing`, "Member returnPassing is not a supported .NET return ABI.", member.returnPassing);
           }
-          if (
-            member.kind !== "property" ||
-            member.sourceType?.kind !== "provider-ref" ||
-            member.sourceType.moduleSpecifier !== "@tsonic/core/types.js" ||
-            member.sourceType.exportName !== "Pointer" ||
-            member.sourceType.typeArguments?.length !== 1
-          ) {
-            collector.add(`${memberPath}.sourceType`, "A by-reference property must expose the exact shared Pointer<T> source location contract.", member.sourceType);
+          if (member.kind !== "property" || member.sourceType === undefined || member.sourceType.kind === "void") {
+            collector.add(`${memberPath}.sourceType`, "A managed reference property requires its projected source value type.", member.sourceType);
           }
         } else if (member.sourceType !== undefined) {
           collector.add(`${memberPath}.returnPassing`, "A distinct property source type requires an explicit return ABI.");

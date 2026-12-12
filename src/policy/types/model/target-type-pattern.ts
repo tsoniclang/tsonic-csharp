@@ -128,17 +128,6 @@ function matchTargetTypePattern(
         );
     case "opaque":
       return actual.kind === "opaque" && pattern.id === actual.id;
-    case "associated-type":
-      return actual.kind === "associated-type" &&
-        pattern.name === actual.name &&
-        matchTargetTypePattern(
-          pattern.owner,
-          actual.owner,
-          parameterIdentities,
-          bindings,
-        );
-    case "lifetime":
-      return actual.kind === "lifetime" && pattern.name === actual.name;
     case "target-specific":
       return actual.kind === "target-specific" &&
         pattern.target === actual.target &&
