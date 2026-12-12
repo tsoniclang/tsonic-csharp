@@ -25,6 +25,31 @@ test("a reflected named primitive call uses the selected native parameter and re
   `), "True:overflow");
 });
 
+test("lexical private fields retain their declaring cells across native inheritance and peer access", async () => {
+  const artifact = await compile(`
+    class Base {
+      #value = "base";
+      __tsonicPrivate = "public";
+      readBase(): string { return this.#value; }
+      writePeer(peer: Base, value: string): void { peer.#value = value; }
+    }
+    class Derived extends Base {
+      #value = "derived";
+      readDerived(): string { return this.#value; }
+    }
+    export function run(): string {
+      const first = new Derived();
+      const second = new Derived();
+      first.writePeer(second, "peer");
+      return first.readBase() + ":" + second.readBase() + ":" + second.readDerived() + ":" + second.__tsonicPrivate;
+    }
+  `, ["run"]);
+  assert.match(artifact.text, /public string __tsonicPrivate\b/u);
+  const privateFields = [...artifact.text.matchAll(/private string (__tsonicPrivate_\d+)\s*[=;]/gu)].map(match => match[1]);
+  assert.equal(new Set(privateFields).size, 2);
+  assert.equal(runNative(artifact, "System.Console.Write(Module.run());", { nullable: true }), "base:peer:derived:public");
+});
+
 test("an indirect callback returns its actual optional reference through the open native call", async () => {
   const result = await compileReflectedSource(`
     export interface User { readonly name: string; }

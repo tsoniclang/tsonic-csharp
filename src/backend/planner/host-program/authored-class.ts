@@ -105,7 +105,7 @@ function access(node: Pick<Field | Method, "modifiers">): Access {
 }
 
 function selectedClass(declaration: Class, originalName: string, parameters: ParameterScope, base: Nominal | null, interfaces: readonly Storage[], allocate: AllocateClassName,
-  qualify: (name: string) => CsharpTypeNode): AuthoredClass | null {
+  qualify: (name: string) => CsharpTypeNode, privateFieldName: () => string): AuthoredClass | null {
   const fields = new Map<Definition, AuthoredClassField>();
   const callables = new Map<Definition, AuthoredClassCallable>();
   const memberNames = new Map<string, Definition | null>();
@@ -117,9 +117,10 @@ function selectedClass(declaration: Class, originalName: string, parameters: Par
     if (member.modifiers?.nodes.some(modifier => modifier.kind === "StaticKeyword"
       || modifier.kind === "AbstractKeyword" || modifier.kind === "DeclareKeyword") === true) return null;
     if (member.kind === "PropertyDeclaration") {
-      const field = member.name.kind === "Identifier" ? tryCsharpIdentifier(member.name.text) : undefined;
+      const lexical = member.name.kind === "PrivateIdentifier";
+      const field = lexical ? privateFieldName() : member.name.kind === "Identifier" ? tryCsharpIdentifier(member.name.text) : undefined;
       if (field === undefined) return null;
-      const modifiers: CsharpModifier[] = [access(member)];
+      const modifiers: CsharpModifier[] = [lexical ? "private" : access(member)];
       if (member.modifiers?.nodes.some(modifier => modifier.kind === "ReadonlyKeyword") === true) modifiers.push("readonly");
       fields.set(member.tsonic.definition, { name: field, inherited: member.tsonic.inheritedField, origin: member.origin, node: member.id, storage: member.tsonic.storage, modifiers,
         initializer: member.tsonic.initializer });
@@ -210,12 +211,36 @@ function selectedInterface(program: HostProgram, declaration: Interface, origina
   return { kind: "interface", originalName, name, type: qualify(name), origin: declaration.origin, members, bases, parameters };
 }
 
+function authoredFieldNameConflicts(program: HostProgram): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const module of program.modules) {
+    if (module.tree.kind !== "ready-root") continue;
+    for (const slot of module.tree.root.statements.nodes) {
+      if (slot.kind !== "ready-statement") continue;
+      const declaration = slot.node;
+      if (declaration.kind !== "ClassDeclaration" && declaration.kind !== "InterfaceDeclaration") continue;
+      if (declaration.name !== null) names.add(declaration.name.text);
+      if (declaration.kind !== "ClassDeclaration") continue;
+      for (const parameter of declaration.typeParameters?.nodes ?? []) names.add(parameter.name.text);
+      for (const member of declaration.members.nodes) {
+        if ("name" in member && member.name.kind === "Identifier") names.add(member.name.text);
+        if (member.kind === "Constructor") for (const parameter of member.parameters.nodes) {
+          if (parameter.name.kind === "Identifier") names.add(parameter.name.text);
+        }
+      }
+    }
+  }
+  return names;
+}
+
 export function prepareAuthoredNominals(program: HostProgram, allocate: AllocateClassName,
   qualify: (name: string) => CsharpTypeNode): { readonly classes: ReadonlyMap<Definition, AuthoredClass | null>;
     readonly interfaces: ReadonlyMap<Definition, AuthoredInterface | null> } {
   const classes = new Map<Definition, AuthoredClass | null>();
   const interfaces = new Map<Definition, AuthoredInterface | null>();
   const native = new Set(program.index.nativeNominals.map(row => row.definition));
+  let fieldConflicts: ReadonlySet<string> | undefined;
+  const privateFieldName = (): string => allocate("__tsonicPrivate", fieldConflicts ??= authoredFieldNameConflicts(program));
   for (const module of program.modules) {
     if (module.tree.kind !== "ready-root") continue;
     for (const slot of module.tree.root.statements.nodes) {
@@ -247,7 +272,7 @@ export function prepareAuthoredNominals(program: HostProgram, allocate: Allocate
           else supported = false;
         }
       }
-      classes.set(declaration.tsonic.definition, supported ? selectedClass(declaration, original, parameters, base, implemented, allocate, qualify) : null);
+      classes.set(declaration.tsonic.definition, supported ? selectedClass(declaration, original, parameters, base, implemented, allocate, qualify, privateFieldName) : null);
     }
   }
   return { classes, interfaces };
