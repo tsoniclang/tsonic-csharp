@@ -125,7 +125,7 @@ test("a checked bigint assertion selects only the actual lexical value", async (
     [["TSONIC_NATIVE_STORAGE_LITERAL_INEXACT", outside.indexOf(literal)]]);
 });
 
-test("exported fixed integers and their array keep the selected native storage", async () => {
+test("exported fixed integers and their array stay fixed alongside an explicit arbitrary-precision value", async () => {
   const source = `
     import type { Int128, UInt128, long, ulong } from "@tsonic/csharp/types.js";
     export const signed: long = 1n;
@@ -137,8 +137,9 @@ test("exported fixed integers and their array keep the selected native storage",
     export const asserted = 3n as long;
     export const asserted128 = -170141183460469231731687303715884105728n as Int128;
     export const values: long[] = [4n, 5n];
+    export const broad: bigint = 6n;
   `;
-  const entries = ["signed", "negative", "minimum", "unsigned", "signed128", "unsigned128", "asserted", "asserted128", "values"];
+  const entries = ["signed", "negative", "minimum", "unsigned", "signed128", "unsigned128", "asserted", "asserted128", "values", "broad"];
   const result = await compileReflectedSource(source, entries, (program, options, target) => {
     const placed = program.modules.flatMap(module => module.bodies).some(body => body.kind === "selected" &&
       body.mir.blocks.some(({ terminator }) => {
@@ -154,11 +155,60 @@ test("exported fixed integers and their array keep the selected native storage",
   assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
   const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
   assert.ok(artifact);
+  assert.match(artifact.text, /public static global::System\.Numerics\.BigInteger broad\b/u);
+  assert.match(artifact.text, /new global::System\.Numerics\.BigInteger\(6L\)/u);
+  assert.doesNotMatch(artifact.text, /\.Parse\(|\(double\)/u);
   assert.equal(runNative(artifact, `
     long[] values = Module.values;
-    System.Console.Write(Module.signed == 1 && Module.negative == -2 && Module.minimum == long.MinValue
-      && Module.unsigned == ulong.MaxValue && Module.signed128 == System.Int128.MinValue
-      && Module.unsigned128 == System.UInt128.MaxValue && Module.asserted == 3 && Module.asserted128 == System.Int128.MinValue
+    long signed = Module.signed, negative = Module.negative, minimum = Module.minimum, asserted = Module.asserted;
+    ulong unsigned = Module.unsigned;
+    System.Int128 signed128 = Module.signed128, asserted128 = Module.asserted128;
+    System.UInt128 unsigned128 = Module.unsigned128;
+    System.Numerics.BigInteger broad = Module.broad;
+    System.Console.Write(signed == 1 && negative == -2 && minimum == long.MinValue
+      && unsigned == ulong.MaxValue && signed128 == System.Int128.MinValue
+      && unsigned128 == System.UInt128.MaxValue && asserted == 3 && asserted128 == System.Int128.MinValue && broad == 6
       && object.ReferenceEquals(values, Module.values) && values.Length == 2 && values[0] == 4 && values[1] == 5);
   `, { nullable: true }), "True");
+});
+
+for (const library of ["native", "es5"]) test(`bigint literals, storage and comparisons keep every bit on ${library}`, async () => {
+  const source = `
+    const saved = 9n;
+    class Counter {
+      static exact(value = 9007199254740993n): bigint { return value; }
+    }
+    export function defaults(): boolean {
+      return Counter.exact() === 9007199254740993n && Counter.exact(7n) === 7n && 7n < saved;
+    }
+    export function positive(): bigint { return 340282366920938463463374607431768211456123n; }
+    export function negative(): bigint { return -340282366920938463463374607431768211456123n; }
+    export function boundary(): bigint { return -18446744073709551616n; }
+    export function word(): bigint { return 18446744073709551615n; }
+    export function distinguish(value: bigint): boolean { return value > 9007199254740992n; }
+    export function category(value: bigint): string { return typeof value; }
+  `;
+  const result = await compileReflectedSource(source,
+    ["defaults", "positive", "negative", "boundary", "word", "distinguish", "category"],
+    (program, options, target) => target.handoff(program, options), [], { library });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.doesNotMatch(artifact.text, /\.Parse\(|\bdouble\b|new byte\[|\bobject\b/u);
+  assert.match(artifact.text, /new global::System\.Numerics\.BigInteger\(18446744073709551615UL\)/u);
+  assert.equal(runNative(artifact, `
+    var wide = (System.Numerics.BigInteger.One << 128) * 1000 + 123;
+    System.Console.Write(Module.defaults() && Module.positive() == wide && Module.negative() == -wide
+      && Module.boundary() == -(System.Numerics.BigInteger.One << 64) && Module.word() == ulong.MaxValue
+      && Module.distinguish(9007199254740993L) && !Module.distinguish(9007199254740992L)
+      && Module.category(wide) == "bigint");
+  `, { nullable: true }), "True");
+});
+
+test("a supplied absence is not an omitted bigint initializer or representable as a required bigint", async () => {
+  const result = await compileReflectedSource(`
+    class Counter { static exact(value = 9007199254740993n): bigint { return value; } }
+    export function run(): bigint { return Counter.exact(undefined); }
+  `, ["run"], () => assert.fail("No legal native value crossed the boundary."));
+  assert.equal(result.kind, "refused");
+  assert.deepEqual(result.diagnostics.map(row => row.code.rendered), ["TSONIC_NO_APPLICABLE_NATIVE_CANDIDATE"]);
 });

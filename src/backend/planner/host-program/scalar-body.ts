@@ -2,13 +2,13 @@ import type { HostProgram, MirOperand } from "@tsonic/host";
 import { fixedFormalCount, nativeStringUnionBaseOf, optionalValueDomainOf } from "@tsonic/host";
 import { parseFiniteNumberLiteral } from "../../../target-model/syntax/literal-values.js";
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
-import { csharpNeverTargetType } from "../../../target-model/types/scalar-types.js";
+import { csharpBigIntegerTargetType, csharpNeverTargetType } from "../../../target-model/types/scalar-types.js";
 import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
 import { csharpManagedDelegateName } from "../../../target-model/types/delegates.js";
 import { assign as assignment, nullForgiving } from "../expressions/csharp-expression-builders.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { csharpTupleExpression, csharpTupleType } from "../types/csharp-tuples.js";
-import { csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
+import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { selectedMemberExpression } from "../types/native-forwarding.js";
 import { objectShapeMemberTargetName } from "../../../policy/types/objects/object-shape-policy/construction.js";
@@ -178,6 +178,14 @@ const systemType = (type: string): CsharpTypeNode => ({
   kind: "AliasQualifiedName", alias: "global", name: qualifiedCsharpType("System", type),
 });
 
+const bigIntegerType = csharpQualifiedStaticOwner(csharpBigIntegerTargetType()) ?? null;
+
+function bigIntegerStorage(types: Types, type: Type): boolean {
+  const term = types.terms[type];
+  const base = term?.kind === "literal" && term.value.kind === "bigint" ? types.terms[term.base] : term;
+  return base?.kind === "intrinsic" && base.intrinsic === "bigint";
+}
+
 function scalarTypeSpelling(types: Types, type: Type): string | null {
   let term = types.terms[type];
   if (term?.kind === "intrinsic" && term.intrinsic === "void") return "void";
@@ -270,6 +278,8 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeO
       syntax = container.kind === "tuple" ? csharpTupleType([]) : container.apply([]);
     } else if (term?.kind === "intrinsic" && term.intrinsic === "never" && levels?.[levels.length - 1] === "array") {
       syntax = csharpTypeFromTargetTypeRef(csharpNeverTargetType(), undefined) ?? null;
+    } else if (bigIntegerStorage(types, current)) {
+      syntax = bigIntegerType;
     } else if (term?.kind === "primitive") {
       const render = csharpSourcePrimitiveCsharpRender(term.primitive);
       syntax = render.kind === "predefined" ? { kind: "PredefinedType", name: render.name }
@@ -361,6 +371,28 @@ function integerLiteral(carrier: string | null, integer: bigint, addressWidth: S
   return wide ? { kind: "UncheckedExpression", expression } : expression;
 }
 
+function bigIntegerLiteral(integer: bigint): CsharpExpression | null {
+  if (bigIntegerType === null) return null;
+  const args: CsharpArgument[] = [];
+  if (integer >= -(1n << 63n) && integer < (1n << 64n)) {
+    args.push({ kind: "Argument", expression: integer < (1n << 63n)
+      ? signedIntegerLiteral("long", integer) : unsignedIntegerLiteral(integer, "UL") });
+  } else {
+    const unsigned = integer > 0n;
+    const width = unsigned ? 0 : Math.ceil(((~integer).toString(2).length + 1) / 8) * 8;
+    const digits = (unsigned ? integer : BigInt.asUintN(width, integer)).toString(16);
+    const bytes: Extract<CsharpExpression, { kind: "CollectionExpression" }>["elements"][number][] = [];
+    for (let end = digits.length; end > 0; end -= 2) {
+      const value = Number.parseInt(digits.slice(Math.max(end - 2, 0), end), 16);
+      bytes.push({ kind: "ExpressionElement", expression: { kind: "LiteralExpression", value } });
+    }
+    args.push({ kind: "Argument", expression: { kind: "CollectionExpression", elements: bytes } },
+      { kind: "Argument", expression: { kind: "LiteralExpression", value: unsigned } },
+      { kind: "Argument", expression: { kind: "LiteralExpression", value: false } });
+  }
+  return { kind: "ObjectCreationExpression", type: bigIntegerType, arguments: args };
+}
+
 function renderLiteral(types: Types, storage: Type, value: Extract<MirConstant["value"], { kind: "literal" }>["value"],
   addressWidth: ScalarBodyNames["addressWidth"]): CsharpExpression | null {
   if (value.kind === "absence") return optionalPayload(types, storage) !== null || absenceType(types, storage)
@@ -376,6 +408,7 @@ function renderLiteral(types: Types, storage: Type, value: Extract<MirConstant["
     : value.kind === "number" && value.value.denominator === 1n ? value.value.numerator : null;
   if (integer === null) return null;
   const term = types.terms[storage];
+  if (value.kind === "bigint" && bigIntegerStorage(types, storage)) return bigIntegerLiteral(integer);
   if (term?.kind === "primitive" && (term.primitive === "int128" || term.primitive === "uint128")) {
     const word = (value: bigint): CsharpArgument => ({
       kind: "Argument", expression: unsignedIntegerLiteral(BigInt.asUintN(64, value), "UL"),
@@ -726,6 +759,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     }
     const literalFitsCarrier = (carrier: Type): boolean => source?.kind === "literal" && source.base === carrier &&
       (source.value.kind === "boolean" && scalarTypeSpelling(types, carrier) === "bool"
+        || source.value.kind === "bigint" && bigIntegerStorage(types, carrier)
         || source.value.kind === "string" && types.terms[carrier]?.kind === "string"
         || source.value.kind === "number" && scalarTypeSpelling(types, carrier) === "double");
     const targetType = target === null ? undefined : types.terms[target];
@@ -835,7 +869,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     : integer !== null && signedInteger(integer.carrier) ? integerBitwiseToken(integer.operator) : null;
   const comparison = operation.kind === "boolean-operator"
     ? equalityToken(operation.operator)
-    : operation.kind === "string-operator" || operation.kind === "native-operator" ||
+    : operation.kind === "string-operator" || operation.kind === "native-operator" || operation.kind === "bigint-operator" ||
       operation.kind === "mixed-integer-comparison" && signedInteger(operation.left) && signedInteger(operation.right)
       ? numericComparisonToken(operation.operator) : null;
   const [firstType, secondType] = decision.operands;
