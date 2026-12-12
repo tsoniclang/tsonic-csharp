@@ -26,9 +26,12 @@ test("canonical C# configuration lists every accepted option", () => {
 test("canonical C# source-module reference lists every public source alias", () => {
   const reference = readFileSync(resolve(referenceRoot, "source-modules.md"), "utf8");
   const provider = createCsharpSourceVirtualModulesProvider();
-  const documentedAliases = new Set([...reference.matchAll(/`([a-z][a-z0-9]*)(?:`|<|\()/gu)].map(match => match[1]));
   const ranks = [];
   for (const specifier of ["@tsonic/csharp/types.js", "@tsonic/csharp/lang.js"]) {
+    const section = reference.split(/^## /mu).find(part => part.startsWith("`" + specifier + "`\n"));
+    assert.ok(section, specifier);
+    const documentedAliases = new Set(section.split("\n").filter(line => line.startsWith("| `"))
+      .flatMap(line => [...line.split("|")[1].matchAll(/`([A-Za-z][A-Za-z0-9]*)(?:`|<|\()/gu)].map(match => match[1])));
     const resolution = provider.resolveModule(specifier);
     assert.equal(resolution.kind, "virtual", specifier);
     const model = provider.getDeclarationModel(resolution);
