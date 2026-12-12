@@ -298,27 +298,6 @@ test("direct C# translation selects the explicit JS array carrier for array synt
 `);
 });
 
-test("direct C# translation constructs one exact runtime-union arm per branch", () => {
-  const compiled = cleanCompile(`
-    import type { int } from "@tsonic/csharp/types.js";
-    export function choose(flag: boolean): int | string {
-      return flag ? 1 : "one";
-    }
-  `);
-
-  assert.equal(compiled.artifacts.get("src/Index.cs"), `namespace Tsonic.Generated
-{
-    public static class Index
-    {
-        public static Tsonic.CSharp.Runtime.Union<int, string> choose(bool flag)
-        {
-            return flag ? Tsonic.CSharp.Runtime.Union<int, string>.From1(1) : Tsonic.CSharp.Runtime.Union<int, string>.From2("one");
-        }
-    }
-}
-`);
-});
-
 test("direct C# translation closes structural aliases, literals, and destructured projections", () => {
   const compiled = cleanCompile(`
     import type { int } from "@tsonic/csharp/types.js";

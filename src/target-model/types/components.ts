@@ -1,6 +1,5 @@
 import type {
   CsharpObjectShapeFact,
-  CsharpRuntimeUnionTargetTypeRef,
   CsharpTargetNamedTypeRef,
   TargetTypeRef,
 } from "./model.js";
@@ -59,11 +58,6 @@ export function csharpTargetTypeComponents(
     addDefined(components, target.csharpIteratorResultProtocol?.returnType);
     components.push(...target.csharpDelegateSignature?.parameters ?? []);
     addDefined(components, target.csharpDelegateSignature?.returnType);
-    const union = target as Partial<CsharpRuntimeUnionTargetTypeRef>;
-    components.push(...union.csharpRuntimeUnionArms ?? []);
-    for (const shape of union.csharpRuntimeUnionObjectShapes ?? []) {
-      addObjectShapeComponents(components, shape);
-    }
   }
   addObjectShapeComponents(components, objectShape);
   const unique = new Map<string, TargetTypeRef>();

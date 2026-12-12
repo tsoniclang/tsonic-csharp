@@ -67,6 +67,23 @@ function declarationModel(provider, specifier) {
   return model;
 }
 
+test("package ownership uses disjoint roots without changing exact declaration aliases", () => {
+  const input = definition();
+  const alias = moduleSpecifier => ({ moduleSpecifier, canonicalModuleSpecifier: "measurements/core" });
+  input.moduleSpecifiers.unshift(alias("measure/start"), alias("node:child"));
+  input.moduleSpecifiers.push(alias("measure-tools"), alias("node:"), alias("lib/"), alias("lib/data"));
+  const plugin = createCsharpProviderPackage(input);
+  assert.deepEqual(plugin.moduleOwnership.map(row => row.specifierPrefix),
+    ["measurements/core", "measure", "measure-tools", "node:", "lib/"]);
+  assert.equal(plugin.moduleOwnership[1].message, "Install measurement support.");
+  const provider = registeredProvider(plugin);
+  for (const { moduleSpecifier } of input.moduleSpecifiers) {
+    assert.equal(provider.ownsModule(moduleSpecifier, {}).kind, "owned");
+    assert.equal(provider.resolveModule(moduleSpecifier, {}).providerModuleId, "core-model-v3");
+  }
+  assert.equal(provider.ownsModule("measure/private", {}).kind, "unowned");
+});
+
 test("C# package SDK composes a non-Node complete provider without materializing declarations", () => {
   const input = definition();
   let queries = 0;

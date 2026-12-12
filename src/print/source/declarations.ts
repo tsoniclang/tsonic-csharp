@@ -40,6 +40,7 @@ export function printCsharpCompilationUnit(
       case "ClassDeclaration":
       case "StructDeclaration":
       case "InterfaceDeclaration":
+      case "UnionDeclaration":
       case "EnumDeclaration":
         lines.push(...printTypeDeclarationLines(member, context));
         break;
@@ -55,6 +56,8 @@ function printTypeDeclarationLines(
   context: CsharpPrintContext,
 ): string[] {
   const modifiers = declaration.modifiers.length === 0 ? "" : `${declaration.modifiers.join(" ")} `;
+  if (declaration.kind === "UnionDeclaration")
+    return [`${modifiers}union ${declaration.name}(${declaration.cases.map(context.printType).join(", ")});`];
   if (declaration.kind === "EnumDeclaration") {
     return [
       ...context.printAttributes(declaration.attributes),

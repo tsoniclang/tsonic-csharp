@@ -4,10 +4,8 @@ import { csharpProjectedType } from "./projections.js";
 import { csharpTargetNamedType } from "./factories.js";
 import { csharpQualifiedTypeRenderShape } from "./render-shapes.js";
 import { isCsharpValueTypeTargetType } from "./identity.js";
-import { getCsharpNullableElementTargetType } from "./nullable.js";
+import { csharpNullableTargetType, getCsharpNullableElementTargetType } from "./nullable.js";
 import {
-  combineCsharpTargetUnionMembers,
-  csharpAbsenceTargetType,
   isCsharpAbsenceTargetType,
   isCsharpJsValueTargetType,
 } from "./runtime-carriers.js";
@@ -19,13 +17,15 @@ export function resolveCsharpOptionalStorage(
   if (element.kind === "type-parameter") {
     return csharpProjectedType({ ...contract, arguments: [element] });
   }
-  const storage = combineCsharpTargetUnionMembers([element, csharpAbsenceTargetType()]);
-  if (storage === undefined || contract.part === "storage") return storage;
+  if (contract.part === "storage") return csharpNullableTargetType(element);
   let name: string;
   let arguments_: readonly TargetTypeRef[];
   if (isCsharpAbsenceTargetType(element)) {
     name = "AbsentOptionalStorage";
     arguments_ = [];
+  } else if (element.kind === "target-named" && "csharpSpecialType" in element && element.csharpSpecialType === "union") {
+    name = "UnionOptionalStorage";
+    arguments_ = [element];
   } else if (isCsharpJsValueTargetType(element)) {
     name = "JsValueOptionalStorage";
     arguments_ = [];

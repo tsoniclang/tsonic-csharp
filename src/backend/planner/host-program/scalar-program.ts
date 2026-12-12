@@ -1,6 +1,6 @@
 import type { HostProgram } from "@tsonic/host";
 import type { ReflectionOf } from "../../../compilation/reflection-inputs.js";
-import { decodeModuleId, fixedFormalCount, instanceKey } from "@tsonic/host";
+import { decodeModuleId, fixedFormalCount, instanceKey, visitNativeSum } from "@tsonic/host";
 import type { ExtensionDiagnostic } from "@tsonic/tsts";
 import type { CsharpArgument, CsharpClassDeclaration, CsharpCompilationUnit, CsharpConstructorDeclaration, CsharpExpression, CsharpModifier, CsharpParameter, CsharpStatement, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
@@ -127,6 +127,14 @@ function publicOptionalRest(body: Body, types: HostProgram["index"]["types"], of
   return { start, full };
 }
 
+interface NativeUnion {
+  readonly kind: "union";
+  readonly type: CsharpTypeNode;
+  readonly declaration: Extract<NativeDeclaration, { readonly kind: "UnionDeclaration" }>;
+}
+
+const unionMemberNames = new Set(["Value"]);
+
 function available(stem: string, used: Set<string>, members: Pick<ReadonlySet<string>, "has"> | null = null): string {
   let suffix = 0;
   let candidate = stem;
@@ -175,7 +183,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     name: namespace === null ? { kind: "IdentifierName", name, ...(typeArguments === undefined ? {} : { typeArguments }) }
       : qualifiedCsharpType(namespace, name, typeArguments) });
   const typeNames = new Set<string>();
-  const { classes, interfaces } = prepareAuthoredNominals(program, (name, members) => available(name, typeNames, members), qualify);
+  const { classes, interfaces, unionNames } = prepareAuthoredNominals(program, (name, members) => available(name, typeNames, members), qualify);
   const namedClasses = new Set<AuthoredClass>();
   for (const entry of index.initialization.external) {
     if (!selectedModules.has(entry.module) || entry.definitions.length !== 1)
@@ -299,11 +307,43 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       return storage === undefined ? null : renderType(storage, scope, nativeOf);
     });
   }
+  const unions = new Map<Storage, NativeUnion | { readonly kind: "shared"; readonly type: CsharpTypeNode }>();
+  const preparingUnions = new Set<Storage>();
   function renderType(storage: Storage, scope: Scope, nativeOf: SelectedNominalOf): CsharpTypeNode | null {
     return scalarType(index.types, storage, term => {
       const owner = declaredNominal(term);
       return owner === null ? nativeOf(term)?.type ?? null : appliedTerm(owner, term, scope, nativeOf)?.type ?? null;
-    }, properties.application, scope);
+    }, properties.application, choice => renderUnion(choice, nativeOf), scope);
+  }
+  function renderUnion(payload: Storage, nativeOf: SelectedNominalOf): CsharpTypeNode | null {
+    const prior = unions.get(payload);
+    if (prior !== undefined) return prior.type;
+    if (preparingUnions.has(payload)) return null;
+    preparingUnions.add(payload);
+    const cases: CsharpTypeNode[] = [];
+    let structural = true;
+    const result = visitNativeSum(index.types.terms[payload], id => index.types.terms[id], () => true, (member, term) => {
+      structural &&= term.kind === "shape";
+      const type = renderType(member, closed, nativeOf);
+      if (type === null) return "unavailable";
+      cases.push(type);
+      return "continue";
+    });
+    preparingUnions.delete(payload);
+    if (result === "unavailable" || result === "resource-stop") return null;
+    const first = cases[0];
+    if (structural && first !== undefined && cases.every(type => sameCsharpType(type, first))) {
+      unions.set(payload, { kind: "shared", type: first });
+      return first;
+    }
+    for (let index = 0; index < cases.length; index += 1) {
+      const current = cases[index];
+      if (current === undefined || cases.findIndex(other => sameCsharpType(current, other)) !== index) return null;
+    }
+    const name = available(unionNames.get(payload) ?? "Choice", typeNames, unionMemberNames);
+    const type = qualify(name);
+    unions.set(payload, { kind: "union", type, declaration: { kind: "UnionDeclaration", name, modifiers: ["internal"], cases } });
+    return type;
   }
   const nominal = selectedNativeNominals(index, reflectionOf, (storage, selected) => renderType(storage, closed, selected));
   const nominalHolding: ScalarBodyNames["nominalHolding"] = term => declaredNominal(term) === null ? nominal(term)?.holding ?? null : "by-reference";
@@ -549,6 +589,13 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const names: ScalarBodyNames = {
       formals, methodParameters: Array.from(methodParameters.values(), ({ name }) => ({ name })),
       type: locationType,
+      unionCases(storage) {
+        const term = index.types.terms[storage];
+        const payload = term?.kind === "optional" ? term.value : storage;
+        if (index.types.terms[payload]?.kind !== "union" || locationType(payload) === null) return null;
+        const choice = unions.get(payload);
+        return choice?.kind === "union" ? choice.declaration.cases : null;
+      },
       nominalHolding,
       classTest(definition) {
         const owner = classes.get(definition);
@@ -875,7 +922,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const moduleDeclarations: CsharpClassDeclaration[] = Array.from(holders.values(), holder => ({
     kind: "ClassDeclaration", name: holder.name, modifiers: ["public", "static"], members: holder.members,
   }));
-  const nominalDeclarations = new Map<AuthoredNominal | PropertyContract, NativeDeclaration>();
+  const nominalDeclarations = new Map<AuthoredNominal | PropertyContract | NativeUnion, NativeDeclaration>();
   for (const owner of requiredTypes) {
     const scope = owner.parameters;
     if (owner.kind === "interface") {
@@ -990,6 +1037,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       ...(baseApplication === null ? {} : { baseType: baseApplication.type }), ...(implemented.length === 0 ? {} : { interfaces: implemented }), members: placed });
   }
   for (const [owner, declaration] of properties.declarations()) nominalDeclarations.set(owner, declaration);
+  for (const owner of unions.values()) if (owner.kind === "union") nominalDeclarations.set(owner, owner.declaration);
   const exposedTypes = exposedNominals(moduleDeclarations, nominalDeclarations, usedApplications, namedClasses);
   const declarations: NativeDeclaration[] = [...moduleDeclarations, ...properties.storage()];
   for (const { declaration, methods } of literalBackings.values())
@@ -997,7 +1045,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   for (const [owner, declaration] of nominalDeclarations) {
     if (owner.kind === "property-contract" && exposedTypes.has(owner) && properties.requiresKeyMethod(owner))
       return declined("a private property-key view cannot amend an exposed structural contract");
-    if (owner.kind !== "property-contract" && exposedTypes.has(owner) && owner.name !== owner.originalName)
+    if (owner.kind !== "property-contract" && owner.kind !== "union" && exposedTypes.has(owner) && owner.name !== owner.originalName)
       return declined("authored public type name in its native declaring scope", owner.origin);
     if (owner.kind === "class" && exposedTypes.has(owner)) {
       const field = emittedClasses.get(owner)?.coldInitializer;

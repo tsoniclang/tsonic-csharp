@@ -1,6 +1,6 @@
 import type { HostProgram } from "@tsonic/host";
 import { tryCsharpIdentifier } from "../../../target-model/names/identifiers.js";
-import type { CsharpBlock, CsharpClassDeclaration, CsharpExpression, CsharpInterfaceDeclaration, CsharpInterfaceMember, CsharpModifier, CsharpParameter, CsharpPropertyDeclaration, CsharpTypeMember, CsharpTypeNode } from "../../target-ast/roslyn/index.js";
+import type { CsharpBlock, CsharpClassDeclaration, CsharpExpression, CsharpInterfaceDeclaration, CsharpInterfaceMember, CsharpModifier, CsharpParameter, CsharpPropertyDeclaration, CsharpTypeMember, CsharpTypeNode, CsharpUnionDeclaration } from "../../target-ast/roslyn/index.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
 import { sameCsharpType } from "../types/csharp-type-equality.js";
 
@@ -94,7 +94,7 @@ export interface AuthoredInterface {
 }
 
 export type AuthoredNominal = AuthoredClass | AuthoredInterface;
-export type NativeDeclaration = CsharpClassDeclaration | CsharpInterfaceDeclaration;
+export type NativeDeclaration = CsharpClassDeclaration | CsharpInterfaceDeclaration | CsharpUnionDeclaration;
 
 function access(node: Pick<Field | Method, "modifiers">): Access {
   for (const modifier of node.modifiers?.nodes ?? []) {
@@ -235,16 +235,27 @@ function authoredFieldNameConflicts(program: HostProgram): ReadonlySet<string> {
 
 export function prepareAuthoredNominals(program: HostProgram, allocate: AllocateClassName,
   qualify: (name: string) => CsharpTypeNode): { readonly classes: ReadonlyMap<Definition, AuthoredClass | null>;
-    readonly interfaces: ReadonlyMap<Definition, AuthoredInterface | null> } {
+    readonly interfaces: ReadonlyMap<Definition, AuthoredInterface | null>; readonly unionNames: ReadonlyMap<Storage, string> } {
   const classes = new Map<Definition, AuthoredClass | null>();
   const interfaces = new Map<Definition, AuthoredInterface | null>();
+  const unionNames = new Map<Storage, string>();
   const native = new Set(program.index.nativeNominals.map(row => row.definition));
   let fieldConflicts: ReadonlySet<string> | undefined;
   const privateFieldName = (): string => allocate("__tsonicPrivate", fieldConflicts ??= authoredFieldNameConflicts(program));
   for (const module of program.modules) {
     if (module.tree.kind !== "ready-root") continue;
     for (const slot of module.tree.root.statements.nodes) {
-      if (slot.kind !== "ready-statement" || slot.node.kind !== "ClassDeclaration" && slot.node.kind !== "InterfaceDeclaration") continue;
+      if (slot.kind !== "ready-statement") continue;
+      if (slot.node.kind === "TypeAliasDeclaration" && slot.node.tsonic.parameters.length === 0) {
+        const id = slot.node.tsonic.type;
+        const term = program.index.types.terms[id];
+        const present = term?.kind === "optional" ? term.value : id;
+        const name = tryCsharpIdentifier(slot.node.name.text);
+        if (name !== undefined && program.index.types.terms[present]?.kind === "union" && !unionNames.has(present))
+          unionNames.set(present, name);
+        continue;
+      }
+      if (slot.node.kind !== "ClassDeclaration" && slot.node.kind !== "InterfaceDeclaration") continue;
       const declaration = slot.node;
       if (native.has(declaration.tsonic.definition)) continue;
       const original = declaration.name === null ? undefined : tryCsharpIdentifier(declaration.name.text);
@@ -275,7 +286,7 @@ export function prepareAuthoredNominals(program: HostProgram, allocate: Allocate
       classes.set(declaration.tsonic.definition, supported ? selectedClass(declaration, original, parameters, base, implemented, allocate, qualify, privateFieldName) : null);
     }
   }
-  return { classes, interfaces };
+  return { classes, interfaces, unionNames };
 }
 
 export function interfaceDeclaration(owner: AuthoredInterface, program: HostProgram,
@@ -389,6 +400,10 @@ export function exposedNominals<Owner extends { readonly type: CsharpTypeNode }>
       exposed.add(owner);
       const declaration = declarations.get(owner);
       if (declaration === undefined) continue;
+      if (declaration.kind === "UnionDeclaration") {
+        for (const member of declaration.cases) pending.push(member);
+        continue;
+      }
       for (const type of declaration.interfaces ?? []) pending.push(type);
       if (declaration.kind === "ClassDeclaration") {
         if (declaration.baseType !== undefined) pending.push(declaration.baseType);

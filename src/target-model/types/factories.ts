@@ -67,8 +67,8 @@ export function csharpTargetNamedType(
     ...(metadata.baseType !== undefined ? { csharpBaseType: metadata.baseType } : {}),
     ...(metadata.structuralContract === true ? { csharpStructuralContract: true as const } : {}),
     ...(metadata.throwable === true ? { csharpThrowable: true } : {}),
-    ...(metadata.valueType === true ? { csharpValueType: true } : {}),
-    ...(metadata.absorbsNullish === true ? { csharpAbsorbsNullish: true } : {}),
+    ...(metadata.valueType === true || metadata.specialType === "union" ? { csharpValueType: true } : {}),
+    ...(metadata.absorbsNullish === true || metadata.specialType === "union" ? { csharpAbsorbsNullish: true } : {}),
     ...(metadata.jsValueCarrier === true
       ? { csharpJsValueCarrier: true }
       : {}),

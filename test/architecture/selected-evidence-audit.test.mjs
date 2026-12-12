@@ -49,7 +49,8 @@ test("metadata validation stays independent of compiler subjects and semantic re
   const metadata = readFileSync(join(repoRoot, "src/target-model/metadata/immutable.ts"), "utf8");
   assert.doesNotMatch(maskNonCode(metadata), /\bimport\b|\b(?:node|subject|symbol|signature|checker|semantics|sourceType)\b/u);
   const probe = 'const result = Reflect.ownKeys(node);';
-  for (const file of ["src/analysis/project-types/type-definitions.ts", "src/target-model/types/snapshot.ts", "src/policy/example.ts"]) {
+  for (const file of ["src/analysis/project/model.ts", "src/backend/planner/host-program/scalar-program.ts",
+    "src/target-model/types/snapshot.ts", "src/policy/example.ts"]) {
     assert.deepEqual(collectSelectedEvidenceFindingsForSource(file, probe).map(finding => finding.ruleId), ["raw-ownKeys"]);
   }
 });

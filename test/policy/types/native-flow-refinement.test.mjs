@@ -1,67 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createCompilerSessionFromFiles } from "@tsonic/tsts";
-import { createTargetSourceProgram } from "@tsonic/target-api/source";
-import { selectCsharpNativeFlowMembers } from "../../../dist/policy/types/resolution/native-flow-refinement.js";
-import { csharpJsArrayTargetType, csharpJsRegExpTargetType } from "../../../dist/policy/types/resolution/surface-types.js";
-import { csharpStringTargetType } from "../../../dist/target-model/types/scalar-types.js";
-import { csharpRuntimeUnionTargetType } from "../../../dist/target-model/types/runtime-carriers.js";
-import { resolveCsharpInstanceType } from "../../../dist/policy/types/resolution/instance-tests.js";
+import { compileReflectedSource, runNative } from "../../helpers/native-source-package.mjs";
 
-test("native nominal guard selection completes partial typeof evidence through the exact constructor owner", () => {
-  const checked = createCompilerSessionFromFiles({ currentDirectory: "/src", files: { "/src/index.ts": `
-declare class Pattern { test(text: string): boolean; }
-declare function observe(value: unknown): void;
-function run(value: string | Pattern | string[]): void {
-  if (typeof value === "string") return;
-  if (value instanceof Pattern) observe(value);
-}
-` }, compilerOptions: { strict: true, target: "es2022", module: "esnext" } }).checkSource();
-  assert.deepEqual(checked.diagnostics, []);
-  const source = createTargetSourceProgram(checked);
-  const file = checked.getSourceFile("/src/index.ts");
-  const reads = [];
-  const visit = node => {
-    if (source.ast.is.IsCallExpression(node)) {
-      const call = source.semantics.forNode(node).operations.call(node);
-      if (source.ast.text(call?.sourceCallee.expression) === "observe") reads.push(call.sourceArguments[0].expression);
+test("a nominal pattern after typeof tests the original native cases without a second index", async () => {
+  const result = await compileReflectedSource(`
+    class Pattern { label = "match"; }
+    type Input = string | Pattern | string[];
+    export function run(value: Input): boolean {
+      if (typeof value === "string") return false;
+      return value instanceof Pattern;
     }
-    source.ast.forEachChild(node, child => { if (child !== undefined) visit(child); });
-  };
-  visit(file);
-  assert.equal(reads.length, 1);
-  const context = { ast: source.ast, navigation: source.navigation, sourceFacts: source.sourceFacts,
-    semanticsFor: node => source.semantics.forNode(node), closedTypeGuard: () => undefined };
-  const string = csharpStringTargetType();
-  const regexp = csharpJsRegExpTargetType();
-  const array = csharpJsArrayTargetType(string);
-  const carrier = csharpRuntimeUnionTargetType([string, regexp, array]);
-  let queries = 0;
-  const selected = selectCsharpNativeFlowMembers(context, reads[0], carrier, guard => {
-    queries++;
-    assert.equal(source.navigation.sourceReferenceFor(guard.sourceConstructor)?.declaration, guard.declaration);
-    return regexp;
-  });
-  assert.equal(queries, 1);
-  assert.deepEqual(selected, [regexp]);
-  const unknown = selectCsharpNativeFlowMembers(context, reads[0], carrier, () => undefined);
-  assert.equal(unknown.length, 2);
-});
-
-test("nominal constructor policy requires every selected construct signature to have one exact native result", () => {
-  const constructor = {};
-  const type = {};
-  const first = {};
-  const second = {};
-  const string = csharpStringTargetType();
-  const regexp = csharpJsRegExpTargetType();
-  const select = (signatures, resolve) => resolveCsharpInstanceType({ types: {
-    expressionType: node => node === constructor ? type : undefined,
-    signatureInfos: (selected, kind) => selected === type && kind === "construct" ? signatures : [],
-  } }, constructor, resolve);
-  assert.deepEqual(select([{ returnType: first }, { returnType: second }], () => regexp), regexp);
-  assert.equal(select([], () => regexp), undefined);
-  assert.equal(select([{ returnType: first }, {}], () => regexp), undefined);
-  assert.equal(select([{ returnType: first }, { returnType: second }], selected => selected === first ? regexp : string), undefined);
-  assert.equal(select([{ returnType: first }], () => undefined), undefined);
+  `, ["run"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const module = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(module.text, /value is global::Pattern/u);
+  assert.equal(runNative(module, `
+    System.Console.Write(Module.run(new Pattern()) && !Module.run("text") && !Module.run(new string[0]));
+  `, { nullable: true }), "True");
 });

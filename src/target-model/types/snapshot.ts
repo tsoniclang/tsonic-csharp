@@ -19,21 +19,9 @@ export function snapshotCsharpTargetTypes(types: readonly TargetTypeRef[]): read
 function csharpTypeIdentityAt(path: readonly (string | number)[]): boolean {
   const parent = path[path.length - 2];
   const key = path[path.length - 1];
-  if (parent === "csharpClassFactory" && key === "declaration" ||
+  return parent === "csharpClassFactory" && key === "declaration" ||
     parent === "csharpProjection" && key === "declaration" ||
-    path[path.length - 3] === "csharpProjection" && parent === "sourceArguments" && typeof key === "number") return true;
-  const shapeIndex = path.lastIndexOf("csharpRuntimeUnionObjectShapes");
-  if (shapeIndex < 0 || typeof path[shapeIndex + 1] !== "number") return false;
-  let offset = shapeIndex + 2;
-  while (path[offset] === "declarationTemplate") offset += 1;
-  const tail = path.slice(offset);
-  if (tail.length === 1) return key === "sourceType";
-  if (tail[0] === "members" && typeof tail[1] === "number") {
-    return tail.length === 4 && ["sourceSubjects", "sourceDeclarations", "sourceTypes"].includes(String(tail[2])) && typeof key === "number" ||
-      tail.length === 5 && tail[2] === "typeParameters" && typeof tail[3] === "number" && key === "declaration";
-  }
-  return tail[0] === "methodImplementation" && (tail.length === 2 && key === "declaration" ||
-    tail.length === 4 && tail[1] === "captures" && typeof tail[2] === "number" && (key === "declaration" || key === "reference"));
+    path[path.length - 3] === "csharpProjection" && parent === "sourceArguments" && typeof key === "number";
 }
 
 export function isCsharpTargetTypeRef(value: unknown): value is TargetTypeRef {

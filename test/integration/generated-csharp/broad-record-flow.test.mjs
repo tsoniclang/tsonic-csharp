@@ -28,7 +28,7 @@ for (const surface of [undefined, "js"]) {
     const compiled = compileCsharpSource({ surface, sourceText: mixedNativeArraySource });
     assertCsharpCompilationSucceeded(compiled);
     const output = [...compiled.artifacts.values()].join("\n");
-    assert.match(output, /Union<string, ulong>|Union<ulong, string>/u);
+    assert.match(output, /union \w+\((?:string, ulong|ulong, string)\);/u);
     assert.doesNotMatch(output, /BigInteger|\.ToArray\(|\.Select\(/u);
     executeCsharpConstruction(compiled, `mixed-native-array-carriers-${lane}`);
   });

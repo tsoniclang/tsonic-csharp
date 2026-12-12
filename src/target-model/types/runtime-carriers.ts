@@ -1,28 +1,8 @@
-import type {
-  CsharpObjectShapeFact,
-  CsharpTargetNamedTypeRef,
-  TargetTypeRef,
-} from "./model.js";
-import type {
-  CsharpRuntimeUnionTargetTypeRef,
-} from "./model.js";
-import {
-  csharpQualifiedTypeRenderShape,
-} from "./render-shapes.js";
-import {
-  csharpTargetNamedType,
-} from "./factories.js";
-import {
-  targetTypeRefKey,
-} from "./equality.js";
-import {
-  csharpNullableTargetType,
-  csharpNullableReferenceTargetType,
-  getCsharpNullableElementTargetType,
-} from "./nullable.js";
-import { csharpOptionalStorageProjection, getCsharpGenericOptionalParts } from "./projections.js";
-import { isCsharpVoidTargetType } from "./identity.js";
-import { emptyCsharpTypeDefinitions, type CsharpTypeDefinitions } from "./source-union-definitions.js";
+import type { CsharpTargetNamedTypeRef, TargetTypeRef } from "./model.js";
+import { csharpQualifiedTypeRenderShape } from "./render-shapes.js";
+import { csharpTargetNamedType } from "./factories.js";
+import { csharpNullableReferenceTargetType, getCsharpNullableElementTargetType } from "./nullable.js";
+import { getCsharpGenericOptionalParts } from "./projections.js";
 
 export function csharpAnyTargetType(): CsharpTargetNamedTypeRef {
   return csharpTsValueTargetType();
@@ -49,10 +29,6 @@ export function csharpTsValueTargetType(): CsharpTargetNamedTypeRef {
       jsValueCarrier: true,
     },
   );
-}
-
-export function csharpTsUnionTargetType(): TargetTypeRef {
-  return csharpTargetNamedType("Tsonic.CSharp.Runtime.TsUnion", undefined, csharpQualifiedTypeRenderShape("Tsonic.CSharp.Runtime", "TsUnion"));
 }
 
 export function csharpTsThrownValueExceptionTargetType(): TargetTypeRef {
@@ -116,74 +92,6 @@ export function csharpRuntimeLocationPointee(
     : undefined;
 }
 
-export function csharpRuntimeUnionTargetType(
-  arms: readonly TargetTypeRef[],
-  objectShapes?: readonly (CsharpObjectShapeFact | undefined)[],
-): CsharpRuntimeUnionTargetTypeRef | undefined {
-  if (arms.length < 2 || arms.length > 8) {
-    return undefined;
-  }
-  const targetType = csharpTargetNamedType(
-    `Tsonic.CSharp.Runtime.Union\`${arms.length}`,
-    arms,
-    csharpQualifiedTypeRenderShape("Tsonic.CSharp.Runtime", "Union"),
-  );
-  return {
-    kind: "target-named",
-    id: targetType.id,
-    typeArguments: arms,
-    ...(targetType.csharpRender !== undefined ? { csharpRender: targetType.csharpRender } : {}),
-    csharpRuntimeUnionArms: arms,
-    csharpValueType: true,
-    ...(objectShapes === undefined || objectShapes.every((objectShape) => objectShape === undefined) ? {} : { csharpRuntimeUnionObjectShapes: objectShapes }),
-  } satisfies CsharpRuntimeUnionTargetTypeRef;
-}
-
-export function combineCsharpTargetUnionMembers(
-  members: readonly TargetTypeRef[],
-): TargetTypeRef | undefined {
-  const valueUnion = members.some(member => !isCsharpVoidTargetType(member));
-  const byIdentity = new Map<string, TargetTypeRef>();
-  const pending = [...members];
-  while (pending.length > 0) {
-    const member = pending.pop()!;
-    const optional = getCsharpNullableElementTargetType(member);
-    const arms = getCsharpRuntimeUnionArms(optional ?? member);
-    if (arms !== undefined) {
-      pending.push(...arms);
-      if (optional !== undefined) pending.push(csharpAbsenceTargetType());
-      continue;
-    }
-    const value = valueUnion && isCsharpVoidTargetType(member) ? csharpAbsenceTargetType() : member;
-    byIdentity.set(targetTypeRefKey(value), value);
-  }
-  const canonicalMembers = [...byIdentity.values()].sort((left, right) =>
-    targetTypeRefKey(left).localeCompare(targetTypeRefKey(right)));
-  const nonNullishMembers = canonicalMembers.filter(
-    (member) =>
-      !isCsharpAbsenceTargetType(member),
-  );
-  const nullishMembers = canonicalMembers.filter(
-    (member) =>
-      isCsharpAbsenceTargetType(member),
-  );
-  if (nonNullishMembers.length === 0) {
-    return nullishMembers[0];
-  }
-  if (nullishMembers.length === 0) {
-    return nonNullishMembers.length === 1
-      ? nonNullishMembers[0]
-      : csharpRuntimeUnionTargetType(nonNullishMembers);
-  }
-  if (nonNullishMembers.length === 1 && nonNullishMembers[0]!.kind === "type-parameter") {
-    return csharpOptionalStorageProjection(nonNullishMembers[0]!);
-  }
-  const value = nonNullishMembers.length === 1
-    ? nonNullishMembers[0]
-    : csharpRuntimeUnionTargetType(nonNullishMembers);
-  return value === undefined ? undefined : csharpNullableTargetType(value);
-}
-
 export function isCsharpJsValueTargetType(
   type: TargetTypeRef | undefined,
 ): boolean {
@@ -205,7 +113,6 @@ export function isCsharpClosedJsRuntimeCarrier(type: TargetTypeRef | undefined):
     (
       type.id === "Tsonic.CSharp.Runtime.TsObject" ||
       type.id === "Tsonic.CSharp.Runtime.TsArray" ||
-      type.id === "Tsonic.CSharp.Runtime.TsUnion" ||
       type.id === "Tsonic.CSharp.Runtime.TsFunction"
     );
 }
@@ -215,26 +122,6 @@ export function isCsharpAbsenceTargetType(type: TargetTypeRef | undefined): bool
 }
 
 export function csharpCarrierAdmitsSourceAbsence(type: TargetTypeRef | undefined): boolean {
-  return isCsharpAbsenceTargetType(type) || isCsharpJsValueTargetType(type) ||
+  return type?.kind === "target-named" && (type as CsharpTargetNamedTypeRef).csharpAbsorbsNullish === true ||
     getCsharpNullableElementTargetType(type) !== undefined || getCsharpGenericOptionalParts(type) !== undefined;
 }
-
-export function isCsharpRuntimeUnionTargetType(type: TargetTypeRef | undefined): type is CsharpRuntimeUnionTargetTypeRef {
-  const arms = (type as Partial<CsharpRuntimeUnionTargetTypeRef> | undefined)?.csharpRuntimeUnionArms;
-  return type?.kind === "target-named" &&
-    Array.isArray(arms) &&
-    arms.length >= 2 &&
-    arms.length <= 8;
-}
-
-export function getCsharpRuntimeUnionArms(
-  type: TargetTypeRef | undefined, definitions: CsharpTypeDefinitions = emptyCsharpTypeDefinitions,
-): readonly TargetTypeRef[] | undefined {
-  const optional = getCsharpGenericOptionalParts(type);
-  if (optional !== undefined) return [csharpAbsenceTargetType(), optional.element];
-  return isCsharpRuntimeUnionTargetType(type)
-    ? type.csharpRuntimeUnionArms
-    : type === undefined ? undefined : definitions.sourceUnionArms(type);
-}
-
-export { getCsharpGenericOptionalParts } from "./projections.js";

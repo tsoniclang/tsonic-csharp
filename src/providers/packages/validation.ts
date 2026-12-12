@@ -11,7 +11,7 @@ import type { CsharpProviderPackageDefinition } from "./model.js";
 
 export function snapshotCsharpProviderPackage(
   definition: CsharpProviderPackageDefinition,
-): CsharpProviderPackageDefinition {
+) {
   const fail = (message: string): never => {
     throw new Error(`C# provider package '${definition.id}': ${message}`);
   };
@@ -53,6 +53,18 @@ export function snapshotCsharpProviderPackage(
       fail(`canonical module '${module.moduleSpecifier}' requires its own public specifier.`);
     }
   }
+  const moduleOwnership = Object.freeze(moduleSpecifiers.filter(({ moduleSpecifier }) => {
+    for (let index = 0; index < moduleSpecifier.length; index++) {
+      const separator = moduleSpecifier[index];
+      if (separator === "/" && canonicalBySpecifier.has(moduleSpecifier.slice(0, index))) return false;
+      if ((separator === "/" || separator === ":") && index + 1 < moduleSpecifier.length
+        && canonicalBySpecifier.has(moduleSpecifier.slice(0, index + 1))) return false;
+    }
+    return true;
+  }).map(entry => Object.freeze({
+    specifierPrefix: entry.moduleSpecifier,
+    ...(entry.message === undefined ? {} : { message: entry.message }),
+  })));
   if (
     typeof definition.virtualDeclarationFileName !== "function" ||
     typeof definition.moduleDiagnostic !== "function" ||
@@ -76,7 +88,7 @@ export function snapshotCsharpProviderPackage(
     }
     const policy = validateCsharpProviderPolicyContribution(
       packageId,
-      moduleSpecifiers.map(entry => ({ specifierPrefix: entry.moduleSpecifier })),
+      moduleOwnership,
       contribution,
     );
     for (const entries of [policy.relations, policy.rejections]) {
@@ -97,6 +109,7 @@ export function snapshotCsharpProviderPackage(
     providerIdentity,
     modules,
     moduleSpecifiers,
+    moduleOwnership,
     virtualDeclarationFileName: definition.virtualDeclarationFileName,
     moduleDiagnostic: definition.moduleDiagnostic,
     ...(definition.resolutionEvidence === undefined

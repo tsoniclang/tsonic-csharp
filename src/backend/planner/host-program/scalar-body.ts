@@ -1,11 +1,12 @@
 import type { HostProgram, MirOperand } from "@tsonic/host";
-import { fixedFormalCount, nativeStringUnionBaseOf, optionalValueDomainOf } from "@tsonic/host";
+import { fixedFormalCount, visitNativeSum, nativeStringUnionBaseOf, optionalValueDomainOf } from "@tsonic/host";
 import { parseFiniteNumberLiteral } from "../../../target-model/syntax/literal-values.js";
 import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/scalar-representation.js";
 import { csharpBigIntegerTargetType, csharpNeverTargetType } from "../../../target-model/types/scalar-types.js";
 import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
 import { csharpManagedDelegateName } from "../../../target-model/types/delegates.js";
 import { assign as assignment, nullForgiving } from "../expressions/csharp-expression-builders.js";
+import { sameCsharpType } from "../types/csharp-type-equality.js";
 import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
 import { csharpTupleExpression, csharpTupleType } from "../types/csharp-tuples.js";
 import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
@@ -18,7 +19,7 @@ import { emitInterpolation } from "./interpolation.js";
 import { nativeTaskType } from "./native-task.js";
 import type { NativeInterpolation } from "./interpolation.js";
 import type {
-  CsharpArgument, CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode, CsharpTypeParameter,
+  CsharpArgument, CsharpSwitchExpressionArm, CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode, CsharpTypeParameter,
 } from "../../target-ast/roslyn/index.js";
 
 type PublishedBody = HostProgram["modules"][number]["bodies"][number];
@@ -64,6 +65,7 @@ export interface ScalarBodyNames {
   readonly formals: ReadonlyMap<number, string>;
   readonly methodParameters: readonly CsharpTypeParameter[];
   readonly type: (type: Type) => CsharpTypeNode | null;
+  readonly unionCases: (type: Type) => readonly CsharpTypeNode[] | null;
   readonly nominalHolding: (type: DeclaredType) => "by-reference" | "in-place" | null;
   readonly classTest: (owner: DeclaredType["definition"]) => CsharpTypeNode | null;
   readonly readonlyView: (from: PropertyShape, to: PropertyShape) => boolean;
@@ -226,8 +228,10 @@ function absenceType(types: Types, type: Type): boolean {
   return term?.kind === "intrinsic" && term.intrinsic === "absence";
 }
 
-export function scalarType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, parameters?: TypeSyntaxByBinder): CsharpTypeNode | null {
-  return storageType(types, type, nominal, shapeOf, true, parameters);
+type UnionSyntaxOf = (term: Type) => CsharpTypeNode | null;
+
+export function scalarType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, unionOf: UnionSyntaxOf, parameters?: TypeSyntaxByBinder): CsharpTypeNode | null {
+  return storageType(types, type, nominal, shapeOf, unionOf, true, parameters);
 }
 
 type StorageLevel = "pointer" | "array" | "nullable";
@@ -241,7 +245,7 @@ function wrappedStorage(syntax: CsharpTypeNode, levels: StorageLevel[] | null): 
   return syntax;
 }
 
-function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, delegate: boolean, parameters?: TypeSyntaxByBinder): CsharpTypeNode | null {
+function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, unionOf: UnionSyntaxOf, delegate: boolean, parameters?: TypeSyntaxByBinder): CsharpTypeNode | null {
   let current = type;
   let levels: StorageLevel[] | null = null;
   let parents: { readonly type: Type; readonly term: TupleTerm | PropertyApplication; readonly elements: CsharpTypeNode[]; readonly levels: StorageLevel[] | null }[] | null = null;
@@ -276,6 +280,10 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeO
         continue;
       }
       syntax = container.kind === "tuple" ? csharpTupleType([]) : container.apply([]);
+    } else if (term?.kind === "union" || term?.kind === "optional" && types.terms[term.value]?.kind === "union") {
+      if (levels?.includes("pointer")) return null;
+      const payload = term.kind === "union" ? current : term.value;
+      syntax = scalarTypeSpelling(types, payload) === "string" ? { kind: "PredefinedType", name: "string" } : unionOf(payload);
     } else if (term?.kind === "intrinsic" && term.intrinsic === "never" && levels?.[levels.length - 1] === "array") {
       syntax = csharpTypeFromTargetTypeRef(csharpNeverTargetType(), undefined) ?? null;
     } else if (bigIntegerStorage(types, current)) {
@@ -290,7 +298,7 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeO
       syntax = spelling === null
         ? levels?.includes("pointer") ? null : term?.kind === "declared" ? nominal(term)
           : term?.kind === "param" ? parameters?.get(term.parameter) ?? null
-          : delegate ? managedDelegateType(types, current, nominal, shapeOf, parameters) : null
+          : delegate ? managedDelegateType(types, current, nominal, shapeOf, unionOf, parameters) : null
         : { kind: "PredefinedType", name: spelling };
     }
     if (syntax === null) return null;
@@ -316,7 +324,7 @@ function storageType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeO
   }
 }
 
-function managedDelegateType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, parameters?: TypeSyntaxByBinder): CsharpTypeNode | null {
+function managedDelegateType(types: Types, type: Type, nominal: DeclaredSyntaxOf, shapeOf: ShapeOf, unionOf: UnionSyntaxOf, parameters?: TypeSyntaxByBinder): CsharpTypeNode | null {
   const callable = types.terms[type];
   if (callable?.kind !== "callable" || callable.calls.length !== 1 || callable.constructs.length !== 0) return null;
   const [endpoint] = callable.calls;
@@ -327,12 +335,12 @@ function managedDelegateType(types: Types, type: Type, nominal: DeclaredSyntaxOf
   for (const formal of signature.parameters) {
     if ((formal.kind !== "required" && formal.kind !== "optional") || formal.passing !== "by-value" || formal.initializer !== null
       || (formal.kind === "required" && formal.acceptsOmission)) return null;
-    const type = storageType(types, formal.type, nominal, shapeOf, false, parameters);
+    const type = storageType(types, formal.type, nominal, shapeOf, unionOf, false, parameters);
     if (type === null || type.kind === "PredefinedType" && type.name === "void" || csharpTypeRequiresUnsafe(type)) return null;
     if (formal.kind === "optional" && type.kind !== "NullableType") return null;
     arguments_.push(type);
   }
-  const result = storageType(types, signature.result, nominal, shapeOf, false, parameters);
+  const result = storageType(types, signature.result, nominal, shapeOf, unionOf, false, parameters);
   if (result === null || csharpTypeRequiresUnsafe(result)) return null;
   const returnsVoid = result.kind === "PredefinedType" && result.name === "void";
   if (!returnsVoid) arguments_.push(result);
@@ -707,8 +715,29 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   }
   if (value.kind === "convert") {
     const { operation, execution } = value.operation.decision;
-    if (operation.kind !== "conversion" || operation.to !== value.to || execution.kind !== "pure" ||
-      operation.embedding.kind !== "conversion" || operation.embedding.check.kind !== "none")
+    if (execution.kind !== "pure") return refuse(statement.origin, value.kind);
+    if (operation.kind === "native-sum-projection" && operation.to === value.to) {
+      const type = names.type(operation.to);
+      const operand = operandOf(body, types, names, value.operand);
+      if (type === null || operand === null) return refuse(statement.origin, value.kind);
+      if (names.unionCases(operation.from) === null) {
+        const source = names.type(operation.from);
+        return source !== null && sameCsharpType(source, type)
+          ? assignment(destination, operand) : refuse(statement.origin, value.kind);
+      }
+      const payload: CsharpExpression = { kind: "SimpleMemberAccessExpression", receiver: operand, name: "Value" };
+      return assignment(destination, { kind: "CastExpression", type, expression: nullForgiving(payload) });
+    }
+    if (operation.kind !== "conversion" || operation.to !== value.to) return refuse(statement.origin, value.kind);
+    if (operation.embedding.kind === "native-sum") {
+      const injection = operation.embedding.injection;
+      const constant = value.operand.kind === "constant" ? body.constants[value.operand.constant] : undefined;
+      const expression = injection.fit === "literal-fit" && constant?.value.kind === "literal"
+        ? renderLiteral(types, injection.alternative, constant.value.value, names.addressWidth)
+        : indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
+      return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
+    }
+    if (operation.embedding.kind !== "conversion" || operation.embedding.check.kind !== "none")
       return refuse(statement.origin, value.kind);
     const { from, to, embedding } = operation;
     const source = types.terms[from];
@@ -743,6 +772,17 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       return assignment(destination, embedding.conversion === "numeric" ? { kind: "UncheckedExpression", expression: conversion } : conversion);
     }
     const target = optionalPayload(types, to);
+    const destinationType = types.terms[to];
+    if (target === null && destinationType?.kind === "optional" && types.terms[destinationType.value]?.kind === "union") {
+      if (embedding.conversion === "absence" && absenceType(types, from)) {
+        const type = names.type(to);
+        return type === null ? refuse(statement.origin, value.kind) : assignment(destination, { kind: "DefaultExpression", type });
+      }
+      if (embedding.conversion === "optional-injection" && from === destinationType.value) {
+        const operand = operandOf(body, types, names, value.operand);
+        return operand === null ? refuse(statement.origin, value.kind) : assignment(destination, operand);
+      }
+    }
     if (embedding.conversion === "literal-fit" && value.operand.kind === "constant") {
       const row = body.constants[value.operand.constant];
       const expression = row?.type === from && row.value.kind === "literal"
@@ -767,7 +807,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       || embedding.conversion === "string-reference-view" || embedding.conversion === "nominal-reference-view"
       || embedding.conversion === "callable" && source?.kind === "callable" && types.terms[target ?? to]?.kind === "callable"
       || target !== null && (embedding.conversion === "absence" && absenceType(types, from)
-        || embedding.conversion === "union-injection" && (from === target || literalFitsCarrier(target)
+        || embedding.conversion === "optional-injection" && (from === target || literalFitsCarrier(target)
           || source?.kind === "literal" && source.value.kind === "string" && targetType?.kind === "union"
             && nativeStringUnionBaseOf(targetType, null, id => types.terms[id], () => true) === source.base));
     const expression = sameCarrier ? indexedRead ? indexed.location : operandOf(body, types, names, value.operand) : null;
@@ -780,6 +820,36 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     if (operand === null) return refuse(statement.origin, value.kind);
     const resultType = types.terms[result];
     if (usesNativeLength(value, types)) return assignment(destination, lengthOf(operand));
+    if (operation.kind === "runtime-category" && resultType?.kind === "string") {
+      const source = value.operation.decision.operands[0];
+      const term = source === undefined ? undefined : types.terms[source];
+      const payload = term?.kind === "optional" ? types.terms[term.value] : term;
+      if (operation.present !== "union") return refuse(statement.origin, value.kind);
+      const arms: CsharpSwitchExpressionArm[] = [];
+      const label = (value: string): CsharpExpression => ({ kind: "LiteralExpression", value });
+      let delegate = false;
+      const selected = visitNativeSum(payload, id => types.terms[id], () => true, (member, alternative) => {
+        const category = alternative.kind === "string" ? "string" : alternative.kind === "callable" ? "function"
+          : alternative.kind === "primitive" ? alternative.primitive === "bool" ? "boolean"
+            : operation.numericBases.find(row => row.primitive === alternative.primitive)?.base
+          : alternative.kind === "intrinsic" && alternative.intrinsic === "bigint" ? "bigint" : "object";
+        if (category === undefined) return "unavailable";
+        if (category === "object" || category === "function" && delegate) return "continue";
+        const type = category === "function" ? systemType("Delegate") : names.type(member);
+        if (type === null) return "unavailable";
+        delegate ||= category === "function";
+        arms.push({ pattern: { kind: "DeclarationPattern", type, designation: "_" }, expression: label(category) });
+        return "continue";
+      });
+      if (selected === "unavailable" || selected === "resource-stop") return refuse(statement.origin, value.kind);
+      const first = arms[0];
+      if (arms.length === 1 && first?.pattern.kind === "DeclarationPattern")
+        return assignment(destination, { kind: "ConditionalExpression",
+          condition: { kind: "IsPatternExpression", expression: operand, type: first.pattern.type },
+          whenTrue: first.expression, whenFalse: label("object") });
+      arms.push({ pattern: { kind: "DiscardPattern" }, expression: label("object") });
+      return assignment(destination, { kind: "SwitchExpression", expression: operand, arms });
+    }
     if (operation.kind === "class-test") {
       if (resultType?.kind !== "primitive" || resultType.primitive !== "bool") return refuse(statement.origin, "native class predicate");
       const type = names.classTest(operation.target.owner);
@@ -1116,8 +1186,23 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
         if (receiver === null || omitted || end.callee.role === "setter" && end.destination !== null)
           return refuse(end.origin, "structural property receiver or value");
         const getter = end.callee.role === "getter";
-        const selected = selectedMemberExpression(receiver, objectShapeMemberTargetName(end.callee.name), [], arguments_,
+        const property = objectShapeMemberTargetName(end.callee.name);
+        const storage = end.receiver?.kind === "place" ? body.places[end.receiver.place]?.storage
+          : end.receiver?.kind === "constant" ? body.constants[end.receiver.constant]?.type : undefined;
+        const cases = storage === undefined ? null : names.unionCases(storage);
+        let selected: CsharpExpression | undefined;
+        if (cases === null) selected = selectedMemberExpression(receiver, property, [], arguments_,
           getter ? { operation: "property-get" } : { operation: "property-set", valueParameterIndex: 0 });
+        else {
+          if (!getter || arguments_.length !== 0) return refuse(end.origin, "a common property read");
+          const arms: CsharpSwitchExpressionArm[] = [];
+          for (const type of cases) {
+            const designation = names.generated(`case${block.id}_${arms.length}`);
+            arms.push({ pattern: { kind: "DeclarationPattern", type, designation },
+              expression: { kind: "SimpleMemberAccessExpression", receiver: name(designation), name: property } });
+          }
+          selected = { kind: "SwitchExpression", expression: receiver, arms };
+        }
         if (selected === undefined) return refuse(end.origin, "structural property operands");
         if (getter && end.destination === null) return transfer(end.next, [{ kind: "LocalDeclarationStatement",
           name: names.generated(`ignoredProperty${block.id}`), type: { kind: "IdentifierName", name: "var" }, initializer: selected }]);

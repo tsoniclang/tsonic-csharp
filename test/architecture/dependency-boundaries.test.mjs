@@ -54,7 +54,7 @@ test("C# runtime-reference construction has one owner and preserves core target 
 
 test("compiler-intrinsic value carriers belong to the core C# runtime", () => {
   const carriers = readPackageFile("src/target-model/types/runtime-carriers.ts");
-  for (const typeName of ["TsValue", "TsUnion", "TsThrownValueException", "TsObject", "TsArray", "TsFunction"]) {
+  for (const typeName of ["TsValue", "TsThrownValueException", "TsObject", "TsArray", "TsFunction"]) {
     assert.match(carriers, new RegExp(`Tsonic\\.CSharp\\.Runtime\\.${typeName}`, "u"));
     assert.doesNotMatch(carriers, new RegExp(`Tsonic\\.CSharp\\.Js\\.${typeName}`, "u"));
   }

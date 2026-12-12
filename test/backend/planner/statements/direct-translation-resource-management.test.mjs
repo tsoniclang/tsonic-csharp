@@ -182,7 +182,7 @@ test("await using accepts the exact synchronous-disposer fallback", () => {
   assert.doesNotMatch(source, /AddAsync<Resource>/);
 });
 
-test("await using dispatches mixed exact runtime-union disposers", () => {
+test("await using dispatches mixed exact native union disposers", () => {
   const source = compileResourceManagement(`
     class SyncResource {
       [Symbol.dispose](): void {}
@@ -198,8 +198,9 @@ test("await using dispatches mixed exact runtime-union disposers", () => {
     }
   `);
 
-  assert.match(source, /AddAsync<Tsonic\.CSharp\.Runtime\.Union</);
-  assert.match(source, /async \(Tsonic\.CSharp\.Runtime\.Union/);
+  assert.match(source, /union \w+\((?:SyncResource, AsyncResource|AsyncResource, SyncResource)\);/u);
+  assert.match(source, /AddAsync<\w+>/u);
+  assert.match(source, /async \(/u);
   assert.match(source, /\.Dispose\(\)/);
   assert.match(source, /await .*\.DisposeAsync\(\)/);
 });
@@ -291,7 +292,7 @@ test("await using in for-await-of disposes each selected async resource", () => 
   assert.match(source, /await .*\.DisposeAndThrowAsync/);
 });
 
-test("using dispatches exact runtime-union resource alternatives", () => {
+test("using dispatches exact native union resource alternatives", () => {
   const source = compileResourceManagement(`
     class First {
       [Symbol.dispose](): void {}
@@ -305,11 +306,10 @@ test("using dispatches exact runtime-union resource alternatives", () => {
     }
   `);
 
-  assert.match(source, /Add<Tsonic\.CSharp\.Runtime\.Union<First, Second>\?>/);
-  assert.match(source, /\.Is1\(\)/);
-  assert.match(source, /\.As1\(\)\.Dispose\(\)/);
-  assert.match(source, /\.Is2\(\)/);
-  assert.match(source, /\.As2\(\)\.Dispose\(\)/);
+  assert.match(source, /union \w+\((?:First, Second|Second, First)\);/u);
+  assert.match(source, /Add<\w+>/u);
+  assert.match(source, /(?:is|case) First (\w+)[\s\S]*?\1\.Dispose\(\)/u);
+  assert.match(source, /(?:is|case) Second (\w+)[\s\S]*?\1\.Dispose\(\)/u);
 });
 
 test("generator-owned using fails closed at the native suppression boundary", () => {

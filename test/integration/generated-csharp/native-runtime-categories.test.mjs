@@ -60,15 +60,12 @@ for (const library of ["native", "es5"]) {
   });
 }
 
-test("typeof retains the original failed name and refuses a mixed value without a selected representation", async () => {
-  for (const [expression, token, code] of [["typeof missing", "missing", "TS2304"],
-    ["typeof value", "typeof value", "TSONIC_RUNTIME_CATEGORY"]]) {
-    const authored = `export function read(value: string | number): string { return ${expression}; }`;
-    const result = await compileReflectedSource(authored, ["read"], () => assert.fail("A refused input reached emission."));
-    assert.equal(result.kind, "refused");
-    assert.deepEqual(result.diagnostics.map(row => [row.code.rendered, row.site.origin.start, row.site.origin.length]),
-      [[code, authored.indexOf(token), token.length]]);
-  }
+test("typeof retains the original failed name even with a mixed argument", async () => {
+  const authored = "export function read(value: string | number): string { return typeof missing; }";
+  const result = await compileReflectedSource(authored, ["read"], () => assert.fail("A refused input reached emission."));
+  assert.equal(result.kind, "refused");
+  assert.deepEqual(result.diagnostics.map(row => [row.code.rendered, row.site.origin.start, row.site.origin.length]),
+    [["TS2304", authored.indexOf("missing"), "missing".length]]);
 });
 
 test("a category guard cannot prove presence for a changed cell, another cell or a test that allows absence", async () => {
@@ -84,13 +81,28 @@ test("a category guard cannot prove presence for a changed cell, another cell or
   }
 });
 
-test("an unavailable native argument injection reports the authored call before handoff", async () => {
-  for (const payload of ["number | string", "number | string | undefined"]) {
-    const authored = `function accept(value: ${payload}): boolean { return true; }
-      export function run(): boolean { return accept(2); }`;
-    const result = await compileReflectedSource(authored, ["run"], () => assert.fail("An unavailable injection reached emission."));
-    assert.equal(result.kind, "refused");
-    assert.deepEqual(result.diagnostics.map(row => [row.code.rendered, row.site.origin.start, row.site.origin.length]),
-      [["TSONIC_NO_APPLICABLE_NATIVE_CANDIDATE", authored.indexOf("accept(2)"), "accept(2)".length]]);
-  }
+test("mixed native arguments and returns share the same cases with or without absence", async () => {
+  const authored = `
+    type Choice = number | string;
+    function accept(value: Choice): boolean { return typeof value === "number"; }
+    function maybe(value: Choice | undefined): boolean { return typeof value === "number"; }
+    export function run(): boolean { return accept(2) && maybe(2) && !maybe(undefined); }
+    export function read(value: Choice): string { return typeof value; }
+    export function select(flag: boolean): Choice { return flag ? 1.25 : "one"; }
+  `;
+  const result = await compileReflectedSource(authored, ["run", "read", "select"],
+    (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const module = result.value.artifacts.find(artifact => artifact.path === "Module.cs");
+  assert.ok(module);
+  assert.match(module.text, /public union Choice\(string, double\);/u);
+  assert.equal(module.text.match(/\bunion /gu)?.length, 1);
+  assert.doesNotMatch(module.text, /Choice\?|\bdynamic\b|\bobject\b\s+\w+\(|\(object\)/u);
+  const actual = runNative(module, `
+    System.Console.WriteLine(Module.run());
+    System.Console.WriteLine(Module.read(Module.select(true)));
+    System.Console.WriteLine(Module.read(Module.select(false)));
+    System.Console.Write(Module.select(true).Value is double value && value == 1.25);
+  `, { nullable: true });
+  assert.equal(actual, "True\nnumber\nstring\nTrue");
 });

@@ -91,8 +91,6 @@ export function csharpNativeFacts(addressWidth: 32 | 64 | null, profile: Pick<Na
     nominalReferenceView: "preserve-reference",
     nativeCallableCreation: "allocated-reference",
     nativeReferenceEquality: "callable-and-nominal",
-    nonOptionalSumConstruction: null,
-    nonOptionalSumProjection: null,
     geometry: { layouts: [] },
   };
 }

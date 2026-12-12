@@ -8,6 +8,7 @@ export type {
   CsharpNamespace,
   CsharpStructDeclaration,
   CsharpTypeDeclaration,
+  CsharpUnionDeclaration,
   CsharpUsing,
 } from "./declarations.js";
 export type {

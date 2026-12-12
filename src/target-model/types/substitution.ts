@@ -3,7 +3,6 @@ import type {
 } from "./model.js";
 import type {
   CsharpObjectShapeFact,
-  CsharpRuntimeUnionTargetTypeRef,
   CsharpTargetNamedTypeRef,
   CsharpTaskTargetTypeRef,
 } from "./model.js";
@@ -12,7 +11,8 @@ import {
   isCsharpNullableReferenceTargetType,
   getCsharpNullableElementTargetType,
 } from "./nullable.js";
-import { getCsharpRuntimeUnionArms, getCsharpGenericOptionalParts, isCsharpAbsenceTargetType } from "./runtime-carriers.js";
+import { getCsharpGenericOptionalParts } from "./projections.js";
+import { isCsharpAbsenceTargetType } from "./runtime-carriers.js";
 import {
   targetTypeRefEquals,
 } from "./equality.js";
@@ -59,8 +59,6 @@ export function substituteTargetTypeParameters(
       const denseMutableElementType = (type as CsharpTargetNamedTypeRef).csharpDenseMutableElementType;
       const baseType = (type as CsharpTargetNamedTypeRef).csharpBaseType;
       const taskResultType = (type as Partial<CsharpTaskTargetTypeRef>).csharpTaskResultType;
-      const runtimeUnionArms = (type as Partial<CsharpRuntimeUnionTargetTypeRef>).csharpRuntimeUnionArms;
-      const runtimeUnionObjectShapes = (type as Partial<CsharpRuntimeUnionTargetTypeRef>).csharpRuntimeUnionObjectShapes;
       const delegateSignature = (type as CsharpTargetNamedTypeRef).csharpDelegateSignature;
       const methodValue = (type as CsharpTargetNamedTypeRef).csharpMethodValue;
       const factory = (type as CsharpTargetNamedTypeRef).csharpClassFactory;
@@ -103,12 +101,6 @@ export function substituteTargetTypeParameters(
         ...(taskResultType === undefined
           ? {}
           : { csharpTaskResultType: substituteTargetTypeParameters(taskResultType, substitutions) }),
-        ...(runtimeUnionArms === undefined
-          ? {}
-          : { csharpRuntimeUnionArms: runtimeUnionArms.map((arm) => substituteTargetTypeParameters(arm, substitutions)) }),
-        ...(runtimeUnionObjectShapes === undefined
-          ? {}
-          : { csharpRuntimeUnionObjectShapes: runtimeUnionObjectShapes.map((objectShape) => substituteObjectShapeFactTargetTypeParameters(objectShape, substitutions)) }),
         ...(delegateSignature === undefined
           ? {}
           : {
@@ -187,20 +179,6 @@ export function inferCsharpTargetTypeParameterBindings(
     if (optional !== undefined) {
       return isCsharpAbsenceTargetType(right) ||
         match(optional, getCsharpGenericOptionalParts(right)?.element ?? getCsharpNullableElementTargetType(right) ?? right);
-    }
-    const patternArms = getCsharpRuntimeUnionArms(left);
-    if (patternArms !== undefined && getCsharpRuntimeUnionArms(right) === undefined) {
-      const candidates = patternArms.flatMap(arm => {
-        const selected = inferCsharpTargetTypeParameterBindings(arm, right, parameterIdentities);
-        return selected === undefined ? [] : [selected];
-      });
-      if (candidates.length !== 1) return false;
-      for (const [name, type] of candidates[0]!) {
-        const existing = bindings.get(name);
-        if (existing !== undefined && !targetTypeRefEquals(existing, type)) return false;
-        bindings.set(name, type);
-      }
-      return true;
     }
     if (left.kind !== right.kind) {
       return false;

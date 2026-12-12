@@ -19,7 +19,7 @@ test("selected native constructors test closed payloads without copying them", {
   const end = output.indexOf("public static bool match(");
   assert.ok(start >= 0 && end > start);
   const pattern = output.slice(start, end);
-  assert.match(pattern, /\.As2\(\) is Tsonic\.CSharp\.Js\.RegExp/u);
+  assert.match(pattern, /\bvalue is Tsonic\.CSharp\.Js\.RegExp/u);
   assert.doesNotMatch(pattern, /\(object\?\)value\b|\bnew\b|\.Clone\(|\.ToArray\(/u);
   executeCsharpConstruction(compiled, "closed-native-instance-tests");
 });

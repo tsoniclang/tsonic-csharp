@@ -6,16 +6,12 @@ export function createCsharpProviderPackage(
   definition: CsharpProviderPackageDefinition,
 ) {
   const snapshot = snapshotCsharpProviderPackage(definition);
-  const moduleOwnership = Object.freeze(snapshot.moduleSpecifiers.map((entry) => Object.freeze({
-    specifierPrefix: entry.moduleSpecifier,
-    ...(entry.message === undefined ? {} : { message: entry.message }),
-  })));
   return Object.freeze({
     kind: "target-capability",
     id: snapshot.id,
     targetId: "csharp",
     displayName: snapshot.displayName,
-    moduleOwnership,
+    moduleOwnership: snapshot.moduleOwnership,
     sourceCompilerContributions(context: { readonly selectedSurfaceIds: readonly string[] }) {
       const selectedSurfaceIds = Object.freeze([...context.selectedSurfaceIds]);
       return {

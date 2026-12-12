@@ -33,6 +33,7 @@ export function typeDeclarationHeaderRequiresUnsafe(
     case "InterfaceDeclaration":
       return (declaration.interfaces ?? []).some(csharpTypeRequiresUnsafe) ||
         typeParametersRequireUnsafe(declaration.typeParameters);
+    case "UnionDeclaration":
     case "EnumDeclaration":
       return false;
   }

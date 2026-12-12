@@ -189,7 +189,7 @@ export type CsharpTargetNamedTypeRef = Extract<TargetTypeRef, { readonly kind: "
   readonly csharpNullableReference?: true;
   readonly csharpRender?: CsharpTargetTypeRenderShape;
   readonly csharpThrowable?: true;
-  readonly csharpSpecialType?: "string" | "void" | "nullable";
+  readonly csharpSpecialType?: "string" | "void" | "nullable" | "union";
   readonly csharpSourceDeclarationKind?: "class" | "interface" | "enum" | "struct";
   readonly csharpBaseType?: TargetTypeRef;
   readonly csharpValueType?: true;
@@ -227,9 +227,6 @@ export type CsharpTargetNamedTypeRef = Extract<TargetTypeRef, { readonly kind: "
   readonly csharpGeneratorProtocol?: CsharpGeneratorProtocol;
   readonly csharpIteratorResultProtocol?: CsharpIteratorResultProtocol;
   readonly csharpFlowRefinementRepresentation?: "identity";
-  readonly csharpRuntimeUnionArms?: readonly TargetTypeRef[];
-  readonly csharpSourceUnionIdentity?: string;
-  readonly csharpRuntimeUnionObjectShapes?: readonly (CsharpObjectShapeFact | undefined)[];
   readonly csharpJsSurfaceKind?:
     | "map"
     | "set"
@@ -548,9 +545,4 @@ export type CsharpDelegateTargetTypeRef = CsharpTargetNamedTypeRef & {
 
 export type CsharpTaskTargetTypeRef = CsharpTargetNamedTypeRef & {
   readonly csharpTaskResultType: TargetTypeRef;
-};
-
-export type CsharpRuntimeUnionTargetTypeRef = CsharpTargetNamedTypeRef & {
-  readonly csharpRuntimeUnionArms: readonly TargetTypeRef[];
-  readonly csharpRuntimeUnionObjectShapes?: readonly (CsharpObjectShapeFact | undefined)[];
 };

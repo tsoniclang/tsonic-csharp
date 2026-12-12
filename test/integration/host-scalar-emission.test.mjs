@@ -3136,7 +3136,7 @@ test("a fixed optional formal consumes a constructed argument and its actual ref
       assert.equal(operations.filter(row => row.kind === "allocate-reference").length, name === "inline" ? 1 : 0, name);
       assert.equal(allocationBody.mir.blocks.filter(row => row.terminator.kind === "allocate-reference").length, 1, name);
       const injections = caller.mir.blocks.flatMap(row => row.statements).filter(row => row.kind === "assign"
-        && row.value.kind === "convert" && row.value.operation.decision.operation.embedding.conversion === "union-injection");
+        && row.value.kind === "convert" && row.value.operation.decision.operation.embedding.conversion === "optional-injection");
       assert.equal(injections.length, 1, name);
       assert.equal(program.index.types.terms[injections[0].value.to].kind, "optional");
       assert.deepEqual(invocation.arguments, [{ kind: "value", passing: "by-value", operand: { kind: "place", place: injections[0].place } }]);

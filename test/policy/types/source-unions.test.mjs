@@ -1,39 +1,39 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createCsharpSourceUnionIndex } from "../../../dist/policy/types/resolution/source-unions.js";
-import { csharpRuntimeUnionTargetType, csharpSourcePrimitiveTargetType, csharpStringTargetType } from "../../../dist/target-model/types/index.js";
+import * as provider from "../../../dist/public/provider.js";
+import { resolveCsharpOptionalStorage } from "../../../dist/target-model/types/optional-storage.js";
+import { compileReflectedSource, runNative } from "../../helpers/native-source-package.mjs";
 
-test("source union evidence preserves generic bindings and rejects ambiguous native members", () => {
-  const parameter = { declaration: {} };
-  const wide = {};
-  const text = {};
-  const foreign = {};
-  const queries = {
-    declarations: { typeSymbol: type => type.declaration === undefined ? undefined : type,
-      primarySymbolDeclaration: symbol => symbol.declaration },
-    types: { isUnion: () => false, isNullish: () => false, isTypeReference: () => false,
-      aliasApplication: () => undefined, couldContainTypeVariables: type => type.declaration !== undefined,
-      stringLiteralValue: () => undefined,
-      isIdentical: (left, right) => left === right },
-  };
-  const integer = csharpSourcePrimitiveTargetType("uint64");
-  const string = csharpStringTargetType();
-  const carrier = csharpRuntimeUnionTargetType([integer, string]);
-  const index = createCsharpSourceUnionIndex();
-  assert.equal(index.select(carrier, wide, queries).kind, "unavailable");
-  const sourceBindings = new Map([[parameter.declaration, { sourceType: wide, targetType: integer }]]);
-  assert.equal(index.retain(carrier, [{ source: parameter, carrier: integer }, { source: text, carrier: string }],
-    queries, { depth: 0, sourceBindings }), carrier);
-  sourceBindings.clear();
-  assert.deepEqual(index.select(carrier, wide, queries), { kind: "resolved", carrier: integer });
-  assert.deepEqual(index.select(carrier, text, queries), { kind: "resolved", carrier: string });
-  assert.equal(index.select(carrier, foreign, queries).kind, "rejected");
-  const signed = csharpSourcePrimitiveTargetType("int64");
-  const ambiguous = csharpRuntimeUnionTargetType([integer, signed]);
-  index.retain(ambiguous, [{ source: wide, carrier: integer }, { source: wide, carrier: signed }], queries, { depth: 0 });
-  assert.equal(index.select(ambiguous, wide, queries).kind, "rejected");
-  const outer = csharpRuntimeUnionTargetType([carrier, signed]);
-  index.retain(outer, [{ source: {}, carrier }, { source: foreign, carrier: signed }], queries, { depth: 0 });
-  assert.deepEqual(index.select(outer, wide, queries), { kind: "resolved", carrier: integer });
-  assert.deepEqual(index.select(outer, foreign, queries), { kind: "resolved", carrier: signed });
+test("providers cannot supply a competing union factory or recombination policy", () => {
+  assert.equal("csharpRuntimeUnionTargetType" in provider, false);
+  assert.equal("combineCsharpTargetUnionMembers" in provider, false);
+});
+
+test("a provider union has one physical storage type even as an optional generic argument", () => {
+  const actual = provider.csharpTargetNamedType("Provider.Input", undefined,
+    provider.csharpQualifiedTypeRenderShape("Provider", "Input"), { specialType: "union" });
+  const storage = resolveCsharpOptionalStorage({ kind: "optional", part: "storage", arguments: [actual] }, actual);
+  const operations = resolveCsharpOptionalStorage({ kind: "optional", part: "operations", arguments: [actual] }, actual);
+  assert.equal(storage, actual);
+  assert.equal(operations.id, "Tsonic.CSharp.Runtime.UnionOptionalStorage`1");
+  assert.deepEqual(operations.typeArguments, [actual]);
+});
+
+test("reordered aliases name the same emitted choice while a singleton stays scalar", async () => {
+  const result = await compileReflectedSource(`
+    type First = number | string;
+    type Second = string | number;
+    type Scalar = string | string;
+    export function pass(value: First): Second { return value; }
+    export function echo(value: Scalar): Scalar { return value; }
+  `, ["pass", "echo"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const module = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.match(module.text, /public static global::(\w+) pass\(global::\1 value\)/u);
+  assert.equal(module.text.match(/\bunion /gu)?.length, 1);
+  assert.match(module.text, /public static string echo\(string value\)/u);
+  assert.equal(runNative(module, `
+    var text = new string('x', 3);
+    System.Console.Write(object.ReferenceEquals(Module.pass(text).Value, Module.echo(text)));
+  `, { nullable: true }), "True");
 });

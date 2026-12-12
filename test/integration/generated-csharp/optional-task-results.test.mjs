@@ -45,7 +45,7 @@ test("void-bearing Task returns retain one native absence and precise completion
   ` });
   assertCsharpCompilationSucceeded(compiled);
   const source = [...compiled.artifacts].filter(([path]) => path.endsWith(".cs")).map(([, text]) => text).join("\n");
-  assert.doesNotMatch(source, /Union<[^;]*void>/);
+  assert.doesNotMatch(source, /\bunion [^;]*\bvoid\b/);
   assert.match(source, /Task\? choose/);
   executeCsharpConstruction(compiled, "optional-task-results", true);
 });
