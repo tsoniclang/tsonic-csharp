@@ -22,7 +22,7 @@ export function applyCsharpLanguageRequiredUnsafeContexts(
   unit: CsharpCompilationUnit,
   dialect: CsharpLanguageDialect,
 ): CsharpCompilationUnit {
-  if (dialect !== "csharp14") {
+  if (dialect !== "csharp15") {
     return unit;
   }
   return {

@@ -277,7 +277,7 @@ test(".NET reflection provider preserves exact constructor facts including point
 test(".NET reflection provider rejects unsupported target frameworks instead of drifting", () => {
   assert.throws(
     () => createDotnetReflectionTypeDataProvider({ targetFramework: "net9.0" }),
-    /target framework 'net9\.0' must be a \.NET 10-or-later framework/u,
+    /target framework 'net9\.0' must be a \.NET 11-or-later framework/u,
   );
 });
 test(".NET reflection provider rejects missing explicit references instead of silently omitting them", () => {

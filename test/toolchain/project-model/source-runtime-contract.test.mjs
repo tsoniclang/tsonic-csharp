@@ -33,20 +33,20 @@ function context(framework) {
 
 test("an injected provider toolchain cannot contradict the selected compilation", () => {
   const toolchain = Object.freeze({
-    projectDirectory: process.cwd(), sdkRoot: "/sdk", sdkVersion: "10.0.400",
-    toolTargetFramework: "net10.0", targetFramework: "net10.0", platformDirectory: "/sdk/shared/10.0.11",
+    projectDirectory: process.cwd(), sdkRoot: "/sdk", sdkVersion: "11.0.100",
+    toolTargetFramework: "net11.0", targetFramework: "net11.0", platformDirectory: "/sdk/shared/11.0.11",
   });
   const options = {
     toolchain, toolProjectPath: resolve("tools/dotnet-type-provider/DotnetTypeProvider.csproj"),
     toolBuildRoot: resolve(".temp/source-runtime-contract/provider"),
   };
-  assert.throws(() => resolveDotnetProviderToolPaths({ ...options, targetFramework: "net11.0" }), /compilation framework/u);
+  assert.throws(() => resolveDotnetProviderToolPaths({ ...options, targetFramework: "net12.0" }), /compilation framework/u);
   assert.throws(() => resolveDotnetProviderToolPaths({ ...options, projectDirectory: resolve("other") }), /compilation project directory/u);
-  assert.equal(resolveDotnetProviderToolPaths({ ...options, targetFramework: "net10.0", projectDirectory: process.cwd() }).toolchain, toolchain);
+  assert.equal(resolveDotnetProviderToolPaths({ ...options, targetFramework: "net11.0", projectDirectory: process.cwd() }).toolchain, toolchain);
 });
 
 test("project and selected-source emission use C# namespace identifiers without ASCII restrictions", () => {
-  const selected = context("net10.0");
+  const selected = context("net11.0");
   const classify = namespace => analyzeCsharpProject(createCsharpTargetConfiguration({
     ...selected.target, options: { ...selected.target.options, namespace },
   }, process.cwd(), resolve(".temp/source-runtime-contract/out")), []);
@@ -87,7 +87,7 @@ test("a native project resolves only its selected runtime and a missing JS runti
 
 test("runtime source projects give restore and build one immutable framework-specific project graph", () => {
   const projects = new Set();
-  for (const framework of ["net10.0", "net11.0", "net12.0", "net42.0"]) {
+  for (const framework of ["net11.0", "net12.0", "net13.0", "net42.0"]) {
     const selected = context(framework);
     const { reference, artifact } = csharpRuntimeProjectReference(selected, csharpJsRuntimeSource);
     const { reference: core } = csharpRuntimeProjectReference(selected, csharpCoreRuntimeSource);
@@ -107,15 +107,15 @@ test("runtime source projects give restore and build one immutable framework-spe
 });
 
 test("framework default is explicit and validation admits future versions, not malformed or old selections", () => {
-  assert.equal(readCsharpTargetFramework({ id: "csharp" }), "net10.0");
-  for (const framework of ["net10.0", "net11.0", "net12.0", "net11.0-windows10.0.26100.0"]) {
+  assert.equal(readCsharpTargetFramework({ id: "csharp" }), "net11.0");
+  for (const framework of ["net11.0", "net12.0", "net13.0", "net11.0-windows10.0.26100.0"]) {
     assert.equal(readCsharpTargetFramework(context(framework).target), framework);
     assert.equal(validateDotnetReflectionTargetFramework({ targetFramework: framework }, { targetFramework: framework }), undefined);
   }
-  for (const framework of ["net8.0", "net9.0", "netstandard2.1", "net10", "net10.0;Injected=true", "net10.0\n", "net010.0", "net9007199254740993.0"]) {
+  for (const framework of ["net8.0", "net9.0", "net10.0", "net10.0-windows", "netstandard2.1", "net10", "net11.0;Injected=true", "net11.0\n", "net010.0", "net9007199254740993.0"]) {
     assert.throws(() => parseCsharpTargetFramework(framework), /framework/u);
   }
-  assert.equal(validateDotnetReflectionTargetFramework({ targetFramework: "net11.0" }, { targetFramework: "net10.0" }).code,
+  assert.equal(validateDotnetReflectionTargetFramework({ targetFramework: "net12.0" }, { targetFramework: "net11.0" }).code,
     "DOTNET_REFLECTION_TARGET_FRAMEWORK_MISMATCH");
 });
 
@@ -125,7 +125,7 @@ test("source-project analysis rejects missing, cyclic, forged and conflicting na
   for (const mutate of [
     (values) => values.splice(0, 1),
     (values) => { values[0].attributes.DirectoryBuildPropsPath = "relative.props"; },
-    (values) => { values[1].attributes.AdditionalProperties = "TargetFramework=net10.0"; },
+    (values) => { values[1].attributes.AdditionalProperties = "TargetFramework=net11.0"; },
     (values) => { values[0].attributes.TsonicSelfProject = values[0].include; },
     (values) => values.push({ ...values[0], attributes: { DirectoryBuildPropsPath: resolve("Other.props") } }),
   ]) {
@@ -142,16 +142,16 @@ test("source-project analysis rejects missing, cyclic, forged and conflicting na
 
 test("platform selection never substitutes the tooling runtime for the requested framework", () => {
   const output = [
-    "Microsoft.NETCore.App 10.0.9 [/sdk/shared/Microsoft.NETCore.App]",
-    "Microsoft.NETCore.App 10.0.11 [/sdk/shared/Microsoft.NETCore.App]",
-    "Microsoft.NETCore.App 11.0.0-rc.1.26425.128 [/sdk/shared/Microsoft.NETCore.App]",
-    "Microsoft.AspNetCore.App 11.0.0-rc.1.26425.128 [/sdk/shared/Microsoft.AspNetCore.App]",
+    "Microsoft.NETCore.App 11.0.9 [/sdk/shared/Microsoft.NETCore.App]",
+    "Microsoft.NETCore.App 11.0.11 [/sdk/shared/Microsoft.NETCore.App]",
+    "Microsoft.NETCore.App 12.0.0-rc.1.26425.128 [/sdk/shared/Microsoft.NETCore.App]",
+    "Microsoft.AspNetCore.App 12.0.0-rc.1.26425.128 [/sdk/shared/Microsoft.AspNetCore.App]",
   ].join("\n");
-  assert.equal(selectDotnetPlatformDirectory(output, "net10.0"), "/sdk/shared/Microsoft.NETCore.App/10.0.11");
-  assert.equal(selectDotnetPlatformDirectory(output, "net11.0"), "/sdk/shared/Microsoft.NETCore.App/11.0.0-rc.1.26425.128");
-  assert.throws(() => selectDotnetPlatformDirectory(output, "net12.0"), /No .NET 12.0 runtime/u);
-  assert.throws(() => selectDotnetPlatformDirectory(`${output}\nMicrosoft.NETCore.App invalid [/sdk]`, "net10.0"), /invalid runtime/u);
-  assert.throws(() => selectDotnetPlatformDirectory(`${output}\nMicrosoft.NETCore.App 10.0.11 [/other]`, "net10.0"), /ambiguous/u);
+  assert.equal(selectDotnetPlatformDirectory(output, "net11.0"), "/sdk/shared/Microsoft.NETCore.App/11.0.11");
+  assert.equal(selectDotnetPlatformDirectory(output, "net12.0"), "/sdk/shared/Microsoft.NETCore.App/12.0.0-rc.1.26425.128");
+  assert.throws(() => selectDotnetPlatformDirectory(output, "net13.0"), /No .NET 13.0 runtime/u);
+  assert.throws(() => selectDotnetPlatformDirectory(`${output}\nMicrosoft.NETCore.App invalid [/sdk]`, "net11.0"), /invalid runtime/u);
+  assert.throws(() => selectDotnetPlatformDirectory(`${output}\nMicrosoft.NETCore.App 11.0.11 [/other]`, "net11.0"), /ambiguous/u);
 });
 
 test("runtime project instances reject malformed paths, dependency injection and cycles", () => {

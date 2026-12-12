@@ -214,7 +214,7 @@ function fixtureCapability(referenceDirectory) {
           assemblyName: "UnsupportedMembersProviderFixture",
           packageName,
         }],
-        targetFramework: "net10.0",
+        targetFramework: "net11.0",
       }];
     },
   };

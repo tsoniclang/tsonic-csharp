@@ -760,7 +760,7 @@ test("Roslyn calls the selected static slot and cannot reselect a decoy overload
   mkdirSync(base, { recursive: true });
   const directory = mkdtempSync(resolve(base, "bound-member-"));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
-  writeFileSync(resolve(directory, "test.csproj"), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>');
+  writeFileSync(resolve(directory, "test.csproj"), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>');
   writeFileSync(resolve(directory, "Api.cs"), `namespace Fixture;
 public interface ISlot { static abstract int Create(); }
 public class Good : ISlot { public static int Create() => 7; }

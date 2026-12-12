@@ -117,11 +117,15 @@ test("project artifact emits NativeAOT only as an explicit C# target project pro
 });
 
 test("project artifact keeps language syntax and memory-safety rules independent", () => {
+  const stable = printCsharpProjectFile(planCsharpProjectFile(fakeInput({})));
+  assert.match(stable, /<TargetFramework>net11\.0<\/TargetFramework>/u);
+  assert.match(stable, /<LangVersion>15\.0<\/LangVersion>/u);
+  assert.doesNotMatch(stable, /<Features>|<LangVersion>preview/u);
   const syntaxOnly = printCsharpProjectFile(planCsharpProjectFile(fakeInput({
-    languageDialect: "csharp15-preview",
+    languageDialect: "preview",
   })));
   const updatedRules = printCsharpProjectFile(planCsharpProjectFile(fakeInput({
-    languageDialect: "csharp15-preview",
+    languageDialect: "preview",
     memorySafetyRules: "preview",
   })));
 
@@ -134,14 +138,18 @@ test("project artifact keeps language syntax and memory-safety rules independent
   );
   assert.throws(() => planCsharpProjectFile(fakeInput({
     memorySafetyRules: "preview",
-  })), /requires languageDialect='csharp15-preview'/u);
+  })), /requires languageDialect='preview'/u);
   assert.throws(() => planCsharpProjectFile(fakeInput({
-    languageDialect: "csharp15-preview",
+    languageDialect: "preview",
     memorySafetyRules: "latest",
   })), /memorySafetyRules/u);
 });
 
 test("C# target options reject retired compatibility controls", () => {
+  for (const languageDialect of ["csharp14", "csharp15-preview"]) {
+    assert.throws(() => validateCsharpTargetOptions({ id: "csharp", options: { languageDialect } }), /languageDialect/u);
+  }
+  assert.throws(() => validateCsharpTargetOptions({ id: "csharp", options: { memorySafetyRules: "csharp14" } }), /memorySafetyRules/u);
   assert.throws(
     () => validateCsharpTargetOptions({
       id: "csharp",
@@ -154,7 +162,7 @@ test("C# target options reject retired compatibility controls", () => {
       id: "csharp",
       options: { memorySafetyRules: "legacy" },
     }),
-    /must be either 'csharp14' or 'preview'/u,
+    /must be either 'csharp15' or 'preview'/u,
   );
 });
 

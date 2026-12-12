@@ -19,7 +19,7 @@ function assembly(name, variant, version, source, reference) {
   const project = join(directory, `${name}.csproj`);
   writeFileSync(project, `<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <AssemblyName>${name}</AssemblyName>
     <AssemblyVersion>${version}</AssemblyVersion>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>

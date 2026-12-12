@@ -26,7 +26,7 @@ export function executeCsharpConstruction(compiled, name, asynchronous = false, 
     ...additionalReferences,
   ];
   writeFileSync(join(root, "Proof.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
-<OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework>
+<OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework>
 <AllowUnsafeBlocks>${allowUnsafe}</AllowUnsafeBlocks>
 <Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors>
 </PropertyGroup><ItemGroup>${references.map(path => `<ProjectReference Include="${path}" />`).join("")}</ItemGroup></Project>`);

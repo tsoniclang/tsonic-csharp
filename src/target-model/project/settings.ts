@@ -26,7 +26,7 @@ export function csharpProjectProperties(configuration: Omit<CsharpTargetConfigur
   properties.set("TargetFramework", configuration.targetFramework);
   properties.set("Nullable", configuration.nullable === false ? "disable" : "enable");
   properties.set("ImplicitUsings", configuration.implicitUsings === true ? "enable" : "disable");
-  properties.set("LangVersion", configuration.languageDialect === "csharp14" ? "14.0" : "preview");
+  properties.set("LangVersion", configuration.languageDialect === "csharp15" ? "15.0" : "preview");
   properties.set("OutputType", configuration.outputType);
   if (configuration.memorySafetyRules === "preview") properties.set("Features", "updated-memory-safety-rules");
   if (configuration.publishAot !== undefined) properties.set("PublishAot", configuration.publishAot ? "true" : "false");

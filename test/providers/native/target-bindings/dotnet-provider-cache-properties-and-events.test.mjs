@@ -84,7 +84,7 @@ test(".NET reflection provider target-binding cache preserves member-complete bi
   const binding = provider.findTargetBindingByMetadataName("System.Exception");
   assert.ok(binding);
   assert.equal(
-    binding.members?.some((member) => member.id === `${binding.id}..ctor(System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e::System.String)`),
+    binding.members?.some((member) => member.id === `${binding.id}..ctor(System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e::System.String)`),
     true,
   );
   assert.equal(

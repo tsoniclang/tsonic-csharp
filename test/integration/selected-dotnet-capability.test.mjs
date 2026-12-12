@@ -53,7 +53,7 @@ test("an installed .NET capability supplies the selected external nominal and me
             providerIdentity: Object.defineProperty({ version: "1.0.0", target: "csharp", displayName: "Contracts" }, "id",
               { enumerable: true, get: once(index === 0 ? "acme.contracts.provider" : "acme.peer.provider") }),
             moduleSpecifierPolicy, referenceDirectoryUrl: ${JSON.stringify(pathToFileURL(outputDirectory + "/").href)},
-            assemblySourcePackages: [{ assemblyName: "Acme.CapabilityContracts", packageName: moduleSpecifierPolicy.packageName }], targetFramework: "net10.0" }));
+            assemblySourcePackages: [{ assemblyName: "Acme.CapabilityContracts", packageName: moduleSpecifierPolicy.packageName }], targetFramework: "net11.0" }));
           }
         };
       }`);
@@ -62,7 +62,7 @@ test("an installed .NET capability supplies the selected external nominal and me
     assert.equal(loaded.kind, "ok", loaded.diagnostics[0]?.message);
     (await import(pathToFileURL(entry).href)).replacePackageFields();
     const projectFile = resolve(root, "Example.csproj");
-    writeFileSync(projectFile, `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><Reference Include="Acme.CapabilityContracts"><HintPath>${assembly}</HintPath></Reference></ItemGroup></Project>`);
+    writeFileSync(projectFile, `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><Reference Include="Acme.CapabilityContracts"><HintPath>${assembly}</HintPath></Reference></ItemGroup></Project>`);
     const selection = { providerId: "csharp-provider", capabilityIds: [packageName], surfaceIds: [],
       target: { id: "csharp", surfaces: [], options: { kind: "record", fields: [["projectFile", projectFile]] } } };
     const paths = { projectDirectory: repo, targetOutputRoot: resolve(root, "generated"), cacheRoot: resolve(repo, ".temp/selected-cache") };
@@ -92,7 +92,7 @@ test("an installed .NET capability supplies the selected external nominal and me
     writeFileSync(resolve(root, "Module.cs"), result.value.artifacts[0].text);
     writeFileSync(resolve(root, "Program.cs"), 'System.Console.Write($"{Module.count(new Shared.Widget())}:{Module.other(new Shared.Widget())}");');
     execFileSync("dotnet", ["build", projectFile, "--nologo", "--disable-build-servers"], { cwd: root, encoding: "utf8" });
-    assert.equal(execFileSync("dotnet", [resolve(root, "bin/Debug/net10.0/Example.dll")], { cwd: root, encoding: "utf8" }), "101:101");
+    assert.equal(execFileSync("dotnet", [resolve(root, "bin/Debug/net11.0/Example.dll")], { cwd: root, encoding: "utf8" }), "101:101");
     for (const [conflict, message] of [["prefix", /duplicates module prefix/u], ["identity", /duplicates 'acme\.contracts\.provider@1\.0\.0'/u]]) {
       const conflictingRoot = resolve(root, "node_modules", conflict);
       mkdirSync(conflictingRoot, { recursive: true });

@@ -62,7 +62,7 @@ test("compilation-unit normalization retains only exact required using directive
         },
       }],
     }],
-  }, "csharp14");
+  }, "csharp15");
   assert.equal(qualifiedOnly.usings.length, 0);
 
   const required = finalizeCsharpCompilationUnit({
@@ -84,7 +84,7 @@ test("compilation-unit normalization retains only exact required using directive
         },
       }],
     }],
-  }, "csharp14");
+  }, "csharp15");
   assert.deepEqual(required.usings, [{
     kind: "UsingDirective",
     namespace: "System",
@@ -114,7 +114,7 @@ test("compilation-unit normalization retains only exact required using directive
         },
       }],
     }],
-  }, "csharp14");
+  }, "csharp15");
   assert.deepEqual(collision.usings, []);
   assert.match(
     printCsharpCompilationUnit(collision),

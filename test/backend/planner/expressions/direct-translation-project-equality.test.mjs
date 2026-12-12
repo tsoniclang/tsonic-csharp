@@ -24,7 +24,7 @@ System.Console.Write($"{Module.same(page, page)}:{Module.same(page, peer)}:{Modu
 
 test("strict equality does not select an overloaded operator on an actual provider reference", async () => {
   const runtimes = execFileSync("dotnet", ["--list-runtimes"], { encoding: "utf8" });
-  const platform = selectDotnetPlatformDirectory(runtimes, "net10.0");
+  const platform = selectDotnetPlatformDirectory(runtimes, "net11.0");
   const compiled = await compileReflectedSource(`
     import { Uri } from "@tsonic/dotnet/System.js";
     export function same(left: Uri, right: Uri): boolean { return left === right; }

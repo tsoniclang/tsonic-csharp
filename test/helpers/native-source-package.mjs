@@ -69,7 +69,7 @@ export function runNative(artifact, driver, { allowUnsafe = false, nullable = fa
   const project = mkdtempSync(resolve(parent, "host-scalar-emission-"));
   writeFileSync(resolve(project, artifact.path), artifact.text);
   writeFileSync(resolve(project, "Test.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
-<OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
+<OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
 <AllowUnsafeBlocks>${allowUnsafe}</AllowUnsafeBlocks>
 ${nullable ? "<Nullable>enable</Nullable>" : ""}
 ${platform === null ? "" : `<PlatformTarget>${platform}</PlatformTarget>`}

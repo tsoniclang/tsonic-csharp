@@ -18,7 +18,7 @@ function nativeAttributeProject(compiled, name, program) {
   }
   writeFileSync(join(root, "Program.cs"), program);
   writeFileSync(join(root, "Proof.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
-<OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable>
+<OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable>
 <TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup></Project>`);
   return spawnSync("dotnet", ["run", "--project", join(root, "Proof.csproj"), "-c", "Release", "--verbosity", "quiet"], {
     encoding: "utf8", timeout: 240_000, maxBuffer: 4_194_304,

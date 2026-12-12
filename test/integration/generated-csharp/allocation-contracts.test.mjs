@@ -50,7 +50,7 @@ test("direct module helpers and array literals execute without delegate or stagi
   }
   writeFileSync(join(root, "Program.cs"), 'if (!Tsonic.Generated.Index.run() || !await Tsonic.Generated.Index.runAsync()) throw new System.Exception("allocation contract");');
   writeFileSync(join(root, "Proof.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
-<OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable>
+<OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable>
 <TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup><ItemGroup>
 <ProjectReference Include="${join(testRepositoryRoots.csharpJs, "src/Tsonic.CSharp.Js/Tsonic.CSharp.Js.csproj")}" />
 </ItemGroup></Project>`);

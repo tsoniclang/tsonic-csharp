@@ -42,7 +42,7 @@ export function createCsharpStarterProject(
           }),
         ]),
         installUrl: "https://dotnet.microsoft.com/en-us/download/dotnet",
-        installInstructions: "Install a .NET 10-or-later SDK, not only the runtime. The starter defaults to net10.0; set target.options.targetFramework to the framework you intend to build and run.",
+        installInstructions: "Install a .NET 11-or-later SDK, not only the runtime. The starter defaults to net11.0; set target.options.targetFramework to the framework you intend to build and run.",
       }),
     ]),
   });

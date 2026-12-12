@@ -25,7 +25,7 @@ function install(root, packageOf, referenceDirectory, packageName, assemblies) {
         createTargetContributions: () => [{ kind: csharpDotnetProviderContributionKind,
           providerIdentity: { id, version: "1.0.0", target: "csharp", displayName: id },
           moduleSpecifierPolicy, referenceDirectoryUrl: ${JSON.stringify(pathToFileURL(referenceDirectory + "/").href)},
-          assemblySourcePackages: ${JSON.stringify(assemblies)}, targetFramework: "net10.0" }] };
+          assemblySourcePackages: ${JSON.stringify(assemblies)}, targetFramework: "net11.0" }] };
     }`);
   return { package: packageOf(packageRoot), packageName, packageRoot, entry };
 }
@@ -48,7 +48,7 @@ test("an installed declaration needs the actual cross-package CLR base owner, no
     const peer = install(root, fixture.packageOf, outputDirectory, "@fixture/peer",
       [consumerMapping, { ...dependencyMapping, packageName: "@fixture/peer" }]);
     const projectFile = resolve(root, "Example.csproj");
-    writeFileSync(projectFile, `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><Reference Include="MissingReference.Consumer"><HintPath>${consumerAssembly}</HintPath></Reference><Reference Include="MissingReference.Dependency"><HintPath>${dependencyAssembly}</HintPath></Reference></ItemGroup></Project>`);
+    writeFileSync(projectFile, `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><Reference Include="MissingReference.Consumer"><HintPath>${consumerAssembly}</HintPath></Reference><Reference Include="MissingReference.Dependency"><HintPath>${dependencyAssembly}</HintPath></Reference></ItemGroup></Project>`);
     const paths = { projectDirectory: repo, targetOutputRoot: resolve(root, "generated"), cacheRoot: resolve(repo, ".temp/selected-cache") };
     const specifier = "@fixture/consumer/MissingReference.Consumer.js";
     const source = `import type { BrokenConsumer } from "${specifier}";
@@ -77,7 +77,7 @@ export function preserve(value: BrokenConsumer) { return value; }`;
     writeFileSync(resolve(root, "Program.cs"), `var value = new MissingReference.Consumer.BrokenConsumer();
       System.Console.Write(object.ReferenceEquals(value, Module.preserve(value)));`);
     execFileSync("dotnet", ["build", projectFile, "--nologo", "--disable-build-servers"], { cwd: root, encoding: "utf8" });
-    assert.equal(execFileSync("dotnet", [resolve(root, "bin/Debug/net10.0/Example.dll")], { cwd: root, encoding: "utf8" }), "True");
+    assert.equal(execFileSync("dotnet", [resolve(root, "bin/Debug/net11.0/Example.dll")], { cwd: root, encoding: "utf8" }), "True");
     for (const packages of [[consumer], [consumer, peer]]) {
       const refused = await compile(packages, () => assert.fail("A missing checked dependency reached emission."));
       assert.equal(refused.kind, "refused", packages.map(row => row.packageName).join(", "));

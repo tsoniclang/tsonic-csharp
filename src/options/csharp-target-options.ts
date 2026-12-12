@@ -103,9 +103,9 @@ function validateCsharpSafetyConfiguration(
   languageDialect: CsharpLanguageDialect,
   memorySafetyRules: CsharpMemorySafetyRules,
 ): void {
-  if (memorySafetyRules === "preview" && languageDialect !== "csharp15-preview") {
+  if (memorySafetyRules === "preview" && languageDialect !== "preview") {
     throw new Error(
-      "C# target option memorySafetyRules='preview' requires languageDialect='csharp15-preview'.",
+      "C# target option memorySafetyRules='preview' requires languageDialect='preview'.",
     );
   }
 }
@@ -166,11 +166,11 @@ export function readCsharpLanguageDialect(
 ): CsharpLanguageDialect {
   const value = readOptionalStringOption(target, "languageDialect");
   if (value === undefined) {
-    return "csharp14";
+    return "csharp15";
   }
-  if (value !== "csharp14" && value !== "csharp15-preview") {
+  if (value !== "csharp15" && value !== "preview") {
     throw new Error(
-      "C# target option 'languageDialect' must be either 'csharp14' or 'csharp15-preview'.",
+      "C# target option 'languageDialect' must be either 'csharp15' or 'preview'.",
     );
   }
   return value;
@@ -181,11 +181,11 @@ export function readCsharpMemorySafetyRules(
 ): CsharpMemorySafetyRules {
   const value = readOptionalStringOption(target, "memorySafetyRules");
   if (value === undefined) {
-    return "csharp14";
+    return "csharp15";
   }
-  if (value !== "csharp14" && value !== "preview") {
+  if (value !== "csharp15" && value !== "preview") {
     throw new Error(
-      "C# target option 'memorySafetyRules' must be either 'csharp14' or 'preview'.",
+      "C# target option 'memorySafetyRules' must be either 'csharp15' or 'preview'.",
     );
   }
   return value;

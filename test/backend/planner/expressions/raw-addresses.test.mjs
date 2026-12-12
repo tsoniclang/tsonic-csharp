@@ -28,10 +28,10 @@ test("raw address integers preserve every bit through nested native byte offsets
   writeFileSync(join(root, "Program.cs"), "if (!Tsonic.Generated.Index.run()) throw new System.Exception(\"raw address round trip\");\n");
   const runtime = resolve(repository, "../csharp-runtime/src/Tsonic.CSharp.Runtime/Tsonic.CSharp.Runtime.csproj");
   writeFileSync(join(root, "Proof.csproj"), `<Project Sdk="Microsoft.NET.Sdk">
-    <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
+    <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
     <ItemGroup><ProjectReference Include="${runtime}" /></ItemGroup>
   </Project>`);
-  for (const args of [["build", "Proof.csproj", "-c", "Release", "-m:2", "-p:UseSharedCompilation=false"], ["bin/Release/net10.0/Proof.dll"]]) {
+  for (const args of [["build", "Proof.csproj", "-c", "Release", "-m:2", "-p:UseSharedCompilation=false"], ["bin/Release/net11.0/Proof.dll"]]) {
     const result = spawnSync("dotnet", args, { cwd: root, encoding: "utf8", timeout: 180_000,
       env: { ...process.env, DOTNET_PROCESSOR_COUNT: "2" } });
     assert.equal(result.status, 0, `${result.error ?? ""}\n${result.stdout}\n${result.stderr}`);

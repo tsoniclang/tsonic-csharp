@@ -118,22 +118,22 @@ test(".NET targeting-pack selection follows the exact active SDK without version
     runDotnet(args, cwd) {
       calls.push({ args: [...args], cwd });
       if (args[0] === "--version") {
-        return { status: 0, stdout: "10.0.100-preview.7.1\n", stderr: "" };
+        return { status: 0, stdout: "11.0.100-preview.7.1\n", stderr: "" };
       }
       if (args[0] === "--list-sdks") {
         return {
           status: 0,
           stdout: [
-            "10.0.100 [/sdks]",
             "11.0.100 [/sdks]",
-            "10.0.100-preview.7.1 [/preview-sdks]",
+            "12.0.100 [/sdks]",
+            "11.0.100-preview.7.1 [/preview-sdks]",
           ].join("\n"),
           stderr: "",
         };
       }
       assert.deepEqual(args, [
         "msbuild",
-        "/preview-sdks/10.0.100-preview.7.1/Microsoft.NETCoreSdk.BundledVersions.props",
+        "/preview-sdks/11.0.100-preview.7.1/Microsoft.NETCoreSdk.BundledVersions.props",
         "-nologo",
         "-getProperty:NetCoreTargetingPackRoot",
         "-getItem:KnownFrameworkReference",
@@ -145,9 +145,9 @@ test(".NET targeting-pack selection follows the exact active SDK without version
           Items: {
             KnownFrameworkReference: [{
               Identity: "Acme.Framework",
-              TargetFramework: "net10.0",
+              TargetFramework: "net11.0",
               TargetingPackName: "Acme.Framework.Ref",
-              TargetingPackVersion: "10.0.0-preview.7.1",
+              TargetingPackVersion: "11.0.0-preview.7.1",
             }],
           },
         }),
@@ -155,10 +155,10 @@ test(".NET targeting-pack selection follows the exact active SDK without version
       };
     },
     isFile(path) {
-      return path === "/preview-sdks/10.0.100-preview.7.1/Microsoft.NETCoreSdk.BundledVersions.props";
+      return path === "/preview-sdks/11.0.100-preview.7.1/Microsoft.NETCoreSdk.BundledVersions.props";
     },
     readAssemblyDirectory(path) {
-      assert.equal(path, "/packs/Acme.Framework.Ref/10.0.0-preview.7.1/ref/net10.0");
+      assert.equal(path, "/packs/Acme.Framework.Ref/11.0.0-preview.7.1/ref/net11.0");
       return [`${path}/Zeta.dll`, `${path}/Alpha.dll`];
     },
   };
@@ -166,13 +166,13 @@ test(".NET targeting-pack selection follows the exact active SDK without version
   assert.deepEqual(
     resolveDotnetFrameworkReferenceAssemblies(
       ["Acme.Framework"],
-      "net10.0",
+      "net11.0",
       "/project",
       host,
     ),
     [
-      "/packs/Acme.Framework.Ref/10.0.0-preview.7.1/ref/net10.0/Alpha.dll",
-      "/packs/Acme.Framework.Ref/10.0.0-preview.7.1/ref/net10.0/Zeta.dll",
+      "/packs/Acme.Framework.Ref/11.0.0-preview.7.1/ref/net11.0/Alpha.dll",
+      "/packs/Acme.Framework.Ref/11.0.0-preview.7.1/ref/net11.0/Zeta.dll",
     ],
   );
   assert.equal(calls.length, 3);
@@ -184,7 +184,7 @@ test(".NET targeting-pack selection follows the exact active SDK without version
 });
 
 test(".NET targeting-pack selection fails closed for an unsupported target framework", () => {
-  const host = deterministicFrameworkHost({ targetFramework: "net10.0" });
+  const host = deterministicFrameworkHost({ targetFramework: "net11.0" });
   assert.throws(
     () => resolveDotnetFrameworkReferenceAssemblies(
       ["Acme.Framework"],
@@ -197,11 +197,11 @@ test(".NET targeting-pack selection fails closed for an unsupported target frame
 });
 
 test(".NET targeting-pack selection fails closed when the selected reference pack is missing", () => {
-  const host = deterministicFrameworkHost({ targetFramework: "net10.0", missingPack: true });
+  const host = deterministicFrameworkHost({ targetFramework: "net11.0", missingPack: true });
   assert.throws(
     () => resolveDotnetFrameworkReferenceAssemblies(
       ["Acme.Framework"],
-      "net10.0",
+      "net11.0",
       "/project",
       host,
     ),
@@ -240,10 +240,10 @@ function deterministicFrameworkHost({ targetFramework, missingPack = false }) {
   return {
     runDotnet(args) {
       if (args[0] === "--version") {
-        return { status: 0, stdout: "10.0.100\n", stderr: "" };
+        return { status: 0, stdout: "11.0.100\n", stderr: "" };
       }
       if (args[0] === "--list-sdks") {
-        return { status: 0, stdout: "10.0.100 [/sdks]\n", stderr: "" };
+        return { status: 0, stdout: "11.0.100 [/sdks]\n", stderr: "" };
       }
       return {
         status: 0,
@@ -254,7 +254,7 @@ function deterministicFrameworkHost({ targetFramework, missingPack = false }) {
               Identity: "Acme.Framework",
               TargetFramework: targetFramework,
               TargetingPackName: "Acme.Framework.Ref",
-              TargetingPackVersion: "10.0.0",
+              TargetingPackVersion: "11.0.0",
             }],
           },
         }),
@@ -262,7 +262,7 @@ function deterministicFrameworkHost({ targetFramework, missingPack = false }) {
       };
     },
     isFile(path) {
-      return path === "/sdks/10.0.100/Microsoft.NETCoreSdk.BundledVersions.props";
+      return path === "/sdks/11.0.100/Microsoft.NETCoreSdk.BundledVersions.props";
     },
     readAssemblyDirectory(path) {
       return missingPack ? undefined : [`${path}/Acme.Framework.dll`];
@@ -312,7 +312,7 @@ test("C# reflection framework policy has no installed-runtime version selector",
 test(".NET reflection provider rejects unparseable target frameworks instead of drifting", () => {
   assert.throws(
     () => createDotnetReflectionTypeDataProvider({ targetFramework: "netbanana" }),
-    /target framework 'netbanana' must be a \.NET 10-or-later framework/u,
+    /target framework 'netbanana' must be a \.NET 11-or-later framework/u,
   );
 });
 

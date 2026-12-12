@@ -58,7 +58,7 @@ for (const library of ["native", "es5"]) test(`a private carrier does not demand
   const driver = resolve(root, "driver");
   mkdirSync(driver);
   writeFileSync(resolve(driver, "Driver.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
-<TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup>
+<TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup>
 <ItemGroup><ProjectReference Include="../generated/${project.path}" /></ItemGroup></Project>`);
   writeFileSync(resolve(driver, "Program.cs"), "System.Console.Write(Module.read() is null);");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: driver });
@@ -775,7 +775,7 @@ export async function unsigned(): Promise<ulong> { return 18446744073709551615n;
   const driver = resolve(root, "driver");
   mkdirSync(driver);
   writeFileSync(resolve(driver, "Driver.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
-<TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+<TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType><TreatWarningsAsErrors>true</TreatWarningsAsErrors>
 </PropertyGroup><ItemGroup><ProjectReference Include="../generated/${project.path}" /></ItemGroup></Project>`);
   writeFileSync(resolve(driver, "Program.cs"), `System.Console.Write($"{await Module.run()}:{Module.greater(ulong.MaxValue, 0)}:{Module.greater(0, ulong.MaxValue)}");`);
   assert.equal(execFileSync("dotnet", ["run", "--configuration", "Release", "--disable-build-servers"],
@@ -1185,14 +1185,14 @@ test("a reflected constrained generic call cannot bind the native decoy overload
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-constrained-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace ScopedProvider;
 public static class Api {
     public static double Choose<T>(string value) where T : struct => 7;
     public static double Choose<T>(object value) => 91;
 }`);
-  const output = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const output = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
 
   const authored = type => `import { Api } from "@tsonic/dotnet/ScopedProvider.js";
@@ -1310,7 +1310,7 @@ test("a reflected static interface slot uses its constrained implementation rath
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-static-slot-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace SlotFixture {
 public interface ISlot {
@@ -1340,7 +1340,7 @@ public interface ISlot { static abstract bool Selected(); }
 public sealed class Good : ISlot { public static bool Selected() => false; }
 }
 `);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const { getCompleteDotnetModule } = await import("../fixtures/dotnet-provider/dotnet-provider.helpers.mjs");
   const { createDotnetReflectionTypeDataProvider } = await import("../helpers/dotnet-reflection-provider.mjs");
@@ -1433,7 +1433,7 @@ test("an inherited native overload retains its original declaring slot through t
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-inherited-native-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace InheritedFixture;
 public class Base { public virtual bool Select(bool value) => value; }
@@ -1442,7 +1442,7 @@ public class Derived : Link { public bool Select(string value) => false; }
 public sealed class Override : Derived { public override bool Select(bool value) => !value; }
 public sealed class Peer { public bool Select(bool value) => false; }
 `);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const result = await compileReflectedSource(`
 import { type Derived, type Peer } from "@tsonic/dotnet/InheritedFixture.js";
@@ -1486,7 +1486,7 @@ test("native optional formals distinguish defaults, supplied values and supplied
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-native-default-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace DefaultFixture;
 public static class Api {
@@ -1495,7 +1495,7 @@ public static class Api {
     public static bool Caller([System.Runtime.CompilerServices.CallerMemberName] string name = "") => name == "";
 }
 `);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const provider = 'import { Api } from "@tsonic/dotnet/DefaultFixture.js";';
   const receive = (program, options, target) => target.handoff(program, options);
@@ -1549,7 +1549,7 @@ test("native generic nominals use the supplied instance arguments at storage and
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-generic-native-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace GenericFixture;
 public class Item<T> {
@@ -1567,7 +1567,7 @@ public static class Api {
     public static Item<Item<bool>> Nested(Item<Item<bool>> value) => value;
 }
 `);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const provider = 'import { Api, Item } from "@tsonic/dotnet/GenericFixture.js";';
   const authored = `${provider}
@@ -1611,7 +1611,7 @@ test("qualified generic static adapters preserve native cells and forward opaque
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-static-owner-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace StaticOwnerFixture;
 public static class Slot<T> {
@@ -1625,7 +1625,7 @@ public static class Api {
     public static bool Accept(string? value) => value == "ready";
 }
 `);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const { getCompleteDotnetModule } = await import("../fixtures/dotnet-provider/dotnet-provider.helpers.mjs");
   const { createDotnetReflectionTypeDataProvider } = await import("../helpers/dotnet-reflection-provider.mjs");
@@ -1674,7 +1674,7 @@ test("a reflected constructor emits one native construction with its selected op
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-native-constructor-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace ConstructionFixture;
 public static class Trace {
@@ -1702,7 +1702,7 @@ public class Holder<T> {
     public T Read() => value;
 }
 `);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const provider = 'import { Trace, Token, Bit, Holder } from "@tsonic/dotnet/ConstructionFixture.js";';
   const reflection = reflectedOwner("@tsonic/dotnet/ConstructionFixture.js", ["Token", "Bit", "Holder"], [assembly]);
@@ -1761,7 +1761,7 @@ test("closed native construction preserves its selected overload after declaring
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-constructor-overloads-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace ConstructorChoiceFixture;
 public class Box<T> {
@@ -1771,7 +1771,7 @@ public class Box<T> {
     public bool Selected() => generic;
 }
 `);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const result = await compileReflectedSource(`
 import { Box } from "@tsonic/dotnet/ConstructorChoiceFixture.js";
@@ -1806,7 +1806,7 @@ test("a selected native field updates its actual reference or in-place cell", as
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-native-field-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace FieldFixture;
 public class Shared<T> {
@@ -1819,7 +1819,7 @@ public struct Cell<T> {
     public T Field;
 }
 `);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const imports = 'import { type Shared, type Cell } from "@tsonic/dotnet/FieldFixture.js";';
   const result = await compileReflectedSource(`${imports}
@@ -1868,7 +1868,7 @@ test("a selected native property invokes its getter and setter on the saved rece
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-native-property-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace PropertyFixture;
 public class Cell {
@@ -1887,7 +1887,7 @@ public static class Api {
     public static bool Rhs() { Record(3); Selected = Other; return true; }
 }
 `);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const source = `import { type Cell, type Slot, Api } from "@tsonic/dotnet/PropertyFixture.js";
 export function read(value: Cell): boolean { return value.Item; }
@@ -1937,7 +1937,7 @@ test("a selected static property has no instance receiver and preserves each rea
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-native-static-property-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `namespace StaticPropertyFixture;
 public static class Api {
     private static bool current;
@@ -1948,7 +1948,7 @@ public static class Api {
     public static bool Next() { Trace = Trace * 10 + 3; return true; }
     public static bool Peer { get { Trace = Trace * 10 + 5; return !current; } }
 }`);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const propertyOnly = `import { Api } from "@tsonic/dotnet/StaticPropertyFixture.js";
 export function read(): boolean { return Api.Ready; }
@@ -2016,7 +2016,7 @@ test("reflected arity family applications use the selected declaring type", asyn
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-native-static-family-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `namespace StaticFamilyFixture;
 public class Api {
     public static bool Value;
@@ -2028,7 +2028,7 @@ public class Api {
 }
 public class Api<T> { public static bool Other => false; }`);
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   const source = `import { Api as Family } from "@tsonic/dotnet/StaticFamilyFixture.js";
 export function prefixed(): boolean { return (Family.Before, Family).Ready; }
 export function update(): boolean { return Family.Ready ||= Family.Next; }
@@ -3896,7 +3896,7 @@ test("a returned native location is evaluated once before later arguments and ke
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-managed-location-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace LocationFixture;
 public static class Api {
@@ -3917,7 +3917,7 @@ public static class Api {
     public static bool NoBorrow() => borrows == 0;
 }
 `);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const authored = `import { inref } from "@tsonic/csharp/lang.js";
 import { Api } from "@tsonic/dotnet/LocationFixture.js";
@@ -4427,7 +4427,7 @@ test("selected native nominal formals and results forward the original qualified
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-nominal-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace NominalFixture {
     public sealed class Token { public bool Flag; }
@@ -4440,7 +4440,7 @@ namespace NominalFixture {
 }
 namespace NominalPeer { public sealed class Token { public bool Flag; } }
 `);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const source = `
 import { Api, type Token, type Cell } from "@tsonic/dotnet/NominalFixture.js";
@@ -4488,7 +4488,7 @@ test("a selected native instance method uses the saved receiver and CLR virtual 
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-instance-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace InstanceFixture;
 public class Token {
@@ -4500,7 +4500,7 @@ public sealed class Derived : Token {
     public override bool Set(bool value) { Flag = !value; return Flag; }
 }
 `);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const source = `
 import type { Token } from "@tsonic/dotnet/InstanceFixture.js";
@@ -4544,7 +4544,7 @@ test("native struct copies keep nested references and mutating calls use the sel
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-struct-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace StructFixture;
 public sealed class Token { public bool Flag; }
@@ -4560,7 +4560,7 @@ public static class Api {
     public static bool Read(in Cell cell) => cell.Shared.Flag;
 }
 `);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const source = `
 import { Api, type Cell } from "@tsonic/dotnet/StructFixture.js";
@@ -4666,7 +4666,7 @@ test("a value read of a native ref return precedes the later store without a poi
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-reference-result-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace ReferenceFixture;
 public static class Api {
@@ -4676,7 +4676,7 @@ public static class Api {
     public static void Update(bool flag) { value = flag; }
 }
 `);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const source = `
 import { Api } from "@tsonic/dotnet/ReferenceFixture.js";
@@ -4720,7 +4720,7 @@ test("native event add and remove consume the same delegate without wrapping or 
   mkdirSync(parent, { recursive: true });
   const project = mkdtempSync(resolve(parent, "host-event-provider-"));
   writeFileSync(resolve(project, "ScopedProvider.csproj"),
-    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>');
   writeFileSync(resolve(project, "Api.cs"), `
 namespace NativeEventFixture;
 public delegate void NominalHandler(bool signal);
@@ -4729,7 +4729,7 @@ public static class Api {
     public static event NominalHandler? NominalNotice;
     public static void Raise(bool flag) { Notice?.Invoke(flag); NominalNotice?.Invoke(flag); }
 }`);
-  const assembly = resolve(project, "bin", "Release", "net10.0", "ScopedProvider.dll");
+  const assembly = resolve(project, "bin", "Release", "net11.0", "ScopedProvider.dll");
   execFileSync("dotnet", ["build", "--configuration", "Release", "--nologo", "--disable-build-servers"], { cwd: project });
   const source = `
 import { Api } from "@tsonic/dotnet/NativeEventFixture.js";
@@ -5847,7 +5847,7 @@ export function run(): boolean { return inspect([]) && inspect(select([])); }
   const driver = resolve(root, "driver");
   mkdirSync(driver);
   writeFileSync(resolve(driver, "Driver.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
-<TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup>
+<TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup>
 <ItemGroup><ProjectReference Include="../generated/${project.path}" /></ItemGroup></Project>`);
   writeFileSync(resolve(driver, "Program.cs"), "System.Console.Write(Module.run());");
   assert.equal(execFileSync("dotnet", ["run", "--configuration", "Release", "--nologo", "--disable-build-servers"],
@@ -6162,7 +6162,7 @@ test("selected C# project output keeps admitted options and never writes the use
   const root = mkdtempSync(resolve(parent, "selected-project-artifacts-"));
   const dependency = resolve(root, "user-dependency", "Dependency.csproj");
   mkdirSync(resolve(root, "user-dependency"));
-  writeFileSync(dependency, '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>');
+  writeFileSync(dependency, '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>');
   const options = { kind: "record", fields: [
     ["assemblyName", "Selected"],
     ["namespace", "Selected.Native"],
@@ -6239,7 +6239,7 @@ test("the selected JS surface returns a relocatable native runtime dependency gr
   build();
   build();
   for (const assembly of ["Tsonic.CSharp.Runtime", "Tsonic.CSharp.Js"])
-    assert.equal(existsSync(resolve(emitted, "bin/Debug/net10.0", assembly + ".dll")), true);
+    assert.equal(existsSync(resolve(emitted, "bin/Debug/net11.0", assembly + ".dll")), true);
 });
 
 test("the pack's own starter source and settings build and run without an authored Main", async () => {
