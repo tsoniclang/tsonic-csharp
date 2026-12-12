@@ -86,3 +86,41 @@ test("native union equality compares both selected operands without object value
   assert.doesNotMatch(module.text, /EqualityComparer|\.Equals\(|\.Match\(/u);
   assert.equal(runNative(module, "System.Console.Write(Module.run(double.NaN));", { nullable: true }), "True");
 });
+
+test("indirectly forwarded array and callback alternatives retain the selected storage and effects", async () => {
+  const source = `
+    import type { ulong } from "@tsonic/csharp/types.js";
+    type Items<T> = string | T[];
+    type Others = boolean | (() => ulong);
+    type Group = Items<ulong> | Others;
+    type Flat = string | ulong[] | boolean | (() => ulong);
+    function first(items: Items<ulong>): ulong {
+      return typeof items === "string" ? 0n : items[0];
+    }
+    function group(value: Flat): Group { return value; }
+    function read(value: Flat): ulong {
+      if (typeof value === "boolean") return value ? 1n : 0n;
+      if (typeof value === "string") return 2n;
+      if (typeof value === "function") return value();
+      return value[0];
+    }
+    function forward(value: Group): ulong { return read(value); }
+    export function run(): boolean {
+      const wide: ulong = 9007199254740993n;
+      const items = [wide];
+      const grouped = group(items);
+      return first(items) === wide && first("") === 0n && forward(grouped) === wide &&
+        forward(group(true)) === 1n && forward(group("text")) === 2n &&
+        forward(group((): ulong => 18446744073709551615n)) === 18446744073709551615n;
+    }
+  `;
+  const compile = sourceText => compileReflectedSource(sourceText, ["run"], (program, options, target) => target.handoff(program, options), [], { library: "es5" });
+  const compiled = await compile(source);
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const module = compiled.value.artifacts.find(artifact => artifact.path === "Module.cs");
+  assert.ok(module);
+  assert.equal(runNative(module, "System.Console.Write(Module.run());", { nullable: true }), "True");
+  const overflow = await compile(source.replace("? 0n", "? 18446744073709551616n"));
+  assert.equal(overflow.kind, "refused");
+  assert.equal(overflow.diagnostics[0]?.code.name, "TSONIC_NATIVE_STORAGE_LITERAL_INEXACT");
+});
