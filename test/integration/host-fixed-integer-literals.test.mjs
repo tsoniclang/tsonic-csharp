@@ -124,3 +124,41 @@ test("a checked bigint assertion selects only the actual lexical value", async (
   assert.deepEqual(denied.diagnostics.map(row => [row.code.rendered, row.site.origin.start]),
     [["TSONIC_NATIVE_STORAGE_LITERAL_INEXACT", outside.indexOf(literal)]]);
 });
+
+test("exported fixed integers and their array keep the selected native storage", async () => {
+  const source = `
+    import type { Int128, UInt128, long, ulong } from "@tsonic/csharp/types.js";
+    export const signed: long = 1n;
+    export const negative: long = -2n;
+    export const minimum: long = -9223372036854775808n;
+    export const unsigned: ulong = 18446744073709551615n;
+    export const signed128: Int128 = -170141183460469231731687303715884105728n;
+    export const unsigned128: UInt128 = 340282366920938463463374607431768211455n;
+    export const asserted = 3n as long;
+    export const asserted128 = -170141183460469231731687303715884105728n as Int128;
+    export const values: long[] = [4n, 5n];
+  `;
+  const entries = ["signed", "negative", "minimum", "unsigned", "signed128", "unsigned128", "asserted", "asserted128", "values"];
+  const result = await compileReflectedSource(source, entries, (program, options, target) => {
+    const placed = program.modules.flatMap(module => module.bodies).some(body => body.kind === "selected" &&
+      body.mir.blocks.some(({ terminator }) => {
+        if (terminator.kind !== "call" || terminator.destination === null || terminator.callee.kind !== "body") return false;
+        const place = body.mir.places[terminator.destination];
+        const term = program.index.types.terms[place.storage];
+        return place.base.kind === "static" && place.base.definition.endsWith(";values]")
+          && term?.kind === "array" && program.index.types.terms[term.element]?.primitive === "int64";
+      }));
+    assert.equal(placed, true);
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.ok(artifact);
+  assert.equal(runNative(artifact, `
+    long[] values = Module.values;
+    System.Console.Write(Module.signed == 1 && Module.negative == -2 && Module.minimum == long.MinValue
+      && Module.unsigned == ulong.MaxValue && Module.signed128 == System.Int128.MinValue
+      && Module.unsigned128 == System.UInt128.MaxValue && Module.asserted == 3 && Module.asserted128 == System.Int128.MinValue
+      && object.ReferenceEquals(values, Module.values) && values.Length == 2 && values[0] == 4 && values[1] == 5);
+  `, { nullable: true }), "True");
+});
