@@ -61,6 +61,7 @@ test("native union equality compares both selected operands without object value
     function equal(left: Choice, right: Choice): boolean { return left === right; }
     function unequal(left: Choice, right: Choice): boolean { return left !== right; }
     function accepted(value: Choice): boolean { return value !== false && false !== value; }
+    function floating(left: Token | number, right: Token | number): boolean { return left === right; }
     function failed(value: Token | number): boolean { return value === -1 || -1 === value; }
     function wide(value: Token | int64, expected: int64): boolean { return value === expected && expected === value; }
     function arrays(left: string[] | boolean, right: string[] | boolean): boolean { return left === right; }
@@ -74,6 +75,7 @@ test("native union equality compares both selected operands without object value
         equal(false, false) && unequal(false, true) && unequal(token, false) && unequal("a", token) &&
         accepted(token) && accepted("a") && !accepted(false) && failed(-1) && !failed(token) &&
         wide(exact, exact) && !wide(token, exact) && !wide(exact, 9007199254740992n) &&
+        floating(0, -0) && !floating(nan, nan) && !floating(0, token) &&
         !matches(nan, nan) && matches(0, -0) && matches(undefined, undefined) && !matches(undefined, 0) &&
         arrays(values, values) && !arrays(values, ["a"]) && !arrays(values, true);
     }
