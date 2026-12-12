@@ -209,7 +209,8 @@ function optionalScalar(types: Types, type: Type, refined: Type | null = null): 
 function optionalPayload(types: Types, type: Type, refined: Type | null = null): Type | null {
   const term = types.terms[type];
   const payload = term?.kind === "optional" ? types.terms[term.value] : undefined;
-  return term?.kind === "optional" && (payload?.kind === "declared" || payload?.kind === "shape")
+  return term?.kind === "optional" && (payload?.kind === "declared" || payload?.kind === "shape"
+    || payload?.kind === "union" && term.value === refined)
     ? term.value : optionalScalar(types, type, refined);
 }
 
@@ -487,6 +488,7 @@ function placeOf(body: MirBody, types: Types, names: ScalarAccess, id: MirPlace[
   if (access !== "read") return null;
   if (scalarTypeSpelling(types, place.storage) === "string" || carrier?.kind === "callable" || carrier?.kind === "array" || carrier?.kind === "shape")
     return nullForgiving(selected);
+  if (carrier?.kind === "union") return names.unionCases(place.storage) === null ? null : selected;
   if (carrier?.kind === "declared") {
     const holding = names.nominalHolding(carrier);
     if (holding === null) return null;
