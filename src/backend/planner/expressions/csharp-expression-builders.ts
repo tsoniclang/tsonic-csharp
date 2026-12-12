@@ -5,6 +5,8 @@ import type {
   CsharpTypeNode,
 } from "../../target-ast/roslyn/index.js";
 
+export const identifier = (value: string): CsharpExpression => ({ kind: "IdentifierName", name: value });
+
 export function callStatic(type: CsharpTypeNode, name: string, args: readonly CsharpExpression[]): CsharpExpression {
   return {
     kind: "InvocationExpression",

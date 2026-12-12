@@ -1,10 +1,8 @@
+import assert from "node:assert/strict";
 import test from "node:test";
-import { compileCsharpSource, assertCsharpCompilationSucceeded } from "../../helpers/direct-csharp-session.mjs";
-import { executeCsharpConstruction } from "../../helpers/native-construction.mjs";
+import { compileReflectedSource, runNative } from "../../helpers/native-source-package.mjs";
 
-for (const surface of [undefined, "js"]) {
-  test(`union arm correspondence preserves subsets and widening on ${surface ?? "native"}`, { timeout: 300_000 }, () => {
-    const compiled = compileCsharpSource({ surface, sourceText: `
+const source = `
 type Pair = string | number;
 type Wide = Pair | boolean;
 function widen(value: Pair): Wide { return value; }
@@ -43,8 +41,48 @@ export function run(): boolean {
     widenOptional(undefined) === undefined && widenOptional("wide") === "wide" &&
     call(callable(() => "called")) === "called" && call(callable("text")) === "text" && call(callable(4)) === "number";
 }
-` });
-    assertCsharpCompilationSucceeded(compiled);
-    executeCsharpConstruction(compiled, "union-mappings");
+`;
+
+for (const library of ["native", "es5"]) {
+  test(`union arm correspondence preserves subsets and widening on ${library}`, { timeout: 300_000 }, async () => {
+    const compiled = await compileReflectedSource(source, ["run"], (program, options, target) => target.handoff(program, options), [], { library });
+    assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+    const module = compiled.value.artifacts.find(artifact => artifact.path === "Module.cs");
+    assert.ok(module);
+    assert.equal(runNative(module, "System.Console.Write(Module.run());", { nullable: true }), "True");
   });
 }
+
+test("native union equality compares both selected operands without object value equality", { timeout: 300_000 }, async () => {
+  const source = `
+    import type { long as int64 } from "@tsonic/csharp/types.js";
+    class Token { value = 3; }
+    type Choice = Token | boolean | string;
+    function equal(left: Choice, right: Choice): boolean { return left === right; }
+    function unequal(left: Choice, right: Choice): boolean { return left !== right; }
+    function accepted(value: Choice): boolean { return value !== false && false !== value; }
+    function failed(value: Token | number): boolean { return value === -1 || -1 === value; }
+    function wide(value: Token | int64, expected: int64): boolean { return value === expected && expected === value; }
+    function arrays(left: string[] | boolean, right: string[] | boolean): boolean { return left === right; }
+    function matches(left: string | number | undefined, right: string | number | undefined): boolean { return left === right; }
+    export function run(nan: number): boolean {
+      const token = new Token();
+      const other = new Token();
+      const exact: int64 = 9007199254740993n;
+      const values = ["a"];
+      return equal(token, token) && unequal(token, other) && equal("a", "a") && unequal("a", "b") &&
+        equal(false, false) && unequal(false, true) && unequal(token, false) && unequal("a", token) &&
+        accepted(token) && accepted("a") && !accepted(false) && failed(-1) && !failed(token) &&
+        wide(exact, exact) && !wide(token, exact) && !wide(exact, 9007199254740992n) &&
+        !matches(nan, nan) && matches(0, -0) && matches(undefined, undefined) && !matches(undefined, 0) &&
+        arrays(values, values) && !arrays(values, ["a"]) && !arrays(values, true);
+    }
+  `;
+  const compiled = await compileReflectedSource(source, ["run"], (program, options, target) => target.handoff(program, options), [], { library: "es5" });
+  assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+  const module = compiled.value.artifacts.find(artifact => artifact.path === "Module.cs");
+  assert.ok(module);
+  assert.match(module.text, /Object\.ReferenceEquals\(/u);
+  assert.doesNotMatch(module.text, /EqualityComparer|\.Equals\(|\.Match\(/u);
+  assert.equal(runNative(module, "System.Console.Write(Module.run(double.NaN));", { nullable: true }), "True");
+});

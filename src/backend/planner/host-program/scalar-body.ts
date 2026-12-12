@@ -5,9 +5,10 @@ import { csharpSourcePrimitiveCsharpRender } from "../../../target-model/types/s
 import { csharpBigIntegerTargetType, csharpNeverTargetType } from "../../../target-model/types/scalar-types.js";
 import { csharpArgumentPassing } from "../../../target-model/types/argument-passing.js";
 import { csharpManagedDelegateName } from "../../../target-model/types/delegates.js";
-import { assign as assignment, nullForgiving } from "../expressions/csharp-expression-builders.js";
-import { sameCsharpType } from "../types/csharp-type-equality.js";
-import { qualifiedCsharpType } from "../types/csharp-type-primitives.js";
+import { assign as assignment, identifier as name, nullForgiving } from "../expressions/csharp-expression-builders.js";
+import type { NativeStorageNames } from "./native-choices.js";
+import { compareChoices, isManagedReferenceStorage, referenceIdentity, transferChoice } from "./native-choices.js";
+import { qualifiedCsharpType, systemType } from "../types/csharp-type-primitives.js";
 import { csharpTupleExpression, csharpTupleType } from "../types/csharp-tuples.js";
 import { csharpQualifiedStaticOwner, csharpTypeFromTargetTypeRef } from "../types/target-type-rendering.js";
 import { csharpTypeRequiresUnsafe } from "../types/target-type-unsafe.js";
@@ -61,12 +62,9 @@ interface ScalarObjectAllocation {
   readonly fields: ReadonlyMap<DeclaredType["definition"], string> | null;
 }
 
-export interface ScalarBodyNames {
+export interface ScalarBodyNames extends NativeStorageNames {
   readonly formals: ReadonlyMap<number, string>;
   readonly methodParameters: readonly CsharpTypeParameter[];
-  readonly type: (type: Type) => CsharpTypeNode | null;
-  readonly unionCases: (type: Type) => readonly CsharpTypeNode[] | null;
-  readonly nominalHolding: (type: DeclaredType) => "by-reference" | "in-place" | null;
   readonly classTest: (owner: DeclaredType["definition"]) => CsharpTypeNode | null;
   readonly readonlyView: (from: PropertyShape, to: PropertyShape) => boolean;
   readonly objectAllocation: (storage: Type, keys: readonly string[] | null, at: MirBlock["terminator"]["tir"]) => ScalarObjectAllocation | null;
@@ -84,12 +82,6 @@ export interface ScalarBodyNames {
   readonly callee: (call: Call, provided: number) => ScalarCallTarget | null;
   readonly delegateEntry: (instance: Extract<PublishedBody, { readonly kind: "selected" }>["instance"], provided: number,
     receiver: CsharpExpression | null) => CsharpExpression | null;
-}
-
-export function isManagedReferenceStorage(term: Types["terms"][number] | undefined, type: CsharpTypeNode,
-  nominalHolding: ScalarBodyNames["nominalHolding"]): boolean {
-  return type.kind !== "NullableType" && (type.kind === "ArrayType" || type.kind === "PredefinedType" && type.name === "string"
-    || term?.kind === "callable" || term?.kind === "declared" && nominalHolding(term) === "by-reference");
 }
 
 type ScalarAccess = ScalarBodyNames & {
@@ -151,7 +143,6 @@ interface PlacedResult {
   readonly done: string;
 }
 
-const name = (value: string): CsharpExpression => ({ kind: "IdentifierName", name: value });
 const number = (value: number): CsharpExpression => ({ kind: "NumericLiteralExpression", value });
 const plus = (left: CsharpExpression, right: CsharpExpression): CsharpExpression =>
   ({ kind: "BinaryExpression", left, right, operatorToken: { kind: "PlusToken" } });
@@ -176,10 +167,6 @@ const refuse = (origin: Origin, operation: string): Refused => ({ kind: "unsuppo
 function* physicalBlocks(body: MirBody): Iterable<MirBlock["id"]> {
   for (const block of body.blocks) yield block.id;
 }
-const systemType = (type: string): CsharpTypeNode => ({
-  kind: "AliasQualifiedName", alias: "global", name: qualifiedCsharpType("System", type),
-});
-
 const bigIntegerType = csharpQualifiedStaticOwner(csharpBigIntegerTargetType()) ?? null;
 
 function bigIntegerStorage(types: Types, type: Type): boolean {
@@ -721,19 +708,14 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   if (value.kind === "convert") {
     const { operation, execution } = value.operation.decision;
     if (execution.kind !== "pure") return refuse(statement.origin, value.kind);
-    if (operation.kind === "native-sum-projection" && operation.to === value.to) {
-      const type = names.type(operation.to);
-      const operand = operandOf(body, types, names, value.operand);
-      if (type === null || operand === null) return refuse(statement.origin, value.kind);
-      if (names.unionCases(operation.from) === null) {
-        const source = names.type(operation.from);
-        return source !== null && sameCsharpType(source, type)
-          ? assignment(destination, operand) : refuse(statement.origin, value.kind);
-      }
-      const payload: CsharpExpression = { kind: "SimpleMemberAccessExpression", receiver: operand, name: "Value" };
-      return assignment(destination, { kind: "CastExpression", type, expression: nullForgiving(payload) });
+    if ((operation.kind !== "conversion" && operation.kind !== "native-sum-projection") || operation.to !== value.to)
+      return refuse(statement.origin, value.kind);
+    if (operation.kind === "native-sum-projection" || operation.embedding.kind === "conversion"
+      && operation.embedding.conversion === "native-sum-transfer" && operation.embedding.check.kind === "none") {
+      const operand = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
+      const result = operand === null ? null : transferChoice(types, names, operand, operation.from, operation.to, operation.kind === "native-sum-projection");
+      return result === null ? refuse(statement.origin, "native union transfer") : assignment(destination, result);
     }
-    if (operation.kind !== "conversion" || operation.to !== value.to) return refuse(statement.origin, value.kind);
     if (operation.embedding.kind === "native-sum") {
       const injection = operation.embedding.injection;
       const constant = value.operand.kind === "constant" ? body.constants[value.operand.constant] : undefined;
@@ -746,13 +728,6 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       return refuse(statement.origin, value.kind);
     const { from, to, embedding } = operation;
     const source = types.terms[from];
-    if (embedding.conversion === "native-sum-view") {
-      const original = names.type(from);
-      const target = names.type(to);
-      const operand = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
-      return original !== null && target !== null && sameCsharpType(original, target) && operand !== null
-        ? assignment(destination, operand) : refuse(statement.origin, "native union view");
-    }
     if (embedding.conversion === "readonly") {
       const target = types.terms[to];
       if (source?.kind !== "shape" || target?.kind !== "shape" || !names.readonlyView(source, target))
@@ -913,6 +888,15 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     return assignment(destination, operation.step === "test" ? lessThan(cursor, lengthOf(receiver)) : codePointWidth(receiver, cursor));
   }
   const result = types.terms[decision.result];
+  if (operation.kind === "native-sum-equality") {
+    const [first, second] = decision.operands;
+    const left = operandOf(body, types, names, value.left);
+    const right = operandOf(body, types, names, value.right);
+    if (first === undefined || second === undefined || left === null || right === null || result?.kind !== "primitive" || result.primitive !== "bool")
+      return refuse(statement.origin, "native union comparison operands");
+    const comparison = compareChoices(types, names, first, second, left, right, operation.alternative, operation.negated);
+    return comparison === null ? refuse(statement.origin, "native union equality") : assignment(destination, comparison);
+  }
   if (operation.kind === "reference-identity") {
     const [first, second] = decision.operands;
     const reference = (storage: Type) => {
@@ -926,11 +910,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     const left = operandOf(body, types, names, value.left);
     const right = operandOf(body, types, names, value.right);
     if (left === null || right === null) return refuse(statement.origin, "reference identity operands");
-    const equals: CsharpExpression = { kind: "InvocationExpression",
-      callee: { kind: "SimpleMemberAccessExpression", receiver: systemType("Object"), name: "ReferenceEquals" },
-      arguments: [{ kind: "Argument", expression: left }, { kind: "Argument", expression: right }] };
-    return assignment(destination, operation.negated
-      ? { kind: "PrefixUnaryExpression", operatorToken: { kind: "ExclamationToken" }, operand: equals } : equals);
+    return assignment(destination, referenceIdentity(left, right, operation.negated));
   }
   const integer = operation.kind === "native-operator" && (signedInteger(operation.carrier) || operation.carrier === "uint32" || operation.carrier === "uint64"
     || operation.carrier === "native-int" || operation.carrier === "native-uint")

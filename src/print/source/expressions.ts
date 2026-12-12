@@ -190,6 +190,7 @@ function postfixOperandRequiresParentheses(
 
 function printCsharpPattern(pattern: CsharpPattern, context: CsharpPrintContext): string {
   switch (pattern.kind) {
+    case "TuplePattern": return `(${pattern.elements.map(item => printCsharpPattern(item, context)).join(", ")})`;
     case "ConstantPattern": return context.printExpression(pattern.expression);
     case "DeclarationPattern": return `${context.printType(pattern.type)} ${pattern.designation}`;
     case "VarPattern": return `var ${pattern.designation}`;

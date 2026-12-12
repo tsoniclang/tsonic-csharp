@@ -41,6 +41,7 @@ export type CsharpExpression =
   | { readonly kind: "LambdaExpression"; readonly async?: boolean; readonly parameters: readonly CsharpLambdaParameter[]; readonly body: CsharpExpression | CsharpBlock };
 
 export type CsharpPattern =
+  | { readonly kind: "TuplePattern"; readonly elements: readonly CsharpPattern[] }
   | { readonly kind: "ConstantPattern"; readonly expression: CsharpExpression }
   | { readonly kind: "DeclarationPattern"; readonly type: CsharpTypeNode; readonly designation: string }
   | { readonly kind: "VarPattern"; readonly designation: string }

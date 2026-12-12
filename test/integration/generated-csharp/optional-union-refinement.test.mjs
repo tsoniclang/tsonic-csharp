@@ -41,7 +41,35 @@ export function run(): boolean {
 }
 `;
 
+const nullable = `
+import type { int as int32 } from "@tsonic/csharp/types.js";
+let reads: int32 = 0;
+function read(value: int32 | undefined): int32 | undefined { reads++; return value; }
+function widen(value: int32 | undefined): int32 | string | undefined { return read(value); }
+function select(value: int32 | string | null | undefined): string {
+  if (value === null || value === undefined) return "absent";
+  return typeof value === "string" ? value : value === 7 ? "seven" : "zero";
+}
+function count(): int32 { return reads; }
+export function run(): boolean {
+  const missing = widen(undefined);
+  const zero = widen(0);
+  const seven = widen(7);
+  return select(missing) === "absent" && select(null) === "absent" &&
+    select(zero) === "zero" && select(seven) === "seven" && select("text") === "text" && count() === 3;
+}
+`;
+
 for (const library of ["native", "es5"]) {
+  test(`nullable union conversions retain values and effects on ${library}`, { timeout: 300_000 }, async () => {
+    const compiled = await compileReflectedSource(nullable, ["run"], (program, options, target) => target.handoff(program, options), [], { library });
+    assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+    const module = compiled.value.artifacts.find(artifact => artifact.path === "Module.cs");
+    assert.ok(module);
+    assert.doesNotMatch(module.text, /Runtime\.(?:Null|Undefined|Optional)</u);
+    assert.equal(runNative(module, "System.Console.Write(Module.run());", { nullable: true }), "True");
+  });
+
   test(`optional union refinement retains absence on ${library}`, { timeout: 300_000 }, async () => {
     const compiled = await compileReflectedSource(source, ["run"], (program, options, target) => target.handoff(program, options), [], { library });
     assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
