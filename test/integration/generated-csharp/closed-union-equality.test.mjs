@@ -81,6 +81,28 @@ export function run(): boolean {
 `);
 });
 
+test("optional class and callable comparisons use identity only for the actual reference values", { timeout: 300_000 }, async () => {
+  const text = await execute(`
+class Entry { readonly amount = 3; }
+type Read = () => string;
+function same(left: Entry | null, right: Entry | undefined): boolean { return left === right; }
+function present(value: Entry | undefined): boolean { return null != value; }
+function different(left: Entry, right: Entry | null): boolean { return left !== right; }
+function sameAction(left: Read | undefined, right: Read | null): boolean { return left === right; }
+function action(left: Read | undefined, right: Read): boolean { return left === right; }
+export function run(): boolean {
+  const first = new Entry();
+  const second = new Entry();
+  const read = () => "hello";
+  return same(first, first) && !same(first, second) && different(first, null) && !different(first, first) &&
+    present(first) && !present(undefined) && same(null, undefined) && !same(null, second) &&
+    action(read, read) && !action(undefined, read) && sameAction(undefined, null) && !sameAction(read, null);
+}
+`);
+  assert.match(text, /ReferenceEquals\(/);
+  assert.match(text, /is not null/);
+});
+
 test("successive calls see the same captured variable", { timeout: 300_000 }, async () => {
   await execute(`
 export function run(): boolean {

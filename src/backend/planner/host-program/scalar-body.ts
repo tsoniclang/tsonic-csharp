@@ -214,6 +214,14 @@ function optionalPayload(types: Types, type: Type, refined: Type | null = null):
     ? term.value : optionalScalar(types, type, refined);
 }
 
+function referenceFamily(types: Types, names: ScalarAccess, storage: Type): "callable" | "nominal" | null {
+  const carrier = types.terms[storage];
+  const term = carrier?.kind === "optional" ? types.terms[carrier.value] : carrier;
+  if (term?.kind === "callable") return "callable";
+  return term?.kind === "declared" && term.facet === "instance" && term.extent === null
+    && names.nominalHolding(term) === "by-reference" ? "nominal" : null;
+}
+
 function nullPattern(subject: CsharpExpression, union: boolean, negated: boolean): CsharpExpression {
   return { kind: "NullPatternExpression", negated, expression: union
     ? { kind: "SimpleMemberAccessExpression", receiver: subject, name: "Value" } : subject };
@@ -914,13 +922,8 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   }
   if (operation.kind === "reference-identity") {
     const [first, second] = decision.operands;
-    const reference = (storage: Type) => {
-      const term = types.terms[storage];
-      return term?.kind === "callable" || term?.kind === "declared" && term.facet === "instance" && term.extent === null
-        && names.nominalHolding(term) === "by-reference";
-    };
-    if (decision.operands.length !== 2 || first === undefined || second === undefined
-      || !reference(first) || !reference(second)
+    const family = first === undefined ? null : referenceFamily(types, names, first);
+    if (decision.operands.length !== 2 || second === undefined || family === null || family !== referenceFamily(types, names, second)
       || result?.kind !== "primitive" || result.primitive !== "bool") return refuse(statement.origin, "reference identity");
     const left = read(value.left);
     const right = read(value.right);
@@ -951,9 +954,11 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   if (operation.kind === "absence-test" && firstType !== undefined && secondType !== undefined) {
     const leftAbsent = absenceType(types, firstType);
     const storage = leftAbsent ? secondType : firstType;
-    if ((leftAbsent || absenceType(types, secondType)) && types.terms[storage]?.kind === "optional" && names.unionCases(storage) !== null) {
+    const union = names.unionCases(storage) !== null;
+    if ((leftAbsent || absenceType(types, secondType)) && types.terms[storage]?.kind === "optional"
+      && (union || referenceFamily(types, names, storage) !== null)) {
       const subject = read(leftAbsent ? value.right : value.left);
-      return subject === null ? refuse(statement.origin, "native absence test") : assignment(destination, nullPattern(subject, true, operation.negated));
+      return subject === null ? refuse(statement.origin, "native absence test") : assignment(destination, nullPattern(subject, union, operation.negated));
     }
   }
   const presence = operation.kind === "absence-test" && firstType !== undefined && secondType !== undefined &&
