@@ -10,6 +10,21 @@ async function compile(source, entries) {
   return artifact;
 }
 
+test("a reflected named primitive call uses the selected native parameter and result", async () => {
+  const artifact = await compile(`
+    import type { Int128 } from "@tsonic/csharp/types.js";
+    import { Int128 as NativeInt128 } from "@tsonic/dotnet/System.js";
+    export function absolute(value: Int128): Int128 { return NativeInt128.Abs(value); }
+  `, ["absolute"]);
+  assert.match(artifact.text, /global::System\.Int128\.Abs\(/u);
+  assert.equal(runNative(artifact, `
+    System.Int128 result = Module.absolute((System.Int128)(-8));
+    System.Console.Write(result == (System.Int128)8);
+    try { Module.absolute(System.Int128.MinValue); }
+    catch (System.OverflowException) { System.Console.Write(":overflow"); }
+  `), "True:overflow");
+});
+
 test("a source-owned generic call consumes its applied native callable signature", async () => {
   const artifact = await compile(`
     import type { int } from "@tsonic/csharp/types.js";

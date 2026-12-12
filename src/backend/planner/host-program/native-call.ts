@@ -83,6 +83,11 @@ function sameScalar(index: Index, source: Type, native: TargetTypeRef, nominal: 
   const term = index.types.terms[source];
   if (term?.kind === "declared") return matchesNativeNominal(nominal(term), native, matches);
   if (term?.kind === "array") return native.kind === "array" && (native.rank ?? 1) === 1 && matches(term.element, native.element);
+  const payload = term?.kind === "optional" ? index.types.terms[term.value] : term;
+  if (payload?.kind === "primitive") {
+    const actual = term?.kind === "optional" ? getCsharpNullableElementTargetType(native) : native;
+    return actual?.kind === "source-primitive" && actual.name === payload.primitive;
+  }
   let emitted = nativeStorageType(index, source, nominal);
   let required = csharpTypeFromTargetTypeRef(native, undefined);
   if (emitted?.kind === "NullableType" && required?.kind === "NullableType") {
