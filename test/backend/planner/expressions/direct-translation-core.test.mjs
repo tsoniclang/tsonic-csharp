@@ -82,31 +82,6 @@ test("direct C# translation consumes the exact shared FixedArray contract", () =
 `);
 });
 
-test("direct C# translation retains optional-chain result nullability", () => {
-  const compiled = cleanCompile(`
-    export interface User { name: string; }
-    export function size(user: User | undefined): number {
-      return user?.name.length ?? 0;
-    }
-  `, { surface: "js" });
-
-  assert.equal(compiled.artifacts.get("src/Index.cs"), `namespace Tsonic.Generated
-{
-    public static class Index
-    {
-        public static double size(User? user)
-        {
-            return user?.name?.Length ?? 0;
-        }
-    }
-    public interface User
-    {
-        string name { get; set; }
-    }
-}
-`);
-});
-
 test("direct C# translation closes source-owned generic properties from selected checker types", () => {
   const compiled = cleanCompile(`
     export class Box<T> {

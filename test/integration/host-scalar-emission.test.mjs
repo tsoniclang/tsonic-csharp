@@ -2921,6 +2921,91 @@ sealed class Item(Input input) : Payload {
   assert.deepEqual(unsafe.diagnostics.map(row => row.code.rendered), ["TS18048"]);
 });
 
+test("a continuous property chain skips its suffix only at an authored guard", async () => {
+  const source = `
+    export interface User { name: string; }
+    export interface MaybeNamed { readonly name: string | undefined; }
+    export interface Numbered { readonly values: string[]; }
+    export interface Group { readonly user: User; }
+    export function size(user: User | undefined): number { return user?.name.length ?? 0; }
+    export function guarded(user: MaybeNamed | undefined): number { return user?.name?.length ?? 0; }
+    export function arraySize(user: Numbered | undefined): number { return user?.values.length ?? 0; }
+    export function member(group: Group | undefined): string { return group?.user.name ?? "missing"; }
+  `;
+  const result = await compileReflectedSource(source, ["size", "guarded", "arraySize", "member"], (program, options, target) => {
+    const bodies = program.modules.flatMap(module => module.bodies).filter(body => body.kind === "selected"
+      && body.tir.root.kind === "Block" && body.tir.root.statements.nodes[0]?.kind === "ReturnStatement");
+    assert.equal(bodies.length, 4);
+    const guards = bodies.map(({ tir, mir }) => {
+      const expression = tir.root.statements.nodes[0].expression.left;
+      const inner = expression.expression;
+      const blocks = mir.blocks.flatMap(({ terminator }) => terminator.kind === "absence-test"
+        && (terminator.tir.node === inner.id || terminator.tir.node === expression.id) ? [terminator] : []);
+      assert.equal(blocks.some(block => block.tir.node === inner.id), true);
+      assert.equal(blocks.some(block => block.tir.node === expression.id), expression.questionDotToken !== null);
+      assert.equal(new Set(blocks.map(block => block.absent)).size, 1);
+      return blocks.length;
+    });
+    assert.deepEqual(guards.sort(), [1, 1, 1, 2]);
+    return target.handoff(program, options);
+  }, [], { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+    System.Console.Write($"{Module.size(null)}:{Module.size(new Named("name"))}:");
+    try { Module.size(new Named(null)); }
+    catch (System.NullReferenceException) { System.Console.Write("dereference:"); }
+    System.Console.Write($"{Module.guarded(null)}:{Module.guarded(new Named(null))}:{Module.guarded(new Named(""))}:{Module.guarded(new Named("abc"))}:{Named.Reads}:");
+    System.Console.Write($"{Module.arraySize(null)}:{Module.arraySize(new Collection())}:{Collection.Reads}:");
+    System.Console.Write($"{Module.member(null)}:{Module.member(new Envelope(new Named("nested")))}:{Envelope.Reads}");
+    sealed class Named(string? input) : User, MaybeNamed {
+      public static int Reads;
+      private string? current = input;
+      public string name {get {Reads++; return current!;} set {current = value;}}
+    }
+    sealed class Collection : Numbered {
+      public static int Reads;
+      public string[] values {get {Reads++; return ["a", "b"];}}
+    }
+    sealed class Envelope(User item) : Group {
+      public static int Reads;
+      public User user {get {Reads++; return item;}}
+    }
+  `, { nullable: true }), "0:4:dereference:0:0:0:3:5:0:2:1:missing:nested:1");
+
+  const broken = await compileReflectedSource(source.replace("user?.name.length", "(user?.name).length"), ["size"],
+    () => assert.fail("parentheses cannot join a subsequent access to the chain"), [], { library: "es5" });
+  assert.equal(broken.kind, "refused");
+  assert.deepEqual(broken.diagnostics.map(row => row.code.rendered), ["TS2532"]);
+});
+
+test("a continuous physical field chain retains the declaring slots", async () => {
+  const source = `
+    export class Leaf { constructor(public label: string) {} }
+    export class Root { constructor(public leaf: Leaf) {} }
+    export function read(root: Root | undefined): string { return root?.leaf.label ?? "absent"; }
+    export function guarded(root: Root | undefined): string { return root?.leaf?.label ?? "absent"; }
+  `;
+  const result = await compileReflectedSource(source, ["read", "guarded"], (program, options, target) => {
+    for (const name of ["read", "guarded"]) {
+      const owner = program.index.initialization.external.find(row => row.name === name).definitions[0];
+      const { mir } = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === owner);
+      const fields = mir.places.filter(place => place.base.kind === "place" && place.base.projection.kind === "field");
+      assert.equal(fields.length, 2, name);
+      assert.equal(mir.blocks.some(block => block.terminator.kind === "check"), false, name);
+    }
+    return target.handoff(program, options);
+  }, [], { library: "es5" });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+    System.Console.Write($"{Module.read(null)}:{Module.read(new Root(new Leaf("one")))}:");
+    try { Module.read(new Root(null!)); }
+    catch (System.NullReferenceException) { System.Console.Write("dereference:"); }
+    System.Console.Write($"{Module.guarded(null)}:{Module.guarded(new Root(null!))}:{Module.guarded(new Root(new Leaf("two")))}");
+  `, { nullable: true }), "absent:one:dereference:absent:absent:two");
+});
+
 test("an optional physical field uses one saved receiver and the original native field", async () => {
   const source = `
     import type { int } from "@tsonic/csharp/types.js";
