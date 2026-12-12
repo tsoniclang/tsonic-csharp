@@ -510,6 +510,13 @@ function operandOf(body: MirBody, types: Types, names: ScalarAccess, operand: Mi
   if (operand.kind === "place") return placeOf(body, types, names, operand.place, "read");
   const row = body.constants[operand.constant];
   if (row === undefined) return null;
+  if (row.value.kind === "number-constant") {
+    if (scalarTypeSpelling(types, row.type) !== "double") return null;
+    const name = row.value.constant;
+    return { kind: "SimpleMemberAccessExpression", receiver: { kind: "PredefinedType", name: "double" },
+      name: name === "NaN" ? "NaN" : name === "POSITIVE_INFINITY" ? "PositiveInfinity"
+        : name === "NEGATIVE_INFINITY" ? "NegativeInfinity" : name === "MAX_VALUE" ? "MaxValue" : "Epsilon" };
+  }
   if (row.value.kind === "native-default") {
     const type = names.type(row.type);
     if (type === null) return null;
@@ -957,6 +964,16 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
         callee: { kind: "SimpleMemberAccessExpression", receiver: systemType("String"), name: "CompareOrdinal" },
         arguments: [{ kind: "Argument", expression: left }, { kind: "Argument", expression: right }] },
       right: { kind: "LiteralExpression", value: 0 } });
+  if ((comparison !== null || operation.kind === "optional-scalar-equality") && firstType !== undefined && firstType === secondType
+    && value.left.kind === "place" && value.right.kind === "place" && value.left.place === value.right.place) {
+    const type = names.type(firstType);
+    if (type === null) return refuse(statement.origin, "the selected scalar comparison type");
+    const saved = names.generated("comparisonLeft");
+    return { kind: "Block", body: content([
+      { kind: "LocalDeclarationStatement", name: saved, type, initializer: left },
+      assignment(destination, { kind: "BinaryExpression", left: name(saved), operatorToken, right }),
+    ]) };
+  }
   const wideShift = shift?.carrier === "int64";
   const expression: CsharpExpression = { kind: "BinaryExpression", left, operatorToken,
     right: wideShift ? { kind: "UncheckedExpression", expression: { kind: "CastExpression", type: { kind: "PredefinedType", name: "int" },
