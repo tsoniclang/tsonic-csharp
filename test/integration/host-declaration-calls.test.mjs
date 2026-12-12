@@ -25,6 +25,52 @@ test("a reflected named primitive call uses the selected native parameter and re
   `), "True:overflow");
 });
 
+test("an indirect callback returns its actual optional reference through the open native call", async () => {
+  const result = await compileReflectedSource(`
+    export interface User { readonly name: string; }
+    export function retain(read: () => User | undefined): User | undefined { return read(); }
+    export function guarded(read: () => User | undefined): string {
+      try { return read()?.name ?? "absent"; }
+      catch { return "caught"; }
+    }
+  `, ["retain", "guarded"], (program, options, target) => {
+    for (const name of ["retain", "guarded"]) {
+      const [owner] = program.index.initialization.external.find(row => row.name === name).definitions;
+      const body = program.modules.flatMap(module => module.bodies).find(row => row.kind === "selected" && row.tir.owner === owner);
+      const calls = body.mir.blocks.map(({ terminator }) => terminator)
+        .filter(row => row.kind === "call" && row.callee.kind === "indirect");
+      assert.equal(calls.length, 1, name);
+      const [call] = calls;
+      const type = body.mir.places[call.destination].storage;
+      assert.equal(type, call.callee.resolution.decision.result);
+      assert.equal(program.index.types.terms[type].kind, "optional");
+    }
+    return target.handoff(program, options);
+  });
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const artifact = result.value.artifacts.find(row => row.path === "Module.cs");
+  assert.equal(runNative(artifact, `
+    var item = new NativeUser();
+    int calls = 0;
+    User? Present() { calls++; return item; }
+    User? Absent() { calls++; return null; }
+    User? Throws() { calls++; throw new System.InvalidOperationException(); }
+    var same = object.ReferenceEquals(Module.retain(Present), item);
+    var absent = Module.retain(Absent) is null;
+    var present = Module.guarded(Present);
+    var skipped = Module.guarded(Absent);
+    var callFailure = Module.guarded(Throws);
+    item.Fail = true;
+    var getterFailure = Module.guarded(Present);
+    System.Console.Write($"{same}:{absent}:{present}:{skipped}:{callFailure}:{getterFailure}:{calls}:{item.Reads}");
+    sealed class NativeUser : User {
+      public bool Fail;
+      public int Reads;
+      public string name {get {Reads++; if (Fail) throw new System.InvalidOperationException(); return "present";}}
+    }
+  `, { nullable: true }), "True:True:present:absent:caught:caught:6:2");
+});
+
 test("a source-owned generic call consumes its applied native callable signature", async () => {
   const artifact = await compile(`
     import type { int } from "@tsonic/csharp/types.js";
