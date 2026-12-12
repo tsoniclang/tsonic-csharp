@@ -266,8 +266,15 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   let joinedInitializers: Set<string> | null = null;
   for (const body of ready.values()) for (const block of body.mir.blocks) {
     const end = block.terminator;
-    if (end.kind === "call" && end.callee.kind === "body" && end.callee.completion === "join")
-      (joinedInitializers ??= new Set()).add(instanceKey(end.callee.instance));
+    if (end.kind === "call" && end.callee.kind === "body") {
+      const key = instanceKey(end.callee.instance);
+      if (end.callee.completion === "join" || end.callee.captures.some(capture => capture.capture === "captured-location")
+        && ready.get(key)?.mir.blocks.some(step => {
+          const operation = step.terminator.kind === "invoke" ? step.terminator.operation.decision.operation : null;
+          return operation?.kind === "closure-allocate" && ready.get(instanceKey(operation.instance))?.tir.captures
+            .some(capture => capture.capture === "captured-location");
+        })) (joinedInitializers ??= new Set()).add(key);
+    }
     for (const statement of block.statements) {
       if (statement.kind !== "assign" || statement.value.kind !== "unary" && statement.value.kind !== "convert") continue;
       const { operation, operands } = statement.value.operation.decision;
@@ -723,9 +730,9 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         if (instance === null) return actual.kind === "direct"
           ? native.callee(body.mir, call, actual.resolution.decision)
           : null;
-        if (actual.kind === "body" && actual.completion === "join") {
+        if (actual.kind === "body" && joinedInitializers?.has(instanceKey(instance))) {
           const target = candidateOf(instance, provided);
-          if (target === undefined || !target.body.tir.asynchronous || target.body.tir.root.kind === "SourceFile"
+          if (target === undefined || target.body.tir.asynchronous !== (actual.completion === "join") || target.body.tir.root.kind === "SourceFile"
             || target.body.tir.root.kind === "Block") return null;
           return { kind: "joined-initializer", render: selected => {
             const result = bodyOf(target, selected);
@@ -765,12 +772,18 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
         const target = candidateOf(instance, provided);
         const first = receiver === null ? 0 : 1;
         if (target === undefined || target.body.tir.captures.length !== inputs.length - first) return null;
+        const captures = target.body.tir.captures;
         if (inputs.length > first) for (const local of target.body.mir.locals) {
-          if (local.role.kind === "capture" && (local.mode !== "captured-value" || local.storage !== inputs[first + local.role.index])) return null;
+          if (local.role.kind !== "capture") continue;
+          const capture = captures[local.role.index];
+          if (capture === undefined || capture.capture === null || local.mode !== capture.capture
+            || local.source?.body !== capture.local.body || local.source.local !== capture.local.local
+            || local.storage !== inputs[first + local.role.index]) return null;
         }
-        if (receiver === null) return entryOf(target);
-        return placement !== null && target.placement?.member.kind === "bound-closure" && target.placement.owner === placement.owner
-          ? { kind: "SimpleMemberAccessExpression", receiver, name: target.name } : null;
+        const callee: CsharpExpression | null = receiver === null ? entryOf(target)
+          : placement !== null && target.placement?.member.kind === "bound-closure" && target.placement.owner === placement.owner
+            ? { kind: "SimpleMemberAccessExpression", receiver, name: target.name } : null;
+        return callee === null ? null : { callee, captures };
       },
     };
     if (placement?.member.kind === "initializer" && placement.owner.base !== null)

@@ -81,7 +81,10 @@ export interface ScalarBodyNames extends NativeStorageNames {
   readonly staticField: (definition: Extract<MirPlace["base"], { readonly kind: "static" }>["definition"]) => CsharpExpression | null;
   readonly callee: (call: Call, provided: number) => ScalarCallTarget | null;
   readonly delegateEntry: (instance: Extract<PublishedBody, { readonly kind: "selected" }>["instance"], provided: number,
-    receiver: CsharpExpression | null, inputs: readonly Type[]) => CsharpExpression | null;
+    receiver: CsharpExpression | null, inputs: readonly Type[]) => {
+      readonly callee: CsharpExpression;
+      readonly captures: Extract<PublishedBody, { readonly kind: "selected" }>["tir"]["captures"];
+    } | null;
 }
 
 type ScalarAccess = ScalarBodyNames & {
@@ -1338,17 +1341,28 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
         if (destination === null || entry === null || type === null) return refuse(end.origin, "managed delegate entry or type");
         const first = bound ? 1 : 0;
         if (inputs.length === first) return transfer(end.next, [assignment(destination, { kind: "ObjectCreationExpression", type,
-          arguments: [{ kind: "Argument", expression: entry }] })]);
+          arguments: [{ kind: "Argument", expression: entry.callee }] })]);
         const snapshots: CsharpStatement[] = [];
         const arguments_: CsharpArgument[] = [];
         for (let index = first; index < inputs.length; index += 1) {
           const input = end.operands[index];
           const storage = inputs[index];
           const place = input?.kind === "place" ? body.places[input.place] : undefined;
-          const captured = storage === undefined ? null : names.type(storage);
-          const initializer = input === undefined ? null : operandOf(body, types, names, input);
-          if (captured === null || initializer === null || place?.base.kind !== "local" || place.storage !== storage)
-            return refuse(end.origin, "managed value capture");
+          const capture = entry.captures[index - first];
+          if (place?.base.kind !== "local" || place.storage !== storage || capture === undefined || capture.capture === null)
+            return refuse(end.origin, "managed capture");
+          const actual = body.locals[place.base.local];
+          if (actual?.source?.body !== capture.local.body || actual.source.local !== capture.local.local)
+            return refuse(end.origin, "managed capture source");
+          const shared = capture.capture === "captured-location";
+          const initializer = names.local(place.base.local, shared ? "location" : "read");
+          if (initializer === null) return refuse(end.origin, "managed capture input");
+          if (shared) {
+            arguments_.push({ kind: "Argument", expression: initializer, passing: "ref" });
+            continue;
+          }
+          const captured = names.type(storage);
+          if (captured === null) return refuse(end.origin, "managed value capture");
           const local = names.generated(`capture${block.id}_${index}`);
           snapshots.push({ kind: "LocalDeclarationStatement", name: local, type: captured, initializer });
           arguments_.push({ kind: "Argument", expression: name(local) });
@@ -1360,7 +1374,7 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
           arguments_.push({ kind: "Argument", expression: name(parameter) });
         }
         const lambda: CsharpExpression = { kind: "LambdaExpression", parameters,
-          body: { kind: "InvocationExpression", callee: entry, arguments: arguments_ } };
+          body: { kind: "InvocationExpression", callee: entry.callee, arguments: arguments_ } };
         snapshots.push(assignment(destination, { kind: "ObjectCreationExpression", type,
           arguments: [{ kind: "Argument", expression: lambda }] }));
         return transfer(end.next, [{ kind: "Block", body: content(snapshots) }]);
@@ -1686,7 +1700,7 @@ export function planScalarBody(selected: Exclude<PublishedBody, { readonly kind:
   if (initializerField !== null && (names.receiver === null || asynchronous || constructor || entry.provided !== 0
     || signature.parameters.length !== 0 || body.tryRegions.length !== 0))
     return refuse(header.origin, "authored field initializer entry");
-  if (joined !== null && (!asynchronous || tir.generator || constructor || base !== null || fixed !== 0 || signature.parameters.length !== 0
+  if (joined !== null && (tir.generator || constructor || base !== null || fixed !== 0 || signature.parameters.length !== 0
     || entry.provided !== 0 || joined.captures.length !== tir.captures.length || (joined.receiver === null) !== (names.receiver === null)))
     return refuse(header.origin, "joined lexical initializer entry");
   if (entry.provided > fixed || !constructor && signature.kind !== "call" || signature.receiver !== null)
