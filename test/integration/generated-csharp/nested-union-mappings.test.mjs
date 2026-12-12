@@ -1,11 +1,11 @@
+import assert from "node:assert/strict";
 import test from "node:test";
-import { compileCsharpSource, assertCsharpCompilationSucceeded } from "../../helpers/direct-csharp-session.mjs";
-import { executeCsharpConstruction } from "../../helpers/native-construction.mjs";
+import { compileReflectedSource, runNative } from "../../helpers/native-source-package.mjs";
 
-for (const surface of [undefined, "js"]) {
-  test(`nested union regrouping retains exact payloads on ${surface ?? "native"}`, { timeout: 300_000 }, () => {
-    const compiled = compileCsharpSource({ surface, sourceText: `
-import type { uint64 } from "@tsonic/core/types.js";
+for (const library of ["native", "es5"]) {
+  test(`nested union regrouping retains exact payloads on ${library}`, { timeout: 300_000 }, async () => {
+    const source = `
+import type { ulong as uint64 } from "@tsonic/csharp/types.js";
 type TextOrValues = string | uint64[];
 type FlagOrAction = boolean | (() => uint64);
 type Grouped = TextOrValues | FlagOrAction;
@@ -27,12 +27,15 @@ export function run(): boolean {
   const values = [wide];
   if (readGeneric(values) !== wide) return false;
   const grouped = group(values);
-  ${surface === undefined ? "" : "values[0] = wide + 1n;"}
-  return read(flatten(grouped)) === ${surface === undefined ? "wide" : "wide + 1n"} && read(flatten(group("text"))) === 2n &&
+  ${library === "native" ? "" : "values[0] = wide + 1n;"}
+  return read(flatten(grouped)) === ${library === "native" ? "wide" : "wide + 1n"} && read(flatten(group("text"))) === 2n &&
     read(flatten(group(true))) === 1n && read(flatten(group(() => wide))) === wide;
 }
-` });
-    assertCsharpCompilationSucceeded(compiled);
-    executeCsharpConstruction(compiled, "nested-union-mappings");
+`;
+    const compiled = await compileReflectedSource(source, ["run"], (program, options, target) => target.handoff(program, options), [], { library });
+    assert.equal(compiled.kind, "ok", compiled.diagnostics[0]?.message);
+    const module = compiled.value.artifacts.find(artifact => artifact.path === "Module.cs");
+    assert.ok(module);
+    assert.equal(runNative(module, "System.Console.Write(Module.run());", { nullable: true }), "True");
   });
 }

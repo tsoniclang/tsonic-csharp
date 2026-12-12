@@ -20,7 +20,7 @@ import { emitInterpolation } from "./interpolation.js";
 import { nativeTaskType } from "./native-task.js";
 import type { NativeInterpolation } from "./interpolation.js";
 import type {
-  CsharpArgument, CsharpSwitchExpressionArm, CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode, CsharpTypeParameter,
+  CsharpArgument, CsharpLambdaParameter, CsharpSwitchExpressionArm, CsharpBinaryOperatorToken, CsharpBlock, CsharpExpression, CsharpParameter, CsharpStatement, CsharpTypeNode, CsharpTypeParameter,
 } from "../../target-ast/roslyn/index.js";
 
 type PublishedBody = HostProgram["modules"][number]["bodies"][number];
@@ -81,7 +81,7 @@ export interface ScalarBodyNames extends NativeStorageNames {
   readonly staticField: (definition: Extract<MirPlace["base"], { readonly kind: "static" }>["definition"]) => CsharpExpression | null;
   readonly callee: (call: Call, provided: number) => ScalarCallTarget | null;
   readonly delegateEntry: (instance: Extract<PublishedBody, { readonly kind: "selected" }>["instance"], provided: number,
-    receiver: CsharpExpression | null) => CsharpExpression | null;
+    receiver: CsharpExpression | null, inputs: readonly Type[]) => CsharpExpression | null;
 }
 
 type ScalarAccess = ScalarBodyNames & {
@@ -1307,18 +1307,46 @@ function scalarEnd(block: MirBlock, body: MirBody, types: Types, names: ScalarAc
           callee: { kind: "SimpleMemberAccessExpression", receiver, name: "IndexOf" } })]);
       }
       if (operation.kind === "closure-allocate") {
+        const inputs = end.operation.decision.operands;
+        const bound = operation.binding === "receiver";
         if (!unwinds(end.unwind) || execution.kind !== "invocation" || execution.failure !== "unwind" || execution.writesStorage
-          || end.destination === null || end.operands.length !== (operation.binding === "receiver" ? 1 : 0) || types.terms[result]?.kind !== "callable")
+          || end.destination === null || end.operands.length !== inputs.length || types.terms[result]?.kind !== "callable")
           return refuse(end.origin, "managed delegate formation");
         const destination = placeOf(body, types, names, end.destination, "location");
         const operand = end.operands[0];
-        const receiver = operand === undefined ? null : operandOf(body, types, names, operand);
-        if (operand !== undefined && receiver === null) return refuse(end.origin, "bound delegate receiver");
-        const entry = names.delegateEntry(operation.instance, operation.provided, receiver);
+        const receiver = bound && operand !== undefined ? operandOf(body, types, names, operand) : null;
+        if (bound && receiver === null) return refuse(end.origin, "bound delegate receiver");
+        const entry = names.delegateEntry(operation.instance, operation.provided, receiver, inputs);
         const type = names.type(result);
         if (destination === null || entry === null || type === null) return refuse(end.origin, "managed delegate entry or type");
-        return transfer(end.next, [assignment(destination, { kind: "ObjectCreationExpression", type,
+        const first = bound ? 1 : 0;
+        if (inputs.length === first) return transfer(end.next, [assignment(destination, { kind: "ObjectCreationExpression", type,
           arguments: [{ kind: "Argument", expression: entry }] })]);
+        const snapshots: CsharpStatement[] = [];
+        const arguments_: CsharpArgument[] = [];
+        for (let index = first; index < inputs.length; index += 1) {
+          const input = end.operands[index];
+          const storage = inputs[index];
+          const place = input?.kind === "place" ? body.places[input.place] : undefined;
+          const captured = storage === undefined ? null : names.type(storage);
+          const initializer = input === undefined ? null : operandOf(body, types, names, input);
+          if (captured === null || initializer === null || place?.base.kind !== "local" || place.storage !== storage)
+            return refuse(end.origin, "managed value capture");
+          const local = names.generated(`capture${block.id}_${index}`);
+          snapshots.push({ kind: "LocalDeclarationStatement", name: local, type: captured, initializer });
+          arguments_.push({ kind: "Argument", expression: name(local) });
+        }
+        const parameters: CsharpLambdaParameter[] = [];
+        for (let index = 0; index < operation.provided; index += 1) {
+          const parameter = names.generated(`argument${block.id}_${index}`);
+          parameters.push({ kind: "Parameter", name: parameter });
+          arguments_.push({ kind: "Argument", expression: name(parameter) });
+        }
+        const lambda: CsharpExpression = { kind: "LambdaExpression", parameters,
+          body: { kind: "InvocationExpression", callee: entry, arguments: arguments_ } };
+        snapshots.push(assignment(destination, { kind: "ObjectCreationExpression", type,
+          arguments: [{ kind: "Argument", expression: lambda }] }));
+        return transfer(end.next, [{ kind: "Block", body: content(snapshots) }]);
       }
       if (operation.kind === "string-operator" && operation.operator === "+") {
         const [leftOperand, rightOperand] = end.operands;

@@ -4408,6 +4408,27 @@ export function discard(): boolean { ((value: boolean): boolean => { recorded = 
   `), "False:False:False:False:True:True:False");
 });
 
+test("managed delegates snapshot their own scalar captures before supplied arguments", async () => {
+  const source = `import type { ulong } from "@tsonic/csharp/types.js";
+export function make(value: ulong): (extra: ulong) => ulong {
+  const left: ulong = value; const right: ulong = 3n;
+  return (extra: ulong): ulong => left - right + extra;
+}
+function read(value: string | ((extra:ulong) => ulong)): ulong { return typeof value === "function" ? value(9n) : 0n; }
+export function run():boolean { const left:ulong=20n; const right:ulong=3n; return read((extra:ulong):ulong=>left - right + extra) === 26n; }`;
+  const result = await compileReflectedSource(source, ["make", "run"], (program, options, target) => target.handoff(program, options));
+  assert.equal(result.kind, "ok", result.diagnostics[0]?.message);
+  const module = result.value.artifacts.find(artifact => artifact.path === "Module.cs");
+  assert.ok(module);
+  assert.match(module.text, /new global::System\.Func<ulong, ulong>\(\w+ => /u);
+  assert.doesNotMatch(module.text, /(?<!")\b(?:dynamic|object)\b|\.DynamicInvoke\b/u);
+  assert.equal(runNative(module, `using System;
+    var first = Module.make(9007199254740993UL);
+    var second = Module.make(40UL);
+    Console.Write($"{ReferenceEquals(first, second)}:{second(5UL)}:{first(2UL)}:{first(4UL)}:{Module.run()}");
+  `, { nullable: true }), "False:42:9007199254740992:9007199254740994:True");
+});
+
 test("a managed closure passed as a native formal invokes its own entry", async () => {
   const source = `
 function through(flag: boolean, callback: (value: boolean) => boolean): boolean { return callback(flag); }

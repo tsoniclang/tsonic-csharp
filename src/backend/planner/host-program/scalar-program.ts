@@ -601,10 +601,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     const omission = derived && entry.provided < fixedFormalCount(signature);
     const base = derived && !omission ? construction.base(placement.owner, body, entry) : null;
     if (base !== null && "kind" in base) return base;
-    const entryOf = (instance: Body["instance"], provided: number): CsharpExpression | null => {
-      const target = candidateOf(instance, provided);
-      return target === undefined || target.placement !== null || target.literal !== null ? null : member(target.name, target.exterior ?? home);
-    };
+    const entryOf = (target: Candidate | undefined): CsharpExpression | null =>
+      target === undefined || target.placement !== null || target.literal !== null ? null : member(target.name, target.exterior ?? home);
     const names: ScalarBodyNames = {
       formals, methodParameters: Array.from(methodParameters.values(), ({ name }) => ({ name })),
       type: locationType,
@@ -760,13 +758,18 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
           const typeArguments = callTypeArguments(target.member, actual.resolution.decision.implementationBindings);
           return typeArguments === null ? null : { kind: "base-invoke", name: target.member.name, typeArguments };
         }
-        const selected = entryOf(instance, provided);
+        const selected = entryOf(candidateOf(instance, provided));
         return selected === null ? null : { kind: "invoke", member: selected, returnsLocation: false };
       },
-      delegateEntry(instance, provided, receiver) {
-        if (receiver === null) return entryOf(instance, provided);
+      delegateEntry(instance, provided, receiver, inputs) {
         const target = candidateOf(instance, provided);
-        return placement !== null && target?.placement?.member.kind === "bound-closure" && target.placement.owner === placement.owner
+        const first = receiver === null ? 0 : 1;
+        if (target === undefined || target.body.tir.captures.length !== inputs.length - first) return null;
+        if (inputs.length > first) for (const local of target.body.mir.locals) {
+          if (local.role.kind === "capture" && (local.mode !== "captured-value" || local.storage !== inputs[first + local.role.index])) return null;
+        }
+        if (receiver === null) return entryOf(target);
+        return placement !== null && target.placement?.member.kind === "bound-closure" && target.placement.owner === placement.owner
           ? { kind: "SimpleMemberAccessExpression", receiver, name: target.name } : null;
       },
     };
