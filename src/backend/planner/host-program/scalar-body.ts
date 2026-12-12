@@ -691,10 +691,13 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
   }
   const value = statement.value;
   const indexedWrite = indexed !== null && value.kind === "use" && statement.place === indexed.place && indexed.writable;
-  const indexedRead = indexed !== null && (value.kind === "use" || value.kind === "convert")
-    && value.operand.kind === "place" && value.operand.place === indexed.place;
+  const usesIndex = (operand: MirOperand) => indexed !== null && operand.kind === "place" && operand.place === indexed.place;
+  const indexedRead = value.kind === "binary" ? usesIndex(value.left) !== usesIndex(value.right)
+    : (value.kind === "use" || value.kind === "convert" || value.kind === "unary") && usesIndex(value.operand);
   if (indexed !== null && indexedRead === indexedWrite)
     return refuse(statement.origin, "managed array check without an immediate element access");
+  const read = (operand: MirOperand): CsharpExpression | null =>
+    indexed !== null && usesIndex(operand) ? indexed.location : operandOf(body, types, names, operand);
   const destination = indexedWrite ? indexed.location : placeOf(body, types, names, statement.place, "write");
   if (destination === null) return refuse(statement.origin, "assignment location");
   if (value.kind === "aggregate" && value.aggregate.kind === "tuple") {
@@ -709,7 +712,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     return assignment(destination, csharpTupleExpression(elements, type));
   }
   if (value.kind === "use") {
-    const selected = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
+    const selected = read(value.operand);
     return selected === null ? refuse(statement.origin, "assignment operand") : assignment(destination, selected);
   }
   if (value.kind === "address-of") {
@@ -724,7 +727,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       return refuse(statement.origin, value.kind);
     if (operation.kind === "native-sum-projection" || operation.embedding.kind === "conversion"
       && operation.embedding.conversion === "native-sum-transfer" && operation.embedding.check.kind === "none") {
-      const operand = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
+      const operand = read(value.operand);
       const result = operand === null ? null : transferChoice(types, names, operand, operation.from, operation.to, operation.kind === "native-sum-projection");
       return result === null ? refuse(statement.origin, "native union transfer") : assignment(destination, result);
     }
@@ -733,7 +736,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       const constant = value.operand.kind === "constant" ? body.constants[value.operand.constant] : undefined;
       const expression = injection.fit === "literal-fit" && constant?.value.kind === "literal"
         ? renderLiteral(types, injection.alternative, constant.value.value, names.addressWidth)
-        : indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
+        : read(value.operand);
       return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
     }
     if (operation.embedding.kind !== "conversion" || operation.embedding.check.kind !== "none")
@@ -744,11 +747,11 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       const target = types.terms[to];
       if (source?.kind !== "shape" || target?.kind !== "shape" || !names.readonlyView(source, target))
         return refuse(statement.origin, "readonly property view");
-      const operand = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
+      const operand = read(value.operand);
       return operand === null ? refuse(statement.origin, value.kind) : assignment(destination, operand);
     }
     if (embedding.conversion === "optional-reference-view") {
-      const operand = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
+      const operand = read(value.operand);
       const type = types.terms[to];
       const optional = source?.kind === "optional" && source.value === to;
       if (operand === null || !(optional || source?.kind === "intrinsic" && source.intrinsic === "absence") ||
@@ -765,7 +768,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
         && (source?.kind === "primitive" || source?.kind === "optional");
       if (syntax === null || !optionalTarget && (source?.kind !== "primitive" || target?.kind !== "primitive"))
         return refuse(statement.origin, value.kind);
-      const operand = indexedRead ? indexed.location : operandOf(body, types, names, value.operand);
+      const operand = read(value.operand);
       if (operand === null) return refuse(statement.origin, value.kind);
       const conversion: CsharpExpression = { kind: "CastExpression", type: syntax, expression: operand };
       return assignment(destination, embedding.conversion === "numeric" ? { kind: "UncheckedExpression", expression: conversion } : conversion);
@@ -778,7 +781,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
         return type === null ? refuse(statement.origin, value.kind) : assignment(destination, { kind: "DefaultExpression", type });
       }
       if (embedding.conversion === "optional-injection" && from === destinationType.value) {
-        const operand = operandOf(body, types, names, value.operand);
+        const operand = read(value.operand);
         return operand === null ? refuse(statement.origin, value.kind) : assignment(destination, operand);
       }
     }
@@ -809,13 +812,13 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
         || embedding.conversion === "optional-injection" && (from === target || literalFitsCarrier(target)
           || source?.kind === "literal" && source.value.kind === "string" && targetType?.kind === "union"
             && nativeStringUnionBaseOf(targetType, null, id => types.terms[id], () => true) === source.base));
-    const expression = sameCarrier ? indexedRead ? indexed.location : operandOf(body, types, names, value.operand) : null;
+    const expression = sameCarrier ? read(value.operand) : null;
     return expression === null ? refuse(statement.origin, value.kind) : assignment(destination, expression);
   }
   if (value.kind === "unary") {
     const { operation, result, execution } = value.operation.decision;
     if (execution.kind !== "pure") return refuse(statement.origin, value.kind);
-    const operand = operandOf(body, types, names, value.operand);
+    const operand = read(value.operand);
     if (operand === null) return refuse(statement.origin, value.kind);
     const resultType = types.terms[result];
     if (usesNativeLength(value, types)) return assignment(destination, lengthOf(operand));
@@ -894,16 +897,16 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
       || scalarTypeSpelling(types, decision.result) !== expected
       || !savedIterationOperand(body, value.left, receiverType) || !savedIterationOperand(body, value.right, cursorType))
       return refuse(statement.origin, "native UTF-16 cursor test or width");
-    const receiver = operandOf(body, types, names, value.left);
-    const cursor = operandOf(body, types, names, value.right);
+    const receiver = read(value.left);
+    const cursor = read(value.right);
     if (receiver === null || cursor === null) return refuse(statement.origin, "native UTF-16 cursor operands");
     return assignment(destination, operation.step === "test" ? lessThan(cursor, lengthOf(receiver)) : codePointWidth(receiver, cursor));
   }
   const result = types.terms[decision.result];
   if (operation.kind === "native-sum-equality") {
     const [first, second] = decision.operands;
-    const left = operandOf(body, types, names, value.left);
-    const right = operandOf(body, types, names, value.right);
+    const left = read(value.left);
+    const right = read(value.right);
     if (first === undefined || second === undefined || left === null || right === null || result?.kind !== "primitive" || result.primitive !== "bool")
       return refuse(statement.origin, "native union comparison operands");
     const comparison = compareChoices(types, names, first, second, left, right, operation.alternative, operation.negated);
@@ -919,8 +922,8 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     if (decision.operands.length !== 2 || first === undefined || second === undefined
       || !reference(first) || !reference(second)
       || result?.kind !== "primitive" || result.primitive !== "bool") return refuse(statement.origin, "reference identity");
-    const left = operandOf(body, types, names, value.left);
-    const right = operandOf(body, types, names, value.right);
+    const left = read(value.left);
+    const right = read(value.right);
     if (left === null || right === null) return refuse(statement.origin, "reference identity operands");
     return assignment(destination, referenceIdentity(left, right, operation.negated));
   }
@@ -949,7 +952,7 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     const leftAbsent = absenceType(types, firstType);
     const storage = leftAbsent ? secondType : firstType;
     if ((leftAbsent || absenceType(types, secondType)) && types.terms[storage]?.kind === "optional" && names.unionCases(storage) !== null) {
-      const subject = operandOf(body, types, names, leftAbsent ? value.right : value.left);
+      const subject = read(leftAbsent ? value.right : value.left);
       return subject === null ? refuse(statement.origin, "native absence test") : assignment(destination, nullPattern(subject, true, operation.negated));
     }
   }
@@ -960,8 +963,8 @@ function scalarStatement(statement: MirStatement, body: MirBody, types: Types, n
     ?? (presence || operation.kind === "optional-scalar-equality"
       ? { kind: operation.negated ? "ExclamationEqualsToken" : "EqualsEqualsToken" } : comparison);
   if (operatorToken === null) return refuse(statement.origin, "binary operation");
-  const left = operandOf(body, types, names, value.left);
-  const right = operandOf(body, types, names, value.right);
+  const left = read(value.left);
+  const right = read(value.right);
   if (left === null || right === null) return refuse(statement.origin, "binary operands");
   if (operation.kind === "string-operator" && operatorToken.kind !== "EqualsEqualsToken" && operatorToken.kind !== "ExclamationEqualsToken")
     return assignment(destination, { kind: "BinaryExpression", operatorToken,
