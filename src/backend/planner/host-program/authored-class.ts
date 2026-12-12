@@ -84,7 +84,7 @@ export interface AuthoredClass {
 
 export interface AuthoredInterface {
   readonly kind: "interface";
-  readonly originalName: string;
+  readonly originalName: string | null;
   readonly name: string;
   readonly type: CsharpTypeNode;
   readonly origin: Interface["origin"];
@@ -233,17 +233,28 @@ function authoredFieldNameConflicts(program: HostProgram): ReadonlySet<string> {
   return names;
 }
 
-export function prepareAuthoredNominals(program: HostProgram, allocate: AllocateClassName,
+export function prepareAuthoredNominals(program: HostProgram, literalTypes: ReadonlySet<Storage>, allocate: AllocateClassName,
   qualify: (name: string) => CsharpTypeNode): { readonly classes: ReadonlyMap<Definition, AuthoredClass | null>;
+    readonly literalInterfaces: ReadonlyMap<Storage, AuthoredInterface>;
     readonly interfaces: ReadonlyMap<Definition, AuthoredInterface | null>; readonly unionNames: ReadonlyMap<Storage, string> } {
   const classes = new Map<Definition, AuthoredClass | null>();
   const interfaces = new Map<Definition, AuthoredInterface | null>();
+  const empty = new Map<Definition, number>();
   const unionNames = new Map<Storage, string>();
   const native = new Set(program.index.nativeNominals.map(row => row.definition));
   let fieldConflicts: ReadonlySet<string> | undefined;
   const privateFieldName = (): string => allocate("__tsonicPrivate", fieldConflicts ??= authoredFieldNameConflicts(program));
   for (const module of program.modules) {
-    if (module.tree.kind !== "ready-root") continue;
+    if (module.tree.kind === "checked-root") {
+      if (literalTypes.size !== 0) for (const statement of module.tree.root.statements.nodes) {
+        if (statement.kind !== "InterfaceDeclaration") continue;
+        const { definition, core, members, parameters } = statement.tsonic;
+        if (core.provider.kind === "available" && core.provider.value === null && !native.has(definition)
+          && members.length === 0 && statement.members.nodes.length === 0 && statement.heritageClauses === null)
+          empty.set(definition, parameters.length);
+      }
+      continue;
+    }
     for (const slot of module.tree.root.statements.nodes) {
       if (slot.kind !== "ready-statement") continue;
       if (slot.node.kind === "TypeAliasDeclaration" && slot.node.tsonic.parameters.length === 0) {
@@ -286,7 +297,27 @@ export function prepareAuthoredNominals(program: HostProgram, allocate: Allocate
       classes.set(declaration.tsonic.definition, supported ? selectedClass(declaration, original, parameters, base, implemented, allocate, qualify, privateFieldName) : null);
     }
   }
-  return { classes, interfaces, unionNames };
+  const literalInterfaces = new Map<Storage, AuthoredInterface>();
+  literal: for (const storage of literalTypes) {
+    const composite = program.index.types.terms[storage];
+    if (composite?.kind !== "intersection") continue;
+    const bases: Storage[] = [];
+    let origin: Interface["origin"] | undefined;
+    for (const part of composite.members) {
+      const term = program.index.types.terms[part];
+      if (term?.kind !== "declared" || term.facet !== "instance" || term.extent !== null) continue literal;
+      const owner = interfaces.get(term.definition);
+      if (owner === undefined && empty.get(term.definition) === term.arguments.length) continue;
+      if (owner == null || owner.parameters.size !== term.arguments.length) continue literal;
+      origin ??= owner.origin;
+      bases.push(part);
+    }
+    if (origin === undefined) continue;
+    const name = allocate("Literal", new Set());
+    literalInterfaces.set(storage, { kind: "interface", originalName: null, name, type: qualify(name), origin,
+      members: new Map(), parameters: new Map(), bases });
+  }
+  return { classes, interfaces, literalInterfaces, unionNames };
 }
 
 export function interfaceDeclaration(owner: AuthoredInterface, program: HostProgram,

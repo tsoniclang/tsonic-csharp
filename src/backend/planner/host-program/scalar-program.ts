@@ -149,11 +149,15 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const selectedModules = new Set<HostProgram["modules"][number]["module"]>();
   const ready = new Map<string, Body>();
   const openMembers = new Map<Body["instance"]["body"], Body>();
+  const literalTypes = new Set<Storage>();
   for (const module of program.modules) for (const body of module.bodies) {
     if (body.kind === "template") continue;
     const identity = instanceKey(body.instance);
     if (body.instance.bindings.kind !== "instantiated" || ready.has(identity)) return declined("scalar selected instance", body.mir.blocks[0]?.origin);
     ready.set(identity, body);
+    const receiver = body.tir.receiver;
+    if (receiver?.role === "object-method" && index.types.terms[receiver.storage]?.kind === "intersection")
+      literalTypes.add(receiver.storage);
     if (body.kind === "declaration") {
       if (openMembers.has(body.instance.body)) return declined("one open implementation per member body", body.mir.blocks[0]?.origin);
       openMembers.set(body.instance.body, body);
@@ -183,7 +187,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
     name: namespace === null ? { kind: "IdentifierName", name, ...(typeArguments === undefined ? {} : { typeArguments }) }
       : qualifiedCsharpType(namespace, name, typeArguments) });
   const typeNames = new Set<string>();
-  const { classes, interfaces, unionNames } = prepareAuthoredNominals(program, (name, members) => available(name, typeNames, members), qualify);
+  const { classes, interfaces, literalInterfaces, unionNames } = prepareAuthoredNominals(program, literalTypes,
+    (name, members) => available(name, typeNames, members), qualify);
   const namedClasses = new Set<AuthoredClass>();
   for (const entry of index.initialization.external) {
     if (!selectedModules.has(entry.module) || entry.definitions.length !== 1)
@@ -310,6 +315,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const unions = new Map<Storage, NativeUnion | { readonly kind: "shared"; readonly type: CsharpTypeNode }>();
   const preparingUnions = new Set<Storage>();
   function renderType(storage: Storage, scope: Scope, nativeOf: SelectedNominalOf): CsharpTypeNode | null {
+    const composite = literalInterfaces.get(storage);
+    if (composite !== undefined) return composite.type;
     return scalarType(index.types, storage, term => {
       const owner = declaredNominal(term);
       return owner === null ? nativeOf(term)?.type ?? null : appliedTerm(owner, term, scope, nativeOf)?.type ?? null;
@@ -351,6 +358,11 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   const scopedType = (storage: Storage, scope?: Scope) => scope === undefined || scope.size === 0
     ? tasks.type(storage) : renderType(storage, scope, nominal);
   function interfaceAt(storage: Storage, scope: Scope) {
+    const composite = literalInterfaces.get(storage);
+    if (composite !== undefined) {
+      requiredTypes.add(composite);
+      return { owner: composite, type: composite.type, arguments: closed };
+    }
     const term = index.types.terms[storage];
     const owner = declaredNominal(term);
     return owner?.kind === "interface" && term?.kind === "declared" ? appliedTerm(owner, term, scope, nominal) : null;
@@ -568,7 +580,7 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
       }
       return arguments_;
     };
-    const receiverOwner = (storage: Storage) => lexicalReceiver(storage)?.owner ?? declaredNominal(index.types.terms[storage]);
+    const receiverOwner = (storage: Storage) => lexicalReceiver(storage)?.owner ?? literalInterfaces.get(storage) ?? declaredNominal(index.types.terms[storage]);
     const signature = index.types.signatures[body.tir.signature];
     const header = body.mir.blocks[0];
     if (signature === undefined || header === undefined) throw new Error("A selected body must carry its signature and entry.");
@@ -1045,6 +1057,8 @@ export function planScalarProgram(program: HostProgram, reflectionOf: Reflection
   for (const [owner, declaration] of nominalDeclarations) {
     if (owner.kind === "property-contract" && exposedTypes.has(owner) && properties.requiresKeyMethod(owner))
       return declined("a private property-key view cannot amend an exposed structural contract");
+    if (owner.kind === "interface" && owner.originalName === null && exposedTypes.has(owner))
+      return declined("a public signature exposing a private literal intersection", owner.origin);
     if (owner.kind !== "property-contract" && owner.kind !== "union" && exposedTypes.has(owner) && owner.name !== owner.originalName)
       return declined("authored public type name in its native declaring scope", owner.origin);
     if (owner.kind === "class" && exposedTypes.has(owner)) {
